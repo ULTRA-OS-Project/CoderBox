@@ -9,7 +9,7 @@
 #include <cmath>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCCurrentLineHighlighter::UCCurrentLineHighlighter() = default;
 
@@ -384,5 +384,5 @@ Color UCCurrentLineHighlighter::ApplyOpacity(const Color& color, float opacity) 
                  static_cast<uint8_t>(color.a * opacity));
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

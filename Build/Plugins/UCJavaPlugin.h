@@ -15,7 +15,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // JAVA VERSION / JDK TYPE
@@ -214,8 +214,8 @@ struct JavaPackageInfo {
 struct JavaModuleInfo {
     std::string name;
     std::string version;
-    std::vector<std::string> requires;
-    std::vector<std::string> requiresTransitive;
+    std::vector<std::string> requiredModules;
+    std::vector<std::string> requiredModulesTransitive;
     std::vector<std::string> exports;
     std::vector<std::string> opens;
     std::vector<std::string> uses;
@@ -645,5 +645,5 @@ inline std::string JDKTypeToString(JDKType type) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

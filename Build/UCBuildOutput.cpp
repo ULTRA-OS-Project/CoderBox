@@ -10,7 +10,7 @@
 #include <cctype>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // GCC OUTPUT PARSER IMPLEMENTATION
@@ -658,5 +658,5 @@ std::string MakeRelativePath(const std::string& path, const std::string& base) {
     return path;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

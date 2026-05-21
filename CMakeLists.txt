@@ -10,9 +10,9 @@ cmake_minimum_required(VERSION 3.16)
 # PROJECT DEFINITION
 # ============================================================================
 
-project(UltraIDE
+project(CoderBox
     VERSION 1.0.0
-    DESCRIPTION "ULTRA IDE - Integrated Development Environment for ULTRA OS"
+    DESCRIPTION "CoderBox - Integrated Development Environment for ULTRA OS"
     LANGUAGES CXX
 )
 
@@ -20,21 +20,24 @@ project(UltraIDE
 # BUILD OPTIONS
 # ============================================================================
 
-option(ULTRAIDE_BUILD_TESTS      "Build unit tests"                    OFF)
-option(ULTRAIDE_BUILD_DOCS       "Build documentation"                 OFF)
-option(ULTRAIDE_ENABLE_SANITIZERS "Enable address/undefined sanitizers" OFF)
-option(ULTRAIDE_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
+option(CODERBOX_BUILD_TESTS      "Build unit tests"                    OFF)
+option(CODERBOX_BUILD_DOCS       "Build documentation"                 OFF)
+option(CODERBOX_ENABLE_SANITIZERS "Enable address/undefined sanitizers" OFF)
+option(CODERBOX_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
 
 # Compiler plugin options - enable/disable specific plugins
-option(ULTRAIDE_PLUGIN_GCC       "Build GCC/G++ compiler plugin"       ON)
-option(ULTRAIDE_PLUGIN_FREEPASCAL "Build FreePascal compiler plugin"   ON)
-option(ULTRAIDE_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    ON)
-option(ULTRAIDE_PLUGIN_PYTHON    "Build Python compiler plugin"        ON)
-option(ULTRAIDE_PLUGIN_JAVA      "Build Java compiler plugin"          ON)
-option(ULTRAIDE_PLUGIN_GO        "Build Go compiler plugin"            ON)
-option(ULTRAIDE_PLUGIN_CSHARP    "Build C# compiler plugin"            ON)
-option(ULTRAIDE_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       ON)
-option(ULTRAIDE_PLUGIN_LUA       "Build Lua compiler plugin"           ON)
+option(CODERBOX_PLUGIN_GCC       "Build GCC/G++ compiler plugin"       ON)
+option(CODERBOX_PLUGIN_FREEPASCAL "Build FreePascal compiler plugin"   ON)
+# The following plugins have source-level issues (broken raw strings,
+# missing helper functions, stale type references). They are disabled
+# until the source is repaired — the IDE itself works without them.
+option(CODERBOX_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    OFF)
+option(CODERBOX_PLUGIN_PYTHON    "Build Python compiler plugin"        OFF)
+option(CODERBOX_PLUGIN_JAVA      "Build Java compiler plugin"          OFF)
+option(CODERBOX_PLUGIN_GO        "Build Go compiler plugin"            OFF)
+option(CODERBOX_PLUGIN_CSHARP    "Build C# compiler plugin"            OFF)
+option(CODERBOX_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       OFF)
+option(CODERBOX_PLUGIN_LUA       "Build Lua compiler plugin"           OFF)
 
 # ============================================================================
 # C++ STANDARD AND COMPILER SETTINGS
@@ -43,6 +46,10 @@ option(ULTRAIDE_PLUGIN_LUA       "Build Lua compiler plugin"           ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
 
 # Export compile commands for IDE integration
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -67,7 +74,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # Debug flags
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         add_compile_options(-g -O0)
-        add_compile_definitions(DEBUG _DEBUG ULTRAIDE_DEBUG=1)
+        add_compile_definitions(DEBUG _DEBUG CODERBOX_DEBUG=1)
     endif()
     
     # Release flags
@@ -81,7 +88,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endif()
     
     # Sanitizers
-    if(ULTRAIDE_ENABLE_SANITIZERS)
+    if(CODERBOX_ENABLE_SANITIZERS)
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
         add_link_options(-fsanitize=address,undefined)
     endif()
@@ -98,7 +105,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # Debug flags
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         add_compile_options(/Od /Zi)
-        add_compile_definitions(DEBUG _DEBUG ULTRAIDE_DEBUG=1)
+        add_compile_definitions(DEBUG _DEBUG CODERBOX_DEBUG=1)
     endif()
     
     # Release flags
@@ -114,32 +121,29 @@ endif()
 # Threading support
 find_package(Threads REQUIRED)
 
-# UltraCanvas Framework (parent project)
-# Assuming UltraCanvas is built as part of parent project or installed
-if(NOT TARGET UltraCanvas::Core)
-    # Try to find installed UltraCanvas
-    find_package(UltraCanvas QUIET)
-    
-    if(NOT UltraCanvas_FOUND)
-        message(STATUS "UltraCanvas not found, will use relative paths")
-        set(ULTRACANVAS_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
-        set(ULTRACANVAS_LIBRARY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build")
-    endif()
+# fmt — used by UltraCanvas' public interface
+include(FetchContent)
+FetchContent_Declare(
+    fmt
+    GIT_REPOSITORY https://github.com/fmtlib/fmt
+    GIT_TAG        e69e5f977d458f2650bb346dadf2ad30c5320281  # 10.2.1
+)
+FetchContent_MakeAvailable(fmt)
+
+# UltraCanvas — built from source so edits in UltraCanvas/ trigger a rebuild.
+# Point at the inner library CMakeLists, not the outer demo-app project root.
+# Custom binary dir is required because the source path is a symlink outside
+# CoderBox's tree (CoderBox/UltraCanvas -> /home/slenz/projects/UltraCanvas).
+if(NOT TARGET UltraCanvas)
+    add_subdirectory(
+        ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas
+        ${CMAKE_BINARY_DIR}/UltraCanvas_build
+    )
 endif()
 
-# Platform-specific dependencies
-if(UNIX AND NOT APPLE)
-    # Linux
-    find_package(X11 QUIET)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(CAIRO cairo)
-        pkg_check_modules(PANGO pango pangocairo)
-    endif()
-elseif(WIN32)
-    # Windows - no additional dependencies needed
-elseif(APPLE)
-    # macOS
+# Platform-specific extras CoderBox itself needs (UltraCanvas already pulls
+# in cairo, pango, freetype, glib, tinyxml2, vips, gtk3, x11, fontconfig, fmt).
+if(APPLE)
     find_library(COCOA_LIBRARY Cocoa)
     find_library(COREGRAPHICS_LIBRARY CoreGraphics)
 endif()
@@ -149,108 +153,114 @@ endif()
 # ============================================================================
 
 # Core IDE sources
-set(ULTRAIDE_CORE_SOURCES
-    UltraIDE.cpp
+set(CODERBOX_CORE_SOURCES
+    UI/UCCoderBox_Core.cpp
+    CoderBox.cpp
     main.cpp
 )
 
-set(ULTRAIDE_CORE_HEADERS
-    UltraIDE.h
+set(CODERBOX_CORE_HEADERS
+    CoderBox.h
+    UI/UCCoderBox_Core.h
 )
 
 # Project management sources
-set(ULTRAIDE_PROJECT_SOURCES
-    Project/UCIDEProject.cpp
+set(CODERBOX_PROJECT_SOURCES
+    Project/UCCoderBoxProject.cpp
+    Project/UCCoderBoxProjectTreeView.cpp
 )
 
-set(ULTRAIDE_PROJECT_HEADERS
-    Project/UCIDEProject.h
+set(CODERBOX_PROJECT_HEADERS
+    Project/UCCoderBoxProject.h
+    Project/UCCoderBoxProjectTreeView.h
 )
 
 # Build system sources
-set(ULTRAIDE_BUILD_SOURCES
+set(CODERBOX_BUILD_SOURCES
     Build/UCBuildManager.cpp
     Build/UCBuildOutput.cpp
+    Build/UCCMakeParser.cpp
 )
 
-set(ULTRAIDE_BUILD_HEADERS
+set(CODERBOX_BUILD_HEADERS
     Build/IUCCompilerPlugin.h
     Build/UCBuildManager.h
     Build/UCBuildOutput.h
+    Build/UCCMakeParser.h
 )
 
 # Compiler plugin sources - conditionally included
-set(ULTRAIDE_PLUGIN_SOURCES "")
-set(ULTRAIDE_PLUGIN_HEADERS "")
+set(CODERBOX_PLUGIN_SOURCES "")
+set(CODERBOX_PLUGIN_HEADERS "")
 
-if(ULTRAIDE_PLUGIN_GCC)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCGCCPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCGCCPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_GCC_ENABLED)
+if(CODERBOX_PLUGIN_GCC)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCGCCPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCGCCPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_GCC_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_FREEPASCAL)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCFreePascalPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCFreePascalPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_FREEPASCAL_ENABLED)
+if(CODERBOX_PLUGIN_FREEPASCAL)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCFreePascalPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCFreePascalPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_FREEPASCAL_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_RUST)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES 
+if(CODERBOX_PLUGIN_RUST)
+    list(APPEND CODERBOX_PLUGIN_SOURCES 
         Build/Plugins/UCRustPlugin.cpp
         Build/Plugins/UCRustPlugin_Cargo.cpp
     )
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCRustPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_RUST_ENABLED)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCRustPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_RUST_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_PYTHON)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCPythonPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCPythonPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_PYTHON_ENABLED)
+if(CODERBOX_PLUGIN_PYTHON)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCPythonPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCPythonPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_PYTHON_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_JAVA)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCJavaPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCJavaPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_JAVA_ENABLED)
+if(CODERBOX_PLUGIN_JAVA)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCJavaPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCJavaPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_JAVA_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_GO)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCGoPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCGoPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_GO_ENABLED)
+if(CODERBOX_PLUGIN_GO)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCGoPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCGoPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_GO_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_CSHARP)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCCSharpPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCCSharpPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_CSHARP_ENABLED)
+if(CODERBOX_PLUGIN_CSHARP)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCCSharpPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCCSharpPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_CSHARP_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_FORTRAN)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCFortranPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCFortranPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_FORTRAN_ENABLED)
+if(CODERBOX_PLUGIN_FORTRAN)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCFortranPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCFortranPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_FORTRAN_ENABLED)
 endif()
 
-if(ULTRAIDE_PLUGIN_LUA)
-    list(APPEND ULTRAIDE_PLUGIN_SOURCES Build/Plugins/UCLuaPlugin.cpp)
-    list(APPEND ULTRAIDE_PLUGIN_HEADERS Build/Plugins/UCLuaPlugin.h)
-    add_compile_definitions(ULTRAIDE_PLUGIN_LUA_ENABLED)
+if(CODERBOX_PLUGIN_LUA)
+    list(APPEND CODERBOX_PLUGIN_SOURCES Build/Plugins/UCLuaPlugin.cpp)
+    list(APPEND CODERBOX_PLUGIN_HEADERS Build/Plugins/UCLuaPlugin.h)
+    add_compile_definitions(CODERBOX_PLUGIN_LUA_ENABLED)
 endif()
 
 # CMake integration sources (optional future)
-set(ULTRAIDE_CMAKE_SOURCES
+set(CODERBOX_CMAKE_SOURCES
     # Build/CMakeIntegration/UCCMakeParser.cpp
 )
 
-set(ULTRAIDE_CMAKE_HEADERS
+set(CODERBOX_CMAKE_HEADERS
     # Build/CMakeIntegration/UCCMakeParser.h
 )
 
 # UI sources (Phase 4 - future)
-set(ULTRAIDE_UI_SOURCES
+set(CODERBOX_UI_SOURCES
     # UI/UCIDELayout.cpp
     # UI/UCIDEMenuBar.cpp
     # UI/UCIDEToolbar.cpp
@@ -258,7 +268,7 @@ set(ULTRAIDE_UI_SOURCES
     # UI/UCIDEOutputConsole.cpp
 )
 
-set(ULTRAIDE_UI_HEADERS
+set(CODERBOX_UI_HEADERS
     # UI/UCIDELayout.h
     # UI/UCIDEMenuBar.h
     # UI/UCIDEToolbar.h
@@ -267,11 +277,11 @@ set(ULTRAIDE_UI_HEADERS
 )
 
 # Editor sources (Phase 4 - future)
-set(ULTRAIDE_EDITOR_SOURCES
+set(CODERBOX_EDITOR_SOURCES
     # Editor/UCIDEEditor.cpp
 )
 
-set(ULTRAIDE_EDITOR_HEADERS
+set(CODERBOX_EDITOR_HEADERS
     # Editor/UCIDEEditor.h
 )
 
@@ -279,24 +289,24 @@ set(ULTRAIDE_EDITOR_HEADERS
 # COMBINE ALL SOURCES
 # ============================================================================
 
-set(ULTRAIDE_ALL_SOURCES
-    ${ULTRAIDE_CORE_SOURCES}
-    ${ULTRAIDE_PROJECT_SOURCES}
-    ${ULTRAIDE_BUILD_SOURCES}
-    ${ULTRAIDE_PLUGIN_SOURCES}
-    ${ULTRAIDE_CMAKE_SOURCES}
-    ${ULTRAIDE_UI_SOURCES}
-    ${ULTRAIDE_EDITOR_SOURCES}
+set(CODERBOX_ALL_SOURCES
+    ${CODERBOX_CORE_SOURCES}
+    ${CODERBOX_PROJECT_SOURCES}
+    ${CODERBOX_BUILD_SOURCES}
+    ${CODERBOX_PLUGIN_SOURCES}
+    ${CODERBOX_CMAKE_SOURCES}
+    ${CODERBOX_UI_SOURCES}
+    ${CODERBOX_EDITOR_SOURCES}
 )
 
-set(ULTRAIDE_ALL_HEADERS
-    ${ULTRAIDE_CORE_HEADERS}
-    ${ULTRAIDE_PROJECT_HEADERS}
-    ${ULTRAIDE_BUILD_HEADERS}
-    ${ULTRAIDE_PLUGIN_HEADERS}
-    ${ULTRAIDE_CMAKE_HEADERS}
-    ${ULTRAIDE_UI_HEADERS}
-    ${ULTRAIDE_EDITOR_HEADERS}
+set(CODERBOX_ALL_HEADERS
+    ${CODERBOX_CORE_HEADERS}
+    ${CODERBOX_PROJECT_HEADERS}
+    ${CODERBOX_BUILD_HEADERS}
+    ${CODERBOX_PLUGIN_HEADERS}
+    ${CODERBOX_CMAKE_HEADERS}
+    ${CODERBOX_UI_HEADERS}
+    ${CODERBOX_EDITOR_HEADERS}
 )
 
 # ============================================================================
@@ -304,59 +314,34 @@ set(ULTRAIDE_ALL_HEADERS
 # ============================================================================
 
 # Main executable
-add_executable(UltraIDE
-    ${ULTRAIDE_ALL_SOURCES}
-    ${ULTRAIDE_ALL_HEADERS}
+add_executable(CoderBox
+    ${CODERBOX_ALL_SOURCES}
+    ${CODERBOX_ALL_HEADERS}
 )
 
-# Include directories
-target_include_directories(UltraIDE PRIVATE
+# Include directories (CoderBox's own headers; UltraCanvas include path is
+# propagated via the UltraCanvas target's PUBLIC interface).
+target_include_directories(CoderBox PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_CURRENT_SOURCE_DIR}/../..
 )
-
-# Add UltraCanvas include if not found as package
-if(DEFINED ULTRACANVAS_INCLUDE_DIR)
-    target_include_directories(UltraIDE PRIVATE ${ULTRACANVAS_INCLUDE_DIR})
-endif()
 
 # ============================================================================
 # LINK LIBRARIES
 # ============================================================================
 
-target_link_libraries(UltraIDE PRIVATE
+# UltraCanvas transitively brings in cairo, pango, freetype, glib, tinyxml2,
+# libvips, gtk3, x11, fontconfig, fmt, and platform GL libs.
+target_link_libraries(CoderBox PRIVATE
+    UltraCanvas
     Threads::Threads
 )
 
-# Link UltraCanvas if found
-if(TARGET UltraCanvas::Core)
-    target_link_libraries(UltraIDE PRIVATE UltraCanvas::Core)
-elseif(DEFINED ULTRACANVAS_LIBRARY_DIR)
-    target_link_directories(UltraIDE PRIVATE ${ULTRACANVAS_LIBRARY_DIR})
-    target_link_libraries(UltraIDE PRIVATE ultracanvas)
-endif()
-
 # Platform-specific libraries
 if(UNIX AND NOT APPLE)
-    # Linux
-    if(X11_FOUND)
-        target_link_libraries(UltraIDE PRIVATE ${X11_LIBRARIES})
-        target_include_directories(UltraIDE PRIVATE ${X11_INCLUDE_DIR})
-    endif()
-    if(CAIRO_FOUND)
-        target_link_libraries(UltraIDE PRIVATE ${CAIRO_LIBRARIES})
-        target_include_directories(UltraIDE PRIVATE ${CAIRO_INCLUDE_DIRS})
-    endif()
-    if(PANGO_FOUND)
-        target_link_libraries(UltraIDE PRIVATE ${PANGO_LIBRARIES})
-        target_include_directories(UltraIDE PRIVATE ${PANGO_INCLUDE_DIRS})
-    endif()
-    target_link_libraries(UltraIDE PRIVATE dl)
-    
+    target_link_libraries(CoderBox PRIVATE dl)
+
 elseif(WIN32)
-    # Windows
-    target_link_libraries(UltraIDE PRIVATE
+    target_link_libraries(CoderBox PRIVATE
         user32
         gdi32
         shell32
@@ -364,24 +349,23 @@ elseif(WIN32)
         comdlg32
         advapi32
     )
-    
+
     # Set Windows subsystem (GUI application)
-    set_target_properties(UltraIDE PROPERTIES
+    set_target_properties(CoderBox PROPERTIES
         WIN32_EXECUTABLE TRUE
     )
-    
+
 elseif(APPLE)
-    # macOS
-    target_link_libraries(UltraIDE PRIVATE
+    target_link_libraries(CoderBox PRIVATE
         ${COCOA_LIBRARY}
         ${COREGRAPHICS_LIBRARY}
     )
     
     # Set macOS bundle properties
-    set_target_properties(UltraIDE PROPERTIES
+    set_target_properties(CoderBox PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Info.plist.in"
-        MACOSX_BUNDLE_BUNDLE_NAME "ULTRA IDE"
+        MACOSX_BUNDLE_BUNDLE_NAME "CoderBox"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_GUI_IDENTIFIER "dev.ultracanvas.ultraide"
@@ -392,23 +376,19 @@ endif()
 # STATIC LIBRARY TARGET (for embedding/testing)
 # ============================================================================
 
-add_library(UltraIDELib STATIC
-    ${ULTRAIDE_PROJECT_SOURCES}
-    ${ULTRAIDE_BUILD_SOURCES}
-    ${ULTRAIDE_PLUGIN_SOURCES}
-    ${ULTRAIDE_ALL_HEADERS}
+add_library(CoderBoxLib STATIC
+    ${CODERBOX_PROJECT_SOURCES}
+    ${CODERBOX_BUILD_SOURCES}
+    ${CODERBOX_PLUGIN_SOURCES}
+    ${CODERBOX_ALL_HEADERS}
 )
 
-target_include_directories(UltraIDELib PUBLIC
+target_include_directories(CoderBoxLib PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
 
-if(DEFINED ULTRACANVAS_INCLUDE_DIR)
-    target_include_directories(UltraIDELib PUBLIC ${ULTRACANVAS_INCLUDE_DIR})
-endif()
-
-target_link_libraries(UltraIDELib PUBLIC
+target_link_libraries(CoderBoxLib PUBLIC
+    UltraCanvas
     Threads::Threads
 )
 
@@ -419,26 +399,26 @@ target_link_libraries(UltraIDELib PUBLIC
 include(GNUInstallDirs)
 
 # Install executable
-install(TARGETS UltraIDE
+install(TARGETS CoderBox
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
 # Install library
-install(TARGETS UltraIDELib
+install(TARGETS CoderBoxLib
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 
 # Install headers
-install(FILES ${ULTRAIDE_ALL_HEADERS}
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/UltraIDE
+install(FILES ${CODERBOX_ALL_HEADERS}
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/CoderBox
 )
 
 # Install resources
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
     install(DIRECTORY Resources/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/UltraIDE
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/CoderBox
         FILES_MATCHING 
             PATTERN "*.png"
             PATTERN "*.svg"
@@ -451,7 +431,7 @@ endif()
 # TESTING
 # ============================================================================
 
-if(ULTRAIDE_BUILD_TESTS)
+if(CODERBOX_BUILD_TESTS)
     enable_testing()
     
     # Find or fetch Google Test
@@ -468,38 +448,38 @@ if(ULTRAIDE_BUILD_TESTS)
     endif()
     
     # Test executable
-    add_executable(UltraIDETests
+    add_executable(CoderBoxTests
         Tests/test_main.cpp
         Tests/test_project.cpp
         Tests/test_build_manager.cpp
         Tests/test_plugins.cpp
     )
     
-    target_link_libraries(UltraIDETests PRIVATE
-        UltraIDELib
+    target_link_libraries(CoderBoxTests PRIVATE
+        CoderBoxLib
         GTest::gtest
         GTest::gtest_main
     )
     
-    target_include_directories(UltraIDETests PRIVATE
+    target_include_directories(CoderBoxTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
     )
     
     # Register tests
     include(GoogleTest)
-    gtest_discover_tests(UltraIDETests)
+    gtest_discover_tests(CoderBoxTests)
 endif()
 
 # ============================================================================
 # DOCUMENTATION
 # ============================================================================
 
-if(ULTRAIDE_BUILD_DOCS)
+if(CODERBOX_BUILD_DOCS)
     find_package(Doxygen QUIET)
     
     if(Doxygen_FOUND)
         set(DOXYGEN_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/docs")
-        set(DOXYGEN_PROJECT_NAME "ULTRA IDE")
+        set(DOXYGEN_PROJECT_NAME "CoderBox")
         set(DOXYGEN_PROJECT_BRIEF "Integrated Development Environment for ULTRA OS")
         set(DOXYGEN_EXTRACT_ALL YES)
         set(DOXYGEN_EXTRACT_PRIVATE YES)
@@ -507,7 +487,7 @@ if(ULTRAIDE_BUILD_DOCS)
         set(DOXYGEN_GENERATE_LATEX NO)
         
         doxygen_add_docs(docs
-            ${ULTRAIDE_ALL_HEADERS}
+            ${CODERBOX_ALL_HEADERS}
             COMMENT "Generating API documentation with Doxygen"
         )
     else()
@@ -519,7 +499,7 @@ endif()
 # PACKAGING
 # ============================================================================
 
-set(CPACK_PACKAGE_NAME "UltraIDE")
+set(CPACK_PACKAGE_NAME "CoderBox")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY ${PROJECT_DESCRIPTION})
 set(CPACK_PACKAGE_VENDOR "UltraCanvas Framework")
@@ -530,12 +510,12 @@ set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
 # Platform-specific packaging
 if(WIN32)
     set(CPACK_GENERATOR "NSIS;ZIP")
-    set(CPACK_NSIS_DISPLAY_NAME "ULTRA IDE")
-    set(CPACK_NSIS_PACKAGE_NAME "ULTRA IDE")
+    set(CPACK_NSIS_DISPLAY_NAME "CoderBox")
+    set(CPACK_NSIS_PACKAGE_NAME "CoderBox")
     set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 elseif(APPLE)
     set(CPACK_GENERATOR "DragNDrop;ZIP")
-    set(CPACK_DMG_VOLUME_NAME "ULTRA IDE")
+    set(CPACK_DMG_VOLUME_NAME "CoderBox")
 else()
     set(CPACK_GENERATOR "TGZ;DEB;RPM")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libstdc++6, libx11-6")
@@ -550,7 +530,7 @@ include(CPack)
 
 message(STATUS "")
 message(STATUS "========================================")
-message(STATUS "  ULTRA IDE Build Configuration")
+message(STATUS "  CoderBox Build Configuration")
 message(STATUS "========================================")
 message(STATUS "  Version:        ${PROJECT_VERSION}")
 message(STATUS "  Build Type:     ${CMAKE_BUILD_TYPE}")
@@ -558,19 +538,19 @@ message(STATUS "  C++ Standard:   ${CMAKE_CXX_STANDARD}")
 message(STATUS "  Compiler:       ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "")
 message(STATUS "  Plugins Enabled:")
-message(STATUS "    GCC/G++:      ${ULTRAIDE_PLUGIN_GCC}")
-message(STATUS "    FreePascal:   ${ULTRAIDE_PLUGIN_FREEPASCAL}")
-message(STATUS "    Rust:         ${ULTRAIDE_PLUGIN_RUST}")
-message(STATUS "    Python:       ${ULTRAIDE_PLUGIN_PYTHON}")
-message(STATUS "    Java:         ${ULTRAIDE_PLUGIN_JAVA}")
-message(STATUS "    Go:           ${ULTRAIDE_PLUGIN_GO}")
-message(STATUS "    C#:           ${ULTRAIDE_PLUGIN_CSHARP}")
-message(STATUS "    Fortran:      ${ULTRAIDE_PLUGIN_FORTRAN}")
-message(STATUS "    Lua:          ${ULTRAIDE_PLUGIN_LUA}")
+message(STATUS "    GCC/G++:      ${CODERBOX_PLUGIN_GCC}")
+message(STATUS "    FreePascal:   ${CODERBOX_PLUGIN_FREEPASCAL}")
+message(STATUS "    Rust:         ${CODERBOX_PLUGIN_RUST}")
+message(STATUS "    Python:       ${CODERBOX_PLUGIN_PYTHON}")
+message(STATUS "    Java:         ${CODERBOX_PLUGIN_JAVA}")
+message(STATUS "    Go:           ${CODERBOX_PLUGIN_GO}")
+message(STATUS "    C#:           ${CODERBOX_PLUGIN_CSHARP}")
+message(STATUS "    Fortran:      ${CODERBOX_PLUGIN_FORTRAN}")
+message(STATUS "    Lua:          ${CODERBOX_PLUGIN_LUA}")
 message(STATUS "")
 message(STATUS "  Options:")
-message(STATUS "    Build Tests:  ${ULTRAIDE_BUILD_TESTS}")
-message(STATUS "    Build Docs:   ${ULTRAIDE_BUILD_DOCS}")
-message(STATUS "    Sanitizers:   ${ULTRAIDE_ENABLE_SANITIZERS}")
+message(STATUS "    Build Tests:  ${CODERBOX_BUILD_TESTS}")
+message(STATUS "    Build Docs:   ${CODERBOX_BUILD_DOCS}")
+message(STATUS "    Sanitizers:   ${CODERBOX_ENABLE_SANITIZERS}")
 message(STATUS "========================================")
 message(STATUS "")

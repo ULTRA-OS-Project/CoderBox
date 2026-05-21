@@ -6,7 +6,7 @@
 #pragma once
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // ENUMERATIONS (forward declared for pointer/reference use)
@@ -102,5 +102,5 @@ class UCRegistersPanel;
 class UCMemoryPanel;
 class UCDisassemblyPanel;
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

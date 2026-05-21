@@ -101,7 +101,7 @@ int main(int argc, char* argv[]) {
     
     // Step 1: Initialize business logic layer
     CoderBoxConfig businessConfig = CoderBoxConfig::Default();
-    if (!CoderBox::Instance().Initialize(businessConfig)) {
+    if (!GetCoderBox().Initialize(businessConfig)) {
         std::cerr << "Failed to initialize CoderBox business logic" << std::endl;
         return -1;
     }
@@ -110,51 +110,77 @@ int main(int argc, char* argv[]) {
     auto app = CreateCoderBox(uiConfig);
     if (!app) {
         std::cerr << "Failed to create CoderBox UI application" << std::endl;
-        CoderBox::Instance().Shutdown();
+        GetCoderBox().Shutdown();
         return -1;
     }
     
-    // Step 3: Connect UI layer to business logic layer
-    // Build callbacks
-    CoderBox::Instance().onBuildOutput = [&app](const std::string& line) {
-        app->WriteBuildOutput(line + "\n");
+    // Step 3: Connect UI layer to business logic layer.
+    // Build callbacks fire on UCBuildManager's worker thread, so each one
+    // posts a lambda back to the UI thread (where touching widgets is safe
+    // and the main event loop is already awake to repaint).
+    auto* ui = app.get();
+
+    GetCoderBox().onBuildOutput = [ui](const std::string& line) {
+        ui->PostToUIThread([ui, line] {
+            ui->WriteBuildOutput(line + "\n");
+        });
     };
-    
-    CoderBox::Instance().onCompilerMessage = [&app](const CompilerMessage& msg) {
-        if (msg.type == MessageType::Error) {
-            app->WriteError(msg.file, msg.line, msg.column, msg.message);
-        } else if (msg.type == MessageType::Warning) {
-            app->WriteWarning(msg.file, msg.line, msg.column, msg.message);
-        }
+
+    GetCoderBox().onCompilerMessage = [ui](const CompilerMessage& msg) {
+        ui->PostToUIThread([ui, msg] {
+            if (msg.IsError()) {
+                ui->WriteError(msg.filePath, msg.line, msg.column, msg.message);
+            } else if (msg.IsWarning()) {
+                ui->WriteWarning(msg.filePath, msg.line, msg.column, msg.message);
+            }
+        });
     };
-    
-    CoderBox::Instance().onBuildComplete = [&app](const BuildResult& result) {
-        app->SetErrorCounts(result.errorCount, result.warningCount);
-        app->SetStatus(result.success ? "Build succeeded" : "Build failed");
+
+    GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
+        ui->PostToUIThread([ui, result] {
+            ui->SetErrorCounts(result.errorCount, result.warningCount);
+            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+        });
     };
-    
-    CoderBox::Instance().onStateChange = [&app](CoderBoxState state) {
-        app->SetStatus(CoderBoxStateToString(state));
+
+    GetCoderBox().onStateChange = [ui](CoderBoxState state) {
+        ui->PostToUIThread([ui, state] {
+            ui->SetStatus(CoderBoxStateToString(state));
+        });
+    };
+
+    // Running program's stdout/stderr → Application tab (auto-switched to).
+    GetCoderBox().onRunOutput = [ui](const std::string& line) {
+        ui->PostToUIThread([ui, line] {
+            ui->WriteApplicationOutput(line);
+            ui->SetActiveOutputTab(OutputTabType::Application);
+        });
+    };
+
+    GetCoderBox().onRunComplete = [ui](int exitCode) {
+        ui->PostToUIThread([ui, exitCode] {
+            ui->WriteApplicationOutput("\n[Exited " + std::to_string(exitCode) + "]\n");
+        });
     };
     
     // Connect UI commands to business logic
     app->onCommand = [](CoderBoxCommand cmd) {
         switch (cmd) {
             case CoderBoxCommand::BuildBuild:
-                CoderBox::Instance().Build();
+                GetCoderBox().Build();
                 break;
             case CoderBoxCommand::BuildRebuild:
-                CoderBox::Instance().Rebuild();
+                GetCoderBox().Rebuild();
                 break;
             case CoderBoxCommand::BuildClean:
-                CoderBox::Instance().Clean();
+                GetCoderBox().Clean();
                 break;
             case CoderBoxCommand::BuildRun:
-                CoderBox::Instance().Run();
+                GetCoderBox().BuildAndRun();   // build (if needed) then run
                 break;
             case CoderBoxCommand::BuildStop:
-                CoderBox::Instance().CancelBuild();
-                CoderBox::Instance().Stop();
+                GetCoderBox().CancelBuild();
+                GetCoderBox().Stop();
                 break;
             default:
                 // Other commands handled by UI layer
@@ -165,7 +191,7 @@ int main(int argc, char* argv[]) {
     // Step 4: Open project if specified
     if (!projectPath.empty()) {
         std::cout << "Opening project: " << projectPath << std::endl;
-        auto project = CoderBox::Instance().OpenProject(projectPath);
+        auto project = GetCoderBox().OpenProject(projectPath);
         if (project) {
             app->OpenProject(projectPath);
         }
@@ -178,7 +204,7 @@ int main(int argc, char* argv[]) {
     int result = app->Run();
     
     // Step 6: Shutdown
-    CoderBox::Instance().Shutdown();
+    GetCoderBox().Shutdown();
     
     std::cout << "\nCoderBox terminated with code: " << result << std::endl;
     

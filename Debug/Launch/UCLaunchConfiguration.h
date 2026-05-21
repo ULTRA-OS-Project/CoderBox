@@ -12,7 +12,7 @@
 #include <optional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Type of launch configuration
@@ -368,5 +368,5 @@ PreLaunchAction StringToPreLaunchAction(const std::string& str);
 std::string StopAtEntryToString(StopAtEntry stop);
 StopAtEntry StringToStopAtEntry(const std::string& str);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

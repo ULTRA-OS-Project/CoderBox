@@ -13,7 +13,7 @@
 #include <condition_variable>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief GDB plugin configuration
@@ -243,5 +243,5 @@ private:
     mutable std::mutex stateMutex_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -11,7 +11,7 @@
 #include <cctype>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCMemoryPanel::UCMemoryPanel(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasContainer(id, 0, x, y, width, height) {
@@ -694,5 +694,5 @@ void UCMemoryPanel::ClearSearchHighlights() {
     Invalidate();
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

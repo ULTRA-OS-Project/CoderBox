@@ -15,7 +15,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // LUA VERSION/IMPLEMENTATION
@@ -148,7 +148,7 @@ struct LuaFunctionInfo {
 struct LuaModuleInfo {
     std::string name;
     std::string file;
-    std::vector<std::string> requires;  // Required modules
+    std::vector<std::string> requiredModules;  // Required modules
     std::vector<std::string> exports;   // Exported names
 };
 
@@ -560,5 +560,5 @@ inline std::string LuaVersionToString(LuaVersion ver) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

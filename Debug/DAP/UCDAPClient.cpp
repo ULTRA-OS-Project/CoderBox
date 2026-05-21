@@ -23,7 +23,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 namespace DAP {
 
 UCDAPClient::UCDAPClient() = default;
@@ -794,5 +794,5 @@ std::future<Response> UCDAPClient::Completions(int frameId, const std::string& t
 }
 
 } // namespace DAP
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

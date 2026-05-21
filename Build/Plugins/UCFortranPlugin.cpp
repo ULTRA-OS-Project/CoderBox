@@ -22,7 +22,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEFAULT CONFIGURATION
@@ -1179,5 +1179,5 @@ bool UCFortranPlugin::ExecuteCommand(const std::vector<std::string>& args,
 #endif
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

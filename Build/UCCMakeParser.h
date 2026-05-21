@@ -5,8 +5,8 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 #pragma once
 
-#include "../IUCCompilerPlugin.h"
-#include "../../Project/UCIDEProject.h"
+#include "./IUCCompilerPlugin.h"
+#include "../Project/UCCoderBoxProject.h"
 #include <string>
 #include <vector>
 #include <map>
@@ -15,7 +15,7 @@
 #include <regex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CMAKE COMMAND TYPES
@@ -328,14 +328,14 @@ public:
     // ===== PROJECT CONVERSION =====
     
     /**
-     * @brief Convert parsed project to UCIDEProject
+     * @brief Convert parsed project to UCCoderBoxProject
      */
-    std::shared_ptr<UCIDEProject> ToIDEProject(const CMakeParsedProject& parsed);
+    std::shared_ptr<UCCoderBoxProject> ToIDEProject(const CMakeParsedProject& parsed);
     
     /**
-     * @brief Update UCIDEProject from parsed CMake
+     * @brief Update UCCoderBoxProject from parsed CMake
      */
-    void UpdateIDEProject(std::shared_ptr<UCIDEProject> project,
+    void UpdateIDEProject(std::shared_ptr<UCCoderBoxProject> project,
                           const CMakeParsedProject& parsed);
     
     // ===== CALLBACKS =====
@@ -525,5 +525,5 @@ private:
                      const std::string& workDir);
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

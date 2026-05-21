@@ -21,7 +21,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEFAULT CONFIGURATION
@@ -1210,16 +1210,16 @@ PythonTestSummary UCPythonPlugin::RunPytest(const std::string& testPath,
             
             std::string result = match[4].str();
             if (result == "PASSED") {
-                test.status = PythonTestResult::Status::Passed;
+                test.status = PythonTestResult::PythonTestStatus::Passed;
                 summary.passed++;
             } else if (result == "FAILED") {
-                test.status = PythonTestResult::Status::Failed;
+                test.status = PythonTestResult::PythonTestStatus::Failed;
                 summary.failed++;
             } else if (result == "ERROR") {
-                test.status = PythonTestResult::Status::Error;
+                test.status = PythonTestResult::PythonTestStatus::Error;
                 summary.errors++;
             } else if (result == "SKIPPED") {
-                test.status = PythonTestResult::Status::Skipped;
+                test.status = PythonTestResult::PythonTestStatus::Skipped;
                 summary.skipped++;
             }
             
@@ -1283,16 +1283,16 @@ PythonTestSummary UCPythonPlugin::RunUnittest(const std::string& testPath,
             
             std::string result = match[3].str();
             if (result == "ok") {
-                test.status = PythonTestResult::Status::Passed;
+                test.status = PythonTestResult::PythonTestStatus::Passed;
                 summary.passed++;
             } else if (result == "FAIL") {
-                test.status = PythonTestResult::Status::Failed;
+                test.status = PythonTestResult::PythonTestStatus::Failed;
                 summary.failed++;
             } else if (result == "ERROR") {
-                test.status = PythonTestResult::Status::Error;
+                test.status = PythonTestResult::PythonTestStatus::Error;
                 summary.errors++;
             } else if (result == "skipped") {
-                test.status = PythonTestResult::Status::Skipped;
+                test.status = PythonTestResult::PythonTestStatus::Skipped;
                 summary.skipped++;
             }
             
@@ -1605,5 +1605,5 @@ void UCPythonPlugin::SetConfig(const PythonPluginConfig& config) {
     DetectInstallation();
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -12,7 +12,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Signal disposition (what to do when signal is received)
@@ -262,5 +262,5 @@ std::string GetSignalDescription(int signalNumber);
  */
 bool IsSignalFatal(int signalNumber);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

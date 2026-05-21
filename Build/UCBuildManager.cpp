@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <filesystem>
 
 // Platform-specific includes
 #ifdef _WIN32
@@ -23,7 +24,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // UCBUILDMANAGER IMPLEMENTATION
@@ -118,7 +119,7 @@ void UCBuildManager::WorkerThread() {
     }
 }
 
-void UCBuildManager::BuildProject(std::shared_ptr<UCIDEProject> project) {
+void UCBuildManager::BuildProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return;
     
     BuildQueueItem item;
@@ -138,22 +139,23 @@ void UCBuildManager::BuildProject(std::shared_ptr<UCIDEProject> project) {
     QueueBuild(item);
 }
 
-void UCBuildManager::BuildFile(std::shared_ptr<UCIDEProject> project, const std::string& filePath) {
+void UCBuildManager::BuildFile(std::shared_ptr<UCCoderBoxProject> project, const std::string& filePath) {
     if (!project) return;
-    
+
     BuildQueueItem item;
     item.project = project;
     item.job.projectPath = project->projectFilePath;
     item.job.configuration = project->GetActiveConfiguration();
     item.job.sourceFiles = {filePath};
     item.job.cleanBuild = false;
+    item.job.isSingleFileBuild = true;   // explicit intent — see BuildJob doc
     item.priority = 20;  // Higher priority for single file
     item.queuedTime = std::chrono::steady_clock::now();
-    
+
     QueueBuild(item);
 }
 
-void UCBuildManager::RebuildProject(std::shared_ptr<UCIDEProject> project) {
+void UCBuildManager::RebuildProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return;
     
     BuildQueueItem item;
@@ -172,7 +174,7 @@ void UCBuildManager::RebuildProject(std::shared_ptr<UCIDEProject> project) {
     QueueBuild(item);
 }
 
-void UCBuildManager::CleanProject(std::shared_ptr<UCIDEProject> project) {
+void UCBuildManager::CleanProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return;
     
     // For CMake projects, use cmake --build . --target clean
@@ -204,6 +206,16 @@ void UCBuildManager::CleanProject(std::shared_ptr<UCIDEProject> project) {
     EmitEvent(event);
 }
 
+void UCBuildManager::ProcessAndEmitLine(const std::string& line) {
+    if (onOutputLine) onOutputLine(line);
+    buildOutput.ProcessLine(line);
+    const auto& msgs = buildOutput.GetMessages();
+    for (size_t i = lastEmittedMessageIndex; i < msgs.size(); ++i) {
+        if (onCompilerMessage) onCompilerMessage(msgs[i]);
+    }
+    lastEmittedMessageIndex = msgs.size();
+}
+
 void UCBuildManager::CancelBuild() {
     if (buildInProgress) {
         cancelRequested = true;
@@ -220,68 +232,80 @@ void UCBuildManager::CancelAllBuilds() {
     }
 }
 
-void UCBuildManager::CMakeConfigure(std::shared_ptr<UCIDEProject> project) {
-    if (!project || !project->cmake.enabled) return;
-    
-    SetState(BuildState::Preparing);
-    buildInProgress = true;
-    currentProject = project;
-    
+BuildResult UCBuildManager::CMakeConfigureInternal(std::shared_ptr<UCCoderBoxProject> project) {
+    BuildResult result;
+    if (!project || !project->cmake.enabled) {
+        result.success = false;
+        result.exitCode = -1;
+        return result;
+    }
+
     if (onBuildStart) {
         onBuildStart(project->name + " (CMake Configure)");
     }
-    
+
     buildOutput.Clear();
-    
+    lastEmittedMessageIndex = 0;
+
     // Build cmake command
     std::vector<std::string> args;
     args.push_back("-B");
     args.push_back(project->cmake.buildDirectory);
-    
+
     // Add generator if specified
     if (!project->cmake.generator.empty()) {
         args.push_back("-G");
         args.push_back(project->cmake.generator);
     }
-    
+
     // Add variables
     for (const auto& var : project->cmake.variables) {
         args.push_back("-D" + var.first + "=" + var.second);
     }
-    
+
     // Execute cmake
     int exitCode = ExecuteProcess(
         "cmake",
         args,
         project->rootDirectory,
         [this](const std::string& line) {
-            buildOutput.ProcessLine(line);
+            ProcessAndEmitLine(line);
         }
     );
-    
-    BuildResult result;
+
     result.exitCode = exitCode;
     result.success = (exitCode == 0);
     result.messages = buildOutput.GetMessages();
     result.errorCount = buildOutput.GetErrorCount();
     result.warningCount = buildOutput.GetWarningCount();
     result.rawOutput = buildOutput.GetRawOutputString();
-    
+    return result;
+}
+
+void UCBuildManager::CMakeConfigure(std::shared_ptr<UCCoderBoxProject> project) {
+    if (!project || !project->cmake.enabled) return;
+
+    SetState(BuildState::Preparing);
+    buildInProgress = true;
+    currentProject = project;
+
+    BuildResult result = CMakeConfigureInternal(project);
+
     {
         std::lock_guard<std::mutex> lock(resultMutex);
         lastResult = result;
     }
-    
+
     SetState(result.success ? BuildState::Finished : BuildState::Failed);
     buildInProgress = false;
     currentProject = nullptr;
-    
+
     if (onBuildComplete) {
         onBuildComplete(result);
     }
 }
 
-void UCBuildManager::CMakeBuild(std::shared_ptr<UCIDEProject> project, const std::string& target) {
+void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target) {
     if (!project || !project->cmake.enabled) return;
     
     SetState(BuildState::Compiling);
@@ -296,21 +320,24 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCIDEProject> project, const std
     }
     
     buildOutput.Clear();
+    lastEmittedMessageIndex = 0;
+    // GCC parser handles g++ output that comes through cmake/ninja/make
+    buildOutput.SetParser(UCBuildOutput::GetParserForCompiler(CompilerType::GPlusPlus));
     auto startTime = std::chrono::steady_clock::now();
-    
+
     // Build cmake command
     std::vector<std::string> args;
     args.push_back("--build");
     args.push_back(project->cmake.buildDirectory);
-    
+
     if (!targetName.empty()) {
         args.push_back("--target");
         args.push_back(targetName);
     }
-    
+
     // Add parallel jobs
     args.push_back("-j");
-    
+
     // Execute cmake --build
     int exitCode = ExecuteProcess(
         "cmake",
@@ -318,13 +345,13 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCIDEProject> project, const std
         project->rootDirectory,
         [this](const std::string& line) {
             if (cancelRequested) return;
-            buildOutput.ProcessLine(line);
+            ProcessAndEmitLine(line);
         }
     );
     
     auto endTime = std::chrono::steady_clock::now();
     double buildTime = std::chrono::duration<double>(endTime - startTime).count();
-    
+
     BuildResult result;
     result.exitCode = exitCode;
     result.success = (exitCode == 0) && !cancelRequested;
@@ -333,6 +360,18 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCIDEProject> project, const std
     result.warningCount = buildOutput.GetWarningCount();
     result.rawOutput = buildOutput.GetRawOutputString();
     result.buildTimeSeconds = buildTime;
+
+    // Report where the binary landed. CMake places executables for single-
+    // config generators (Make/Ninja) at <buildDir>/<target>. Multi-config
+    // generators aren't expected on Linux.
+    if (result.success && !targetName.empty()) {
+        std::string binPath = project->rootDirectory + "/" +
+                              project->cmake.buildDirectory + "/" + targetName;
+        if (std::filesystem::exists(binPath)) {
+            result.outputFile = binPath;
+            if (onOutputLine) onOutputLine("Output: " + binPath + "\n");
+        }
+    }
     
     {
         std::lock_guard<std::mutex> lock(resultMutex);
@@ -355,7 +394,7 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCIDEProject> project, const std
     currentProject = nullptr;
 }
 
-void UCBuildManager::CMakeClean(std::shared_ptr<UCIDEProject> project) {
+void UCBuildManager::CMakeClean(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project || !project->cmake.enabled) return;
     
     SetState(BuildState::Cleaning);
@@ -371,10 +410,10 @@ void UCBuildManager::CMakeClean(std::shared_ptr<UCIDEProject> project) {
         args,
         project->rootDirectory,
         [this](const std::string& line) {
-            buildOutput.ProcessLine(line);
+            ProcessAndEmitLine(line);
         }
     );
-    
+
     SetState(BuildState::Finished);
 }
 
@@ -387,6 +426,24 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     
     // Use CMake build if enabled
     if (item.project->cmake.enabled && !item.job.IsSingleFileBuild()) {
+        // Auto-configure if the build directory hasn't been initialized yet.
+        std::string cachePath = item.project->rootDirectory + "/" +
+                                item.project->cmake.buildDirectory +
+                                "/CMakeCache.txt";
+        if (!std::filesystem::exists(cachePath)) {
+            BuildResult cfg = CMakeConfigureInternal(item.project);
+            if (!cfg.success) {
+                {
+                    std::lock_guard<std::mutex> lock(resultMutex);
+                    lastResult = cfg;
+                }
+                SetState(BuildState::Failed);
+                buildInProgress = false;
+                currentProject = nullptr;
+                if (onBuildComplete) onBuildComplete(cfg);
+                return;
+            }
+        }
         CMakeBuild(item.project, item.project->cmake.activeTarget);
         return;
     }
@@ -398,8 +455,9 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     }
     
     buildOutput.Clear();
+    lastEmittedMessageIndex = 0;
     auto startTime = std::chrono::steady_clock::now();
-    
+
     // Get compiler plugin
     auto& registry = UCCompilerPluginRegistry::Instance();
     auto plugin = registry.GetPlugin(item.project->primaryCompiler);
@@ -467,10 +525,22 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     int completedFiles = 0;
     
     BuildResult result = plugin->CompileSync(item.job.sourceFiles, item.job.configuration);
-    
-    // Process output
+
+    // Stream the captured raw output line-by-line through ProcessAndEmitLine
+    // so the UI sees compiler output (and parsed errors/warnings) just like
+    // it does for the CMake path. CompileSync runs synchronously and only
+    // hands back the full buffer, so we replay it here.
     if (!result.rawOutput.empty()) {
-        buildOutput.ProcessOutput(result.rawOutput);
+        std::string buf;
+        for (char c : result.rawOutput) {
+            if (c == '\n') {
+                ProcessAndEmitLine(buf);
+                buf.clear();
+            } else if (c != '\r') {
+                buf.push_back(c);
+            }
+        }
+        if (!buf.empty()) ProcessAndEmitLine(buf);
     }
     
     auto endTime = std::chrono::steady_clock::now();
@@ -946,5 +1016,5 @@ void SetEnvVar(const std::string& name, const std::string& value) {
 
 #endif
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -10,7 +10,7 @@
 #include <algorithm>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCDisassemblyPanel::UCDisassemblyPanel(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasContainer(id, 0, x, y, width, height) {
@@ -576,5 +576,5 @@ void UCDisassemblyPanel::HandleKeyPress(int keyCode, bool ctrl, bool shift, bool
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

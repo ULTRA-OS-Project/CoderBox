@@ -25,7 +25,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // FREEPASCAL PLUGIN CONFIG
@@ -687,5 +687,5 @@ void RegisterFreePascalPlugin() {
     registry.RegisterPlugin(CreateFreePascalPlugin());
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

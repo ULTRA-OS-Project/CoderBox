@@ -9,7 +9,7 @@
 #include <cmath>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCDebugGutterRenderer::UCDebugGutterRenderer() = default;
 
@@ -468,5 +468,5 @@ GutterIconType UCDebugGutterRenderer::GetBreakpointIconType(const Breakpoint& bp
     return GutterIconType::Breakpoint;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

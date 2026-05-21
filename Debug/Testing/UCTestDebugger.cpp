@@ -13,7 +13,7 @@
 #include <regex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // TestSuite
@@ -651,5 +651,5 @@ TestState StringToTestState(const std::string& str) {
     return TestState::NotRun;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

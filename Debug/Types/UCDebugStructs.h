@@ -15,7 +15,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // SOURCE LOCATION
@@ -657,5 +657,5 @@ using OutputCallback = std::function<void(const std::string&)>;
 using ErrorCallback = std::function<void(const std::string&)>;
 using ProgressCallback = std::function<void(float)>;
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

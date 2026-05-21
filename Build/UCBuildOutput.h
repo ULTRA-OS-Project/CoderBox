@@ -13,7 +13,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // OUTPUT PARSER INTERFACE
@@ -332,5 +332,5 @@ bool IsAbsolutePath(const std::string& path);
  */
 std::string MakeRelativePath(const std::string& path, const std::string& base);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

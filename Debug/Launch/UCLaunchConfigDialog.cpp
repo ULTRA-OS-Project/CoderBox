@@ -9,7 +9,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // UCLaunchConfigDialog IMPLEMENTATION
@@ -608,5 +608,5 @@ std::string UCLaunchConfigSelector::GetSelectedConfigurationId() const {
 
 void UCLaunchConfigSelector::HandleRender(IRenderContext* ctx) { UltraCanvasContainer::HandleRender(ctx); }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

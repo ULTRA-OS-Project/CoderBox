@@ -1,490 +1,629 @@
-// Apps/CoderBox/UI/UCCoderBoxApplication.cpp
-// Main CoderBox Application Implementation
-// Version: 2.0.0
-// Last Modified: 2025-12-30
-// Author: UltraCanvas Framework / CoderBox
+// UI/UCCoderBox_Core.cpp
+// CoderBox - UI shell implementation
+#include "UCCoderBox_Core.h"
+#include "UltraCanvasNativeDialogs.h"
+#include "../Project/UCCoderBoxProject.h"
+#include "../CoderBox.h"
 
-#include "UCCoderBoxApplication.h"
-#include <iostream>
-#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <iostream>
+#include <regex>
+#include <algorithm>
+
+namespace fs = std::filesystem;
 
 namespace UltraCanvas {
 namespace CoderBox {
 
-// ============================================================================
-// IDE THEME FACTORY METHODS
-// ============================================================================
-
+// ===== THEME =====
 CoderBoxTheme CoderBoxTheme::Dark() {
-    CoderBoxTheme theme;
-    
-    // Dark theme colors (VS Code inspired)
-    theme.windowBackground = Color(30, 30, 30);
-    theme.panelBackground = Color(37, 37, 38);
-    theme.editorBackground = Color(30, 30, 30);
-    theme.menuBarBackground = Color(60, 60, 60);
-    theme.toolbarBackground = Color(60, 60, 60);
-    theme.statusBarBackground = Color(0, 122, 204);
-    theme.tabBarBackground = Color(45, 45, 45);
-    
-    theme.textColor = Color(204, 204, 204);
-    theme.activeTextColor = Color(255, 255, 255);
-    theme.disabledTextColor = Color(128, 128, 128);
-    
-    theme.accentColor = Color(0, 122, 204);
-    theme.hoverColor = Color(80, 80, 80);
-    theme.selectedColor = Color(9, 71, 113);
-    
-    theme.errorColor = Color(229, 20, 0);
-    theme.warningColor = Color(240, 173, 78);
-    theme.successColor = Color(78, 201, 176);
-    theme.infoColor = Color(106, 153, 85);
-    
-    theme.dividerColor = Color(60, 60, 60);
-    theme.dividerHoverColor = Color(0, 122, 204);
-    
-    return theme;
+    return CoderBoxTheme{};
 }
 
 CoderBoxTheme CoderBoxTheme::Light() {
-    CoderBoxTheme theme;
-    
-    // Light theme colors
-    theme.windowBackground = Color(255, 255, 255);
-    theme.panelBackground = Color(243, 243, 243);
-    theme.editorBackground = Color(255, 255, 255);
-    theme.menuBarBackground = Color(236, 236, 236);
-    theme.toolbarBackground = Color(236, 236, 236);
-    theme.statusBarBackground = Color(0, 122, 204);
-    theme.tabBarBackground = Color(236, 236, 236);
-    
-    theme.textColor = Color(51, 51, 51);
-    theme.activeTextColor = Color(0, 0, 0);
-    theme.disabledTextColor = Color(160, 160, 160);
-    
-    theme.accentColor = Color(0, 122, 204);
-    theme.hoverColor = Color(224, 224, 224);
-    theme.selectedColor = Color(204, 228, 247);
-    
-    theme.errorColor = Color(229, 20, 0);
-    theme.warningColor = Color(215, 151, 6);
-    theme.successColor = Color(22, 130, 93);
-    theme.infoColor = Color(0, 122, 204);
-    
-    theme.dividerColor = Color(224, 224, 224);
-    theme.dividerHoverColor = Color(0, 122, 204);
-    
-    return theme;
+    CoderBoxTheme t;
+    t.windowBackground   = Color(245, 245, 245);
+    t.panelBackground    = Color(255, 255, 255);
+    t.editorBackground   = Color(255, 255, 255);
+    t.menuBarBackground  = Color(238, 238, 238);
+    t.toolbarBackground  = Color(238, 238, 238);
+    t.tabBarBackground   = Color(228, 228, 228);
+    t.textColor          = Color(40, 40, 40);
+    t.activeTextColor    = Color(0, 0, 0);
+    t.dividerColor       = Color(200, 200, 200);
+    return t;
 }
 
-CoderBoxTheme CoderBoxTheme::HighContrast() {
-    CoderBoxTheme theme;
-    
-    // High contrast theme
-    theme.windowBackground = Color(0, 0, 0);
-    theme.panelBackground = Color(0, 0, 0);
-    theme.editorBackground = Color(0, 0, 0);
-    theme.menuBarBackground = Color(0, 0, 0);
-    theme.toolbarBackground = Color(0, 0, 0);
-    theme.statusBarBackground = Color(0, 0, 0);
-    theme.tabBarBackground = Color(0, 0, 0);
-    
-    theme.textColor = Color(255, 255, 255);
-    theme.activeTextColor = Color(255, 255, 0);
-    theme.disabledTextColor = Color(128, 128, 128);
-    
-    theme.accentColor = Color(0, 255, 0);
-    theme.hoverColor = Color(51, 51, 51);
-    theme.selectedColor = Color(0, 128, 0);
-    
-    theme.errorColor = Color(255, 0, 0);
-    theme.warningColor = Color(255, 255, 0);
-    theme.successColor = Color(0, 255, 0);
-    theme.infoColor = Color(0, 255, 255);
-    
-    theme.dividerColor = Color(255, 255, 255);
-    theme.dividerHoverColor = Color(0, 255, 0);
-    
-    return theme;
-}
-
-// ============================================================================
-// CONSTRUCTOR / DESTRUCTOR
-// ============================================================================
-
-UCCoderBoxApplication::UCCoderBoxApplication() {
-    currentTheme = CoderBoxTheme::Dark();
-}
-
-UCCoderBoxApplication::~UCCoderBoxApplication() {
-    Shutdown();
-}
-
-// ============================================================================
-// INITIALIZATION
-// ============================================================================
-
-bool UCCoderBoxApplication::Initialize() {
-    return Initialize(CoderBoxConfiguration());
-}
+// ===== CONSTRUCTION =====
+UCCoderBoxApplication::UCCoderBoxApplication() = default;
+UCCoderBoxApplication::~UCCoderBoxApplication() = default;
 
 bool UCCoderBoxApplication::Initialize(const CoderBoxConfiguration& config) {
-    std::cout << "CoderBox: Initializing..." << std::endl;
-    
     configuration = config;
-    
-    // Initialize base UltraCanvas application
-    if (!UltraCanvasApplication::Initialize()) {
-        std::cerr << "CoderBox: Failed to initialize UltraCanvas application" << std::endl;
+    currentTheme = config.darkTheme ? CoderBoxTheme::Dark() : CoderBoxTheme::Light();
+
+    if (!app.Initialize("CoderBox")) {
+        std::cerr << "CoderBox: failed to initialize UltraCanvas application\n";
         return false;
     }
-    
-    // Apply theme
-    currentTheme = config.darkTheme ? CoderBoxTheme::Dark() : CoderBoxTheme::Light();
-    
-    // Create main window
+
+    // Drain pending UI tasks once per main-loop iteration. PostToUIThread
+    // appends to uiTaskQueue and wakes the loop via PushEvent — this
+    // callback runs the tasks on the main thread.
+    app.RegisterEventLoopRunCallback([this]{ DrainUITasks(); });
+
     CreateMainWindow();
     if (!mainWindow) {
-        std::cerr << "CoderBox: Failed to create main window" << std::endl;
+        std::cerr << "CoderBox: failed to create main window\n";
         return false;
     }
-    
-    // Create UI components
+
     CreateMenuBar();
     CreateToolbar();
-    CreateStatusBar();
-    CreateMainLayout();
-    
-    // Apply theme to all components
-    ApplyTheme(currentTheme);
-    
-    // Load configuration (recent projects, etc.)
-    LoadConfiguration();
-    
-    // Update initial state
-    UpdateMenuState();
-    UpdateToolbarState();
-    SetStatus("Ready");
-    
-    // Show main window
+    CreateLayout();
+
     mainWindow->Show();
-    
-    std::cout << "CoderBox: Initialization complete" << std::endl;
+    SetStatus("Ready");
     return true;
 }
 
-void UCCoderBoxApplication::Shutdown() {
-    std::cout << "CoderBox: Shutting down..." << std::endl;
-    
-    // Save all modified files prompt
-    for (auto& pair : openEditors) {
-        if (pair.second.isModified) {
-            // TODO: Prompt user to save
-        }
-    }
-    
-    // Save configuration
-    SaveConfiguration();
-    
-    // Clear all editors
-    openEditors.clear();
-    
-    // Close project
-    currentProject = nullptr;
-    
-    // Destroy window
-    if (mainWindow) {
-        mainWindow->Close();
-        mainWindow = nullptr;
-    }
-    
-    std::cout << "CoderBox: Shutdown complete" << std::endl;
+int UCCoderBoxApplication::Run() {
+    app.Run();
+    return 0;
 }
 
-// ============================================================================
-// WINDOW CREATION
-// ============================================================================
+void UCCoderBoxApplication::Shutdown() {
+    // UltraCanvasApplication takes care of teardown in its destructor
+}
 
+// ===== MAIN WINDOW =====
 void UCCoderBoxApplication::CreateMainWindow() {
-    WindowConfig windowConfig;
-    windowConfig.title = configuration.windowTitle;
-    windowConfig.width = configuration.windowWidth;
-    windowConfig.height = configuration.windowHeight;
-    windowConfig.resizable = true;
-    windowConfig.backgroundColor = currentTheme.windowBackground;
-    
+    WindowConfig wc;
+    wc.title  = configuration.windowTitle;
+    wc.width  = configuration.windowWidth;
+    wc.height = configuration.windowHeight;
+
     mainWindow = std::make_shared<UltraCanvasWindow>();
-    if (!mainWindow->Create(windowConfig)) {
-        std::cerr << "CoderBox: Failed to create main window" << std::endl;
-        mainWindow = nullptr;
+    if (!mainWindow->Create(wc)) {
+        mainWindow.reset();
         return;
     }
-    
-    // Set up window resize handler
-    mainWindow->onWindowResize = [this](int w, int h) {
-        OnWindowResize(w, h);
-    };
-    
-    // Set up window close handler
-    mainWindow->onWindowClose = [this]() {
-        Shutdown();
-        RequestExit();
-    };
-    
-    std::cout << "CoderBox: Main window created (" 
-              << configuration.windowWidth << "x" << configuration.windowHeight << ")" << std::endl;
+    mainWindow->SetBackgroundColor(currentTheme.windowBackground);
 }
 
-// ============================================================================
-// MENU BAR CREATION
-// ============================================================================
-
+// ===== MENU BAR =====
 void UCCoderBoxApplication::CreateMenuBar() {
     if (!mainWindow) return;
-    
-    // Create menu bar using UltraCanvasMenu with Menubar type
-    menuBar = std::make_shared<UltraCanvasMenu>(
-        "CoderBoxMenuBar", GetNextId(), 0, 0, 
-        configuration.windowWidth, 24
-    );
-    menuBar->SetMenuType(MenuType::Menubar);
-    menuBar->SetOrientation(MenuOrientation::Horizontal);
-    
-    // Apply menu bar styling
-    MenuStyle menuStyle = MenuStyle::Default();
-    menuStyle.backgroundColor = currentTheme.menuBarBackground;
-    menuStyle.textColor = currentTheme.textColor;
-    menuStyle.hoverColor = currentTheme.hoverColor;
-    menuStyle.hoverTextColor = currentTheme.activeTextColor;
-    menuStyle.itemHeight = 24;
-    menuBar->SetStyle(menuStyle);
-    
-    // Setup all menus
-    SetupFileMenu();
-    SetupEditMenu();
-    SetupViewMenu();
-    SetupBuildMenu();
-    SetupProjectMenu();
-    SetupHelpMenu();
-    
-    mainWindow->AddChild(menuBar);
-    
-    std::cout << "CoderBox: Menu bar created" << std::endl;
-}
 
-void UCCoderBoxApplication::SetupFileMenu() {
+    const int menuH = 28;
+    const long winW = mainWindow->GetWidth();
+    menuBar = UltraCanvas::CreateMenuBar("menubar", 0, 0, winW);
+    menuBar->SetHeight(menuH);
+
+    auto cmd = [this](CoderBoxCommand c) { return [this, c]() { DispatchCommand(c); }; };
+
+    // File
     menuBar->AddItem(MenuItemData::Submenu("File", {
-        MenuItemData::ActionWithShortcut("New Project...", "Ctrl+Shift+N", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileNewProject);
-        }),
-        MenuItemData::ActionWithShortcut("New File", "Ctrl+N", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileNewFile);
-        }),
+        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       cmd(CoderBoxCommand::FileNewFile)),
+        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", cmd(CoderBoxCommand::FileNewProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Open File...", "Ctrl+O", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileOpen);
-        }),
-        MenuItemData::ActionWithShortcut("Open Project...", "Ctrl+Shift+O", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileOpenProject);
-        }),
-        MenuItemData::Submenu("Recent Projects", {}),  // Will be populated dynamically
+        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       cmd(CoderBoxCommand::FileOpen)),
+        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",cmd(CoderBoxCommand::FileOpenProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Save", "Ctrl+S", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileSave);
-        }),
-        MenuItemData::ActionWithShortcut("Save As...", "Ctrl+Shift+S", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileSaveAs);
-        }),
-        MenuItemData::ActionWithShortcut("Save All", "Ctrl+Alt+S", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileSaveAll);
-        }),
+        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       cmd(CoderBoxCommand::FileSave)),
+        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", cmd(CoderBoxCommand::FileSaveAs)),
+        MenuItemData::Action            ("Save All",                        cmd(CoderBoxCommand::FileSaveAll)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Close File", "Ctrl+W", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileCloseFile);
-        }),
-        MenuItemData::Action("Close Project", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileCloseProject);
-        }),
+        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       cmd(CoderBoxCommand::FileCloseFile)),
+        MenuItemData::Action            ("Close Project",                   cmd(CoderBoxCommand::FileCloseProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Exit", "Alt+F4", [this]() {
-            OnMenuCommand(CoderBoxCommand::FileExit);
-        })
+        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       cmd(CoderBoxCommand::FileExit)),
     }));
-}
 
-void UCCoderBoxApplication::SetupEditMenu() {
+    // Edit
     menuBar->AddItem(MenuItemData::Submenu("Edit", {
-        MenuItemData::ActionWithShortcut("Undo", "Ctrl+Z", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditUndo);
-        }),
-        MenuItemData::ActionWithShortcut("Redo", "Ctrl+Y", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditRedo);
-        }),
+        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       cmd(CoderBoxCommand::EditUndo)),
+        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       cmd(CoderBoxCommand::EditRedo)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Cut", "Ctrl+X", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditCut);
-        }),
-        MenuItemData::ActionWithShortcut("Copy", "Ctrl+C", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditCopy);
-        }),
-        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditPaste);
-        }),
-        MenuItemData::ActionWithShortcut("Delete", "Del", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditDelete);
-        }),
+        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       cmd(CoderBoxCommand::EditCut)),
+        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       cmd(CoderBoxCommand::EditCopy)),
+        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       cmd(CoderBoxCommand::EditPaste)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Select All", "Ctrl+A", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditSelectAll);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Find...", "Ctrl+F", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditFind);
-        }),
-        MenuItemData::ActionWithShortcut("Find Next", "F3", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditFindNext);
-        }),
-        MenuItemData::ActionWithShortcut("Find Previous", "Shift+F3", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditFindPrevious);
-        }),
-        MenuItemData::ActionWithShortcut("Replace...", "Ctrl+H", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditReplace);
-        }),
-        MenuItemData::ActionWithShortcut("Find in Files...", "Ctrl+Shift+F", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditFindInFiles);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditGoToLine);
-        }),
-        MenuItemData::ActionWithShortcut("Toggle Comment", "Ctrl+/", [this]() {
-            OnMenuCommand(CoderBoxCommand::EditToggleComment);
-        })
+        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", cmd(CoderBoxCommand::EditFind)),
+        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", cmd(CoderBoxCommand::EditReplace)),
+        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", cmd(CoderBoxCommand::EditGoToLine)),
     }));
-}
 
-void UCCoderBoxApplication::SetupViewMenu() {
+    // View
     menuBar->AddItem(MenuItemData::Submenu("View", {
-        MenuItemData::Checkbox("Project Explorer", projectTreeVisible, [this](bool checked) {
-            projectTreeVisible = checked;
-            ToggleProjectTree();
-        }),
-        MenuItemData::Checkbox("Output Console", outputConsoleVisible, [this](bool checked) {
-            outputConsoleVisible = checked;
-            ToggleOutputConsole();
-        }),
-        MenuItemData::Checkbox("Toolbar", true, [this](bool checked) {
-            if (toolbar) toolbar->SetVisible(checked);
-            UpdateLayout();
-        }),
-        MenuItemData::Checkbox("Status Bar", true, [this](bool checked) {
-            if (statusBar) statusBar->SetVisible(checked);
-            UpdateLayout();
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Full Screen", "F11", [this]() {
-            OnMenuCommand(CoderBoxCommand::ViewFullScreen);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::Checkbox("Line Numbers", configuration.showLineNumbers, [this](bool checked) {
-            configuration.showLineNumbers = checked;
-            for (auto& pair : openEditors) {
-                if (pair.second.editor) {
-                    pair.second.editor->SetShowLineNumbers(checked);
-                }
-            }
-        }),
-        MenuItemData::Checkbox("Word Wrap", configuration.wordWrap, [this](bool checked) {
-            configuration.wordWrap = checked;
-            for (auto& pair : openEditors) {
-                if (pair.second.editor) {
-                    pair.second.editor->SetWordWrap(checked);
-                }
-            }
-        })
+        MenuItemData::Action("Project Tree",   cmd(CoderBoxCommand::ViewProjectTree)),
+        MenuItemData::Action("Output Console", cmd(CoderBoxCommand::ViewOutputConsole)),
+        MenuItemData::Action("Toolbar",        cmd(CoderBoxCommand::ViewToolbar)),
+        MenuItemData::Action("Status Bar",     cmd(CoderBoxCommand::ViewStatusBar)),
     }));
-}
 
-void UCCoderBoxApplication::SetupBuildMenu() {
+    // Build
     menuBar->AddItem(MenuItemData::Submenu("Build", {
-        MenuItemData::ActionWithShortcut("Build Project", "Ctrl+B", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildBuild);
-        }),
-        MenuItemData::ActionWithShortcut("Rebuild Project", "Ctrl+Shift+B", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildRebuild);
-        }),
-        MenuItemData::Action("Clean Project", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildClean);
-        }),
-        MenuItemData::ActionWithShortcut("Build Current File", "Ctrl+F7", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildBuildFile);
-        }),
+        MenuItemData::ActionWithShortcut("Build",         "Ctrl+B",       cmd(CoderBoxCommand::BuildBuild)),
+        MenuItemData::ActionWithShortcut("Rebuild",       "Ctrl+Shift+B", cmd(CoderBoxCommand::BuildRebuild)),
+        MenuItemData::Action            ("Clean",                         cmd(CoderBoxCommand::BuildClean)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Run", "F5", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildRun);
-        }),
-        MenuItemData::ActionWithShortcut("Debug", "Ctrl+F5", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildDebug);
-        }),
-        MenuItemData::ActionWithShortcut("Stop", "Shift+F5", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildStop);
-        }),
+        MenuItemData::ActionWithShortcut("Run",           "Ctrl+F5",      cmd(CoderBoxCommand::BuildRun)),
+        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     cmd(CoderBoxCommand::BuildStop)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Next Error", "Ctrl+.", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildNextError);
-        }),
-        MenuItemData::ActionWithShortcut("Previous Error", "Ctrl+,", [this]() {
-            OnMenuCommand(CoderBoxCommand::BuildPreviousError);
-        }),
+        MenuItemData::ActionWithShortcut("Next Error",     "F8",          cmd(CoderBoxCommand::BuildNextError)),
+        MenuItemData::ActionWithShortcut("Previous Error", "Shift+F8",    cmd(CoderBoxCommand::BuildPreviousError)),
         MenuItemData::Separator(),
-        MenuItemData::Submenu("CMake", {
-            MenuItemData::Action("Configure", [this]() {
-                OnMenuCommand(CoderBoxCommand::BuildCMakeConfigure);
-            }),
-            MenuItemData::Action("Build", [this]() {
-                OnMenuCommand(CoderBoxCommand::BuildCMakeBuild);
-            })
-        })
+        MenuItemData::Action("CMake Configure", cmd(CoderBoxCommand::BuildCMakeConfigure)),
+        MenuItemData::Action("CMake Build",     cmd(CoderBoxCommand::BuildCMakeBuild)),
     }));
-}
 
-void UCCoderBoxApplication::SetupProjectMenu() {
+    // Project
     menuBar->AddItem(MenuItemData::Submenu("Project", {
-        MenuItemData::Action("Add New File...", [this]() {
-            OnMenuCommand(CoderBoxCommand::ProjectAddFile);
-        }),
-        MenuItemData::Action("Add New Folder...", [this]() {
-            OnMenuCommand(CoderBoxCommand::ProjectAddFolder);
-        }),
+        MenuItemData::Action("Add File...",   cmd(CoderBoxCommand::ProjectAddFile)),
+        MenuItemData::Action("Add Folder...", cmd(CoderBoxCommand::ProjectAddFolder)),
+        MenuItemData::Action("Remove File",   cmd(CoderBoxCommand::ProjectRemoveFile)),
         MenuItemData::Separator(),
-        MenuItemData::Action("Remove from Project", [this]() {
-            OnMenuCommand(CoderBoxCommand::ProjectRemoveFile);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::Action("Refresh", [this]() {
-            OnMenuCommand(CoderBoxCommand::ProjectRefresh);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::Action("Project Properties...", [this]() {
-            OnMenuCommand(CoderBoxCommand::ProjectProperties);
-        })
+        MenuItemData::Action("Refresh", cmd(CoderBoxCommand::ProjectRefresh)),
+        MenuItemData::Action("Properties...", cmd(CoderBoxCommand::ProjectProperties)),
     }));
+
+    // Help
+    menuBar->AddItem(MenuItemData::Submenu("Help", {
+        MenuItemData::Action("About CoderBox", cmd(CoderBoxCommand::HelpAbout)),
+    }));
+
+    mainWindow->AddChild(menuBar);
 }
 
-void UCCoderBoxApplication::SetupHelpMenu() {
-    menuBar->AddItem(MenuItemData::Submenu("Help", {
-        MenuItemData::ActionWithShortcut("Help Contents", "F1", [this]() {
-            OnMenuCommand(CoderBoxCommand::HelpContents);
-        }),
-        MenuItemData::Action("Keyboard Shortcuts...", [this]() {
-            OnMenuCommand(CoderBoxCommand::HelpKeyboardShortcuts);
-        }),
-        MenuItemData::Separator(),
-        MenuItemData::Action("About CoderBox", [this]() {
-            OnMenuCommand(CoderBoxCommand::HelpAbout);
-        })
-    }));
+// ===== TOOLBAR =====
+// Mirrors the VSCode-style toolbar from the design mockup:
+// New, Open, Save | Undo, Redo | Build & Run, Stop, Debug | Config dropdown,
+// Platform dropdown | (stretch) | Find. The two dropdowns are visual stubs.
+void UCCoderBoxApplication::CreateToolbar() {
+    if (!mainWindow) return;
+
+    const int menuH    = menuBar ? menuBar->GetHeight() : 28;
+    const int toolbarH = 36;
+    const long winW    = mainWindow->GetWidth();
+
+    auto cmd = [this](CoderBoxCommand c) { return [this, c] { DispatchCommand(c); }; };
+
+    toolbar = UltraCanvasToolbarBuilder("toolbar")
+        .SetDimensions(0, menuH, winW, toolbarH)
+        .AddButton("new",    "New",         "", cmd(CoderBoxCommand::FileNewFile))
+        .AddButton("open",   "Open",        "", cmd(CoderBoxCommand::FileOpenProject))
+        .AddButton("save",   "Save",        "", cmd(CoderBoxCommand::FileSave))
+        .AddSeparator()
+        .AddButton("undo",   "Undo",        "", cmd(CoderBoxCommand::EditUndo))
+        .AddButton("redo",   "Redo",        "", cmd(CoderBoxCommand::EditRedo))
+        .AddSeparator()
+        .AddButton("buildrun", "Build & Run", "", cmd(CoderBoxCommand::BuildRun))
+        .AddButton("stop",   "Stop",        "", cmd(CoderBoxCommand::BuildStop))
+        .AddButton("debug",  "Debug",       "", cmd(CoderBoxCommand::BuildDebug))
+        .AddSeparator()
+        .AddDropdownButton("config",   "Debug",         {"Debug", "Release"}, nullptr)
+        .AddDropdownButton("platform", "x86_64-linux",  {"x86_64-linux"},     nullptr)
+        .AddStretch()
+        .AddButton("find",   "Find",        "", cmd(CoderBoxCommand::EditFind))
+        .Build();
+
+    mainWindow->AddChild(toolbar);
+}
+
+// ===== LAYOUT =====
+void UCCoderBoxApplication::CreateLayout() {
+    if (!mainWindow) return;
+
+    const int menuH    = menuBar ? menuBar->GetHeight() : 28;
+    const int toolbarH = toolbar ? toolbar->GetHeight() : 0;
+    const int statusH  = 24;
+    const long winW = mainWindow->GetWidth();
+    const long winH = mainWindow->GetHeight();
+    const long contentY = menuH + toolbarH;
+    const long contentH = winH - menuH - toolbarH - statusH;
+
+    // ----- Horizontal split: tree (left) | editor area (right) -----
+    mainHorizontalSplit = CreateHorizontalSplitPane("main_hsplit", 0, contentY, winW, contentH);
+
+    auto leftPane  = mainHorizontalSplit->AddPane(0.25);
+    auto rightPane = mainHorizontalSplit->AddPane(0.75);
+
+    // Project tree on the left
+    projectTree = std::make_shared<UltraCanvasTreeView>("project_tree", 0, 0, 270, contentH);
+    projectTree->SetBackgroundColor(currentTheme.panelBackground);
+    projectTree->SetTextColor(currentTheme.textColor);
+    projectTree->SetRootNode(TreeNodeData("__root__", "Explorer"));
+    projectTree->onNodeDoubleClicked = [this](TreeNode* node) {
+        if (!node || !node->data.userData) return;
+        const std::string* path = static_cast<std::string*>(node->data.userData);
+        OpenFile(*path);
+    };
+    leftPane->AddChild(projectTree);
+
+    // ----- Vertical split inside the right pane: editor tabs (top) | output (bottom) -----
+    editorVerticalSplit = CreateVerticalSplitPane("editor_vsplit", 0, 0, 900, contentH);
+    auto editorPane = editorVerticalSplit->AddPane(0.65);
+    auto outputPane = editorVerticalSplit->AddPane(0.35);
+
+    editorTabs = CreateTabbedContainer("editor_tabs", 0, 0, 900, 400);
+    editorTabs->SetBackgroundColor(currentTheme.editorBackground);
+    // Keep activeFilePath in sync with the visible tab so Save targets the
+    // right file.
+    editorTabs->onTabChange = [this](int /*oldIdx*/, int newIdx) {
+        if (newIdx < 0 || newIdx >= (int)tabFilePaths.size()) {
+            activeFilePath.clear();
+            return;
+        }
+        activeFilePath = tabFilePaths[newIdx];
+    };
+    editorPane->AddChild(editorTabs);
+
+    outputConsole = CreateTabbedContainer("output_console", 0, 0, 900, 200);
+    outputConsole->SetBackgroundColor(currentTheme.panelBackground);
+
+    buildOutput       = MakeOutputArea();
+    errorsOutput      = MakeOutputArea();
+    warningsOutput    = MakeOutputArea();
+    messagesOutput    = MakeOutputArea();
+    applicationOutput = MakeOutputArea();
+    debugTabOutput       = MakeOutputArea();
+
+    outputConsole->AddTab("Build",       buildOutput);
+    outputConsole->AddTab("Errors",      errorsOutput);
+    outputConsole->AddTab("Warnings",    warningsOutput);
+    outputConsole->AddTab("Messages",    messagesOutput);
+    outputConsole->AddTab("Application", applicationOutput);
+    outputConsole->AddTab("Debug",       debugTabOutput);
+    outputConsole->SetActiveTab(0);
+
+    // Click a line in the Errors or Warnings tab → jump to file:line in editor.
+    // These text areas are read-only, so onCursorPositionChanged effectively
+    // fires only on user clicks (caret placement), not on typing.
+    auto attachClickToNavigate = [this](std::shared_ptr<UltraCanvasTextArea> area) {
+        std::weak_ptr<UltraCanvasTextArea> wk = area;
+        area->SetOnCursorPositionChanged([this, wk](const LineColumnIndex& pos) {
+            auto sp = wk.lock();
+            if (!sp || pos.lineIndex < 0) return;
+            std::string line = sp->GetLine(pos.lineIndex);
+            std::string file; int ln = 0, col = 0;
+            if (ParseErrorLocation(line, file, ln, col)) {
+                NavigateToLocation(file, ln, col);
+            }
+        });
+    };
+    attachClickToNavigate(errorsOutput);
+    attachClickToNavigate(warningsOutput);
+
+    outputPane->AddChild(outputConsole);
+
+    rightPane->AddChild(editorVerticalSplit);
+    mainWindow->AddChild(mainHorizontalSplit);
+
+    // ----- Status bar -----
+    statusLabel = std::make_shared<UltraCanvasLabel>("status_label",
+        4, winH - statusH, winW - 240, statusH);
+    statusLabel->SetText("Ready");
+    statusLabel->SetBackgroundColor(currentTheme.statusBarBackground);
+    statusLabel->SetTextColor(currentTheme.activeTextColor);
+    mainWindow->AddChild(statusLabel);
+
+    positionLabel = std::make_shared<UltraCanvasLabel>("status_pos",
+        winW - 240, winH - statusH, 120, statusH);
+    positionLabel->SetText("Ln 1, Col 1");
+    positionLabel->SetBackgroundColor(currentTheme.statusBarBackground);
+    positionLabel->SetTextColor(currentTheme.activeTextColor);
+    mainWindow->AddChild(positionLabel);
+
+    errorCountLabel = std::make_shared<UltraCanvasLabel>("status_errs",
+        winW - 120, winH - statusH, 120, statusH);
+    errorCountLabel->SetText("0 errors, 0 warnings");
+    errorCountLabel->SetBackgroundColor(currentTheme.statusBarBackground);
+    errorCountLabel->SetTextColor(currentTheme.activeTextColor);
+    mainWindow->AddChild(errorCountLabel);
+}
+
+std::shared_ptr<UltraCanvasTextArea> UCCoderBoxApplication::MakeOutputArea() {
+    auto area = std::make_shared<UltraCanvasTextArea>("output_area", 0, 0, 600, 200);
+    area->SetReadOnly(true);
+    area->SetBackgroundColor(currentTheme.panelBackground);
+    area->SetTextColor(currentTheme.textColor);
+    return area;
+}
+
+// ===== PROJECT / FILES =====
+void UCCoderBoxApplication::OpenProject(const std::string& projectPath) {
+    fs::path p(projectPath);
+    if (p.empty()) return;
+
+    // Treat the path as a folder root for now (CMake or .ucproj will populate
+    // semantically later; we just need a file tree to navigate).
+    fs::path folder = fs::is_directory(p) ? p : p.parent_path();
+    projectRootPath = folder.string();
+    if (mainWindow) mainWindow->SetWindowTitle(configuration.windowTitle + " — " + folder.filename().string());
+    PopulateProjectTreeFromFolder(folder.string());
+}
+
+void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& folderPath) {
+    if (!projectTree) return;
+
+    projectTree->SetRootNode(TreeNodeData("__root__", fs::path(folderPath).filename().string()));
+    TreeNode* root = projectTree->SetRootNode(
+        TreeNodeData("__root__", fs::path(folderPath).filename().string()));
+    if (!root) return;
+
+    std::function<void(TreeNode*, const fs::path&)> walk =
+        [&](TreeNode* parent, const fs::path& dir) {
+            std::error_code ec;
+            std::vector<fs::directory_entry> entries;
+            for (auto& e : fs::directory_iterator(dir, ec)) entries.push_back(e);
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                bool da = a.is_directory(), db = b.is_directory();
+                if (da != db) return da > db;
+                return a.path().filename() < b.path().filename();
+            });
+
+            for (auto& entry : entries) {
+                std::string name = entry.path().filename().string();
+                if (!name.empty() && name[0] == '.') continue;  // skip hidden
+                if (name == "build" || name == "cmake-build-debug" || name == "cmake-build-release") continue;
+
+                TreeNodeData d(entry.path().string(), name);
+                d.userData = new std::string(entry.path().string());  // leaked: tied to tree lifetime
+                TreeNode* child = parent->AddChild(d);
+                if (entry.is_directory(ec) && child) walk(child, entry.path());
+            }
+        };
+
+    walk(root, folderPath);
+    if (root) root->Expand();
+}
+
+void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
+    fs::path p(filePath);
+    if (!fs::is_regular_file(p)) return;
+
+    // Already open → just activate its tab.
+    if (openEditors.find(filePath) != openEditors.end()) {
+        auto it = std::find(tabFilePaths.begin(), tabFilePaths.end(), filePath);
+        if (it != tabFilePaths.end() && editorTabs) {
+            int idx = static_cast<int>(std::distance(tabFilePaths.begin(), it));
+            editorTabs->SetActiveTab(idx);
+        }
+        activeFilePath = filePath;
+        return;
+    }
+
+    std::ifstream in(filePath);
+    std::stringstream ss; ss << in.rdbuf();
+    const std::string content = ss.str();
+
+    auto editor = std::make_shared<UltraCanvasTextArea>("editor_" + p.filename().string(),
+                                                        0, 0, 600, 400);
+    editor->SetText(content);
+    editor->SetBackgroundColor(currentTheme.editorBackground);
+    editor->SetTextColor(currentTheme.textColor);
+    editor->SetShowLineNumbers(true);
+    // Syntax highlighting is always on for the code editor; the tokenizer
+    // auto-detects the language by filename and falls back to plain text
+    // when the extension is unknown.
+    editor->SetProgrammingLanguageByFilename(p.filename().string());
+    editor->SetHighlightSyntax(true);
+    // Mirror caret position into the status bar (1-based for display).
+    editor->SetOnCursorPositionChanged([this](const LineColumnIndex& pos) {
+        SetCursorPosition(pos.lineIndex + 1, pos.columnIndex + 1);
+    });
+
+    if (editorTabs) {
+        editorTabs->AddTab(p.filename().string(), editor);
+        tabFilePaths.push_back(filePath);
+        editorTabs->SetActiveTab(editorTabs->GetTabCount() - 1);
+    }
+
+    EditorTabInfo info;
+    info.filePath = filePath;
+    info.fileName = p.filename().string();
+    info.editor   = editor;
+    openEditors[filePath] = info;
+    activeFilePath = filePath;
+
+    if (onFileOpened) onFileOpened(filePath);
+}
+
+void UCCoderBoxApplication::SaveCurrentFile() {
+    if (activeFilePath.empty()) return;
+    auto it = openEditors.find(activeFilePath);
+    if (it == openEditors.end() || !it->second.editor) return;
+    std::ofstream out(activeFilePath);
+    out << it->second.editor->GetText();
+    SetStatus("Saved: " + activeFilePath);
+}
+
+// ===== OUTPUT CONSOLE =====
+void UCCoderBoxApplication::WriteBuildOutput(const std::string& text) {
+    if (!buildOutput) return;
+    buildOutput->SetText(buildOutput->GetText() + text);
+}
+
+void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, int column, const std::string& message) {
+    if (!errorsOutput) return;
+    std::ostringstream s;
+    s << filePath << ":" << line << ":" << column << ": error: " << message << "\n";
+    errorsOutput->SetText(errorsOutput->GetText() + s.str());
+    SetActiveOutputTab(OutputTabType::Errors);
+}
+
+void UCCoderBoxApplication::WriteWarning(const std::string& filePath, int line, int column, const std::string& message) {
+    if (!warningsOutput) return;
+    std::ostringstream s;
+    s << filePath << ":" << line << ":" << column << ": warning: " << message << "\n";
+    warningsOutput->SetText(warningsOutput->GetText() + s.str());
+}
+
+void UCCoderBoxApplication::WriteApplicationOutput(const std::string& text) {
+    if (!applicationOutput) return;
+    applicationOutput->SetText(applicationOutput->GetText() + text);
+}
+
+void UCCoderBoxApplication::ClearOutput() {
+    if (buildOutput) buildOutput->Clear();
+    if (errorsOutput) errorsOutput->Clear();
+    if (warningsOutput) warningsOutput->Clear();
+    if (messagesOutput) messagesOutput->Clear();
+    if (applicationOutput) applicationOutput->Clear();
+    if (debugTabOutput) debugTabOutput->Clear();
+}
+
+void UCCoderBoxApplication::SetActiveOutputTab(OutputTabType type) {
+    if (outputConsole) outputConsole->SetActiveTab(static_cast<int>(type));
+}
+
+// ===== STATUS BAR =====
+void UCCoderBoxApplication::SetStatus(const std::string& message) {
+    if (statusLabel) statusLabel->SetText(message);
+}
+
+void UCCoderBoxApplication::SetCursorPosition(int line, int column) {
+    if (!positionLabel) return;
+    std::ostringstream s; s << "Ln " << line << ", Col " << column;
+    positionLabel->SetText(s.str());
+}
+
+void UCCoderBoxApplication::SetErrorCounts(int errors, int warnings) {
+    if (!errorCountLabel) return;
+    std::ostringstream s; s << errors << " errors, " << warnings << " warnings";
+    errorCountLabel->SetText(s.str());
+}
+
+// ===== THEME =====
+// ===== CROSS-THREAD UI MARSHALING =====
+void UCCoderBoxApplication::PostToUIThread(std::function<void()> task) {
+    if (!task) return;
+    {
+        std::lock_guard<std::mutex> lk(uiTaskMutex);
+        uiTaskQueue.push_back(std::move(task));
+    }
+    // PushEvent is thread-safe and calls WakeUpEventLoop() internally,
+    // breaking the X11 select/poll so DrainUITasks fires promptly.
+    UCEvent wake{};
+    wake.type = UCEventType::Custom;
+    app.PushEvent(wake);
+}
+
+void UCCoderBoxApplication::DrainUITasks() {
+    std::vector<std::function<void()>> local;
+    {
+        std::lock_guard<std::mutex> lk(uiTaskMutex);
+        if (uiTaskQueue.empty()) return;
+        local.swap(uiTaskQueue);
+    }
+    for (auto& t : local) t();
+}
+
+void UCCoderBoxApplication::ApplyTheme(const CoderBoxTheme& theme) {
+    currentTheme = theme;
+    if (mainWindow) mainWindow->SetBackgroundColor(theme.windowBackground);
+}
+
+// ===== COMMANDS =====
+void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
+    // UI-side handling first
+    switch (cmd) {
+        case CoderBoxCommand::FileOpenProject: {
+            std::string folder = UltraCanvasNativeDialogs::SelectFolder("Open Folder", "", mainWindow.get());
+            if (!folder.empty()) {
+                // If the folder has a CMakeLists.txt, hand it to the business
+                // layer as a CMake import; otherwise just open it as a folder
+                fs::path cmakeFile = fs::path(folder) / "CMakeLists.txt";
+                if (fs::is_regular_file(cmakeFile)) {
+                    CoderBox::Instance().ImportCMakeProject(cmakeFile.string());
+                }
+                OpenProject(folder);
+                SetStatus("Opened: " + folder);
+            }
+            return;
+        }
+        case CoderBoxCommand::FileOpen: {
+            std::string file = UltraCanvasNativeDialogs::OpenFile("Open File", {}, "", mainWindow.get());
+            if (!file.empty()) OpenFile(file);
+            return;
+        }
+        case CoderBoxCommand::FileSave:
+            SaveCurrentFile();
+            return;
+        case CoderBoxCommand::FileExit:
+            app.RequestExit();
+            return;
+        default:
+            break;
+    }
+
+    if (onCommand) onCommand(cmd);
+}
+
+std::string UCCoderBoxApplication::DetectLanguageFromPath(const std::string& path) const {
+    fs::path p(path);
+    const std::string ext = p.extension().string();
+    if (ext == ".c") return "C";
+    if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".h" || ext == ".hpp") return "C++";
+    if (ext == ".pas" || ext == ".pp" || ext == ".lpr") return "Pascal";
+    if (ext == ".py") return "Python";
+    if (ext == ".rs") return "Rust";
+    if (ext == ".go") return "Go";
+    if (ext == ".java") return "Java";
+    if (ext == ".cs") return "C#";
+    if (ext == ".lua") return "Lua";
+    return "Plain";
+}
+
+// ===== CLICK-TO-NAVIGATE =====
+bool UCCoderBoxApplication::ParseErrorLocation(const std::string& line,
+                                                std::string& file,
+                                                int& ln, int& col) const {
+    // GCC / clang: "path/to/file.cpp:12:34: error: ..."
+    static const std::regex gccRe(R"(^([^:\s][^:]*):(\d+)(?::(\d+))?:)");
+    // FreePascal: "path/to/file.pas(12,34) Error: ..."
+    static const std::regex fpcRe(R"(^([^\(\s][^\(]*)\((\d+),(\d+)\))");
+    std::smatch m;
+    if (std::regex_search(line, m, gccRe)) {
+        file = m[1].str();
+        ln   = std::stoi(m[2].str());
+        col  = m[3].matched ? std::stoi(m[3].str()) : 1;
+        return true;
+    }
+    if (std::regex_search(line, m, fpcRe)) {
+        file = m[1].str();
+        ln   = std::stoi(m[2].str());
+        col  = std::stoi(m[3].str());
+        return true;
+    }
+    return false;
+}
+
+void UCCoderBoxApplication::NavigateToLocation(const std::string& file, int ln, int col) {
+    fs::path p(file);
+    if (!p.is_absolute() && !projectRootPath.empty()) {
+        p = fs::path(projectRootPath) / p;
+    }
+    std::string abs = p.string();
+
+    OpenFile(abs);   // activates existing tab, or opens fresh
+
+    auto it = openEditors.find(abs);
+    if (it == openEditors.end() || !it->second.editor) return;
+    auto& e = it->second.editor;
+    e->GoToLine(ln);
+    e->SetCursorPosition(LineColumnIndex{ln - 1, std::max(0, col - 1)});
+    e->EnsureCursorVisible();
+}
+
+// ===== FACTORY =====
+std::shared_ptr<UCCoderBoxApplication> CreateCoderBox(const CoderBoxConfiguration& config) {
+    auto app = std::make_shared<UCCoderBoxApplication>();
+    if (!app->Initialize(config)) return nullptr;
+    return app;
 }
 
 } // namespace CoderBox

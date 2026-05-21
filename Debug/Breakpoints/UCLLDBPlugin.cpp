@@ -22,7 +22,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CONFIGURATION
@@ -918,5 +918,5 @@ std::string GetLLDBVersion(const std::string& lldbPath) {
 #endif
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

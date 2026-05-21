@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Enhanced stack frame class
@@ -134,5 +134,5 @@ private:
     UCCallStack callStack_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

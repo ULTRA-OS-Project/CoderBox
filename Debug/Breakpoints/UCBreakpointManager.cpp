@@ -10,7 +10,7 @@
 #include <algorithm>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCBreakpointManager::UCBreakpointManager() : nextId_(1) {}
 
@@ -552,5 +552,5 @@ bool UCBreakpointManager::FromJson(const std::string& json) {
     return false;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

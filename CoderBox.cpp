@@ -11,6 +11,7 @@
 #include <chrono>
 #include <iomanip>
 #include <algorithm>
+#include <thread>
 
 // Platform-specific
 #ifdef _WIN32
@@ -228,16 +229,34 @@ void CoderBox::Shutdown() {
 void CoderBox::RegisterBuiltInPlugins() {
     auto& registry = UCCompilerPluginRegistry::Instance();
     
-    // Register all built-in compiler plugins
+    // Register all built-in compiler plugins (each guarded by CMake feature flag)
+#ifdef CODERBOX_PLUGIN_GCC_ENABLED
     registry.RegisterPlugin(std::make_shared<UCGCCPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_FREEPASCAL_ENABLED
     registry.RegisterPlugin(std::make_shared<UCFreePascalPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_RUST_ENABLED
     registry.RegisterPlugin(std::make_shared<UCRustPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_PYTHON_ENABLED
     registry.RegisterPlugin(std::make_shared<UCPythonPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_JAVA_ENABLED
     registry.RegisterPlugin(std::make_shared<UCJavaPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_GO_ENABLED
     registry.RegisterPlugin(std::make_shared<UCGoPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_CSHARP_ENABLED
     registry.RegisterPlugin(std::make_shared<UCCSharpPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_FORTRAN_ENABLED
     registry.RegisterPlugin(std::make_shared<UCFortranPlugin>());
+#endif
+#ifdef CODERBOX_PLUGIN_LUA_ENABLED
     registry.RegisterPlugin(std::make_shared<UCLuaPlugin>());
+#endif
     
     std::cout << "[CoderBox] Registered " << registry.GetAllPlugins().size() 
               << " compiler plugins" << std::endl;
@@ -246,7 +265,7 @@ void CoderBox::RegisterBuiltInPlugins() {
 void CoderBox::RegisterPlugin(std::shared_ptr<IUCCompilerPlugin> plugin) {
     if (plugin) {
         UCCompilerPluginRegistry::Instance().RegisterPlugin(plugin);
-        std::cout << "[CoderBox] Registered plugin: " << plugin->GetName() << std::endl;
+        std::cout << "[CoderBox] Registered plugin: " << plugin->GetPluginName() << std::endl;
     }
 }
 
@@ -265,7 +284,7 @@ std::vector<std::shared_ptr<IUCCompilerPlugin>> CoderBox::GetAvailablePlugins() 
 void CoderBox::DetectCompilers() {
     auto plugins = UCCompilerPluginRegistry::Instance().GetAllPlugins();
     for (auto& plugin : plugins) {
-        plugin->DetectCompiler();
+        plugin->IsAvailable();  // probes installation, caches result
     }
 }
 
@@ -278,8 +297,8 @@ void CoderBox::PrintPluginStatus() const {
     auto plugins = UCCompilerPluginRegistry::Instance().GetAllPlugins();
     for (const auto& plugin : plugins) {
         std::string status = plugin->IsAvailable() ? "✓ Available" : "✗ Not Found";
-        std::string name = plugin->GetName();
-        std::string version = plugin->IsAvailable() ? plugin->GetVersion() : "-";
+        std::string name = plugin->GetPluginName();
+        std::string version = plugin->IsAvailable() ? plugin->GetCompilerVersion() : "-";
         
         std::cout << "║ " << std::left << std::setw(20) << name 
                   << std::setw(15) << status
@@ -424,20 +443,10 @@ void CoderBox::BuildAndRun() {
         std::cerr << "[CoderBox] No active project to build and run" << std::endl;
         return;
     }
-    
-    // Set callback to run after build completes
-    auto previousCallback = onBuildComplete;
-    onBuildComplete = [this, previousCallback](const BuildResult& result) {
-        if (result.success) {
-            Run();
-        }
-        // Restore previous callback
-        onBuildComplete = previousCallback;
-        if (previousCallback) {
-            previousCallback(result);
-        }
-    };
-    
+    // Picked up by SetupBuildCallbacks's onBuildComplete handler — runs once
+    // the build finishes successfully, then is cleared so subsequent plain
+    // Build invocations don't auto-run.
+    pendingRunAfterBuild = true;
     Build();
 }
 
@@ -446,28 +455,40 @@ void CoderBox::Run() {
         std::cerr << "[CoderBox] No active project to run" << std::endl;
         return;
     }
-    
-    SetState(CoderBoxState::Running);
-    
-    // Get output path from project
-    auto& buildConfig = activeProject->GetActiveConfiguration();
-    std::string outputPath = activeProject->rootDirectory + "/" + 
-                            buildConfig.outputDirectory + "/" + 
-                            buildConfig.outputName;
-    
+
+    // Prefer the path the build system actually wrote (set by CMakeBuild after
+    // a successful build). Fall back to the project's configured output path
+    // for non-CMake builds.
+    std::string outputPath;
+    if (!lastBuildResult.outputFile.empty()) {
+        outputPath = lastBuildResult.outputFile;
+    } else {
+        auto& buildConfig = activeProject->GetActiveConfiguration();
+        outputPath = activeProject->rootDirectory + "/" +
+                     buildConfig.outputDirectory + "/" +
+                     buildConfig.outputName;
+    }
+
     std::cout << "[CoderBox] Running: " << outputPath << std::endl;
-    
-    // Execute (platform-specific)
-#ifdef _WIN32
-    std::string cmd = "\"" + outputPath + "\"";
-#else
-    std::string cmd = "./" + outputPath;
-#endif
-    
-    int result = system(cmd.c_str());
-    (void)result;
-    
-    SetState(CoderBoxState::Ready);
+    SetState(CoderBoxState::Running);
+
+    // Run on a worker thread so the UI stays responsive and stdout streams
+    // through onRunOutput.
+    std::string binPath = outputPath;
+    std::string workDir;
+    {
+        size_t slash = binPath.find_last_of("/\\");
+        workDir = (slash == std::string::npos) ? std::string(".") : binPath.substr(0, slash);
+    }
+
+    std::thread([this, binPath, workDir]() {
+        auto lineCb = [this](const std::string& line) {
+            if (onRunOutput) onRunOutput(line + "\n");
+        };
+        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb);
+        if (onRunComplete) onRunComplete(exitCode);
+        SetState(CoderBoxState::Ready);
+    }).detach();
 }
 
 void CoderBox::Stop() {
@@ -578,12 +599,19 @@ void CoderBox::SetupBuildCallbacks() {
     buildMgr.onBuildComplete = [this](const BuildResult& result) {
         lastBuildResult = result;
         SetState(CoderBoxState::Ready);
-        
+
         std::cout << "[Build] " << result.GetSummary() << std::endl;
-        
+
         if (onBuildComplete) {
             onBuildComplete(result);
         }
+
+        // BuildAndRun chain: if a run was requested and the build succeeded,
+        // launch the binary now. Always clear the flag — even on failure —
+        // so a plain Build click later doesn't unexpectedly run.
+        bool runNow = pendingRunAfterBuild && result.success;
+        pendingRunAfterBuild = false;
+        if (runNow) Run();
     };
     
     buildMgr.onOutputLine = [this](const std::string& line) {

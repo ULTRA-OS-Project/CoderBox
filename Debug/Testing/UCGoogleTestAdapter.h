@@ -11,7 +11,7 @@
 #include <regex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Google Test framework adapter
@@ -87,5 +87,5 @@ private:
     std::regex failureLocationPattern_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

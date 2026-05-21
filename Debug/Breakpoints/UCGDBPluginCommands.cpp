@@ -11,7 +11,7 @@
 #include <future>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // COMMAND EXECUTION
@@ -563,5 +563,5 @@ std::vector<Watchpoint> UCGDBPlugin::GetWatchpoints() const {
     return result;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

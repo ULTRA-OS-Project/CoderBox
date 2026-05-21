@@ -10,7 +10,7 @@
 #include <cctype>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // GDBMIValue IMPLEMENTATION
@@ -763,5 +763,5 @@ std::string GDBMICommandBuilder::VarAssign(const std::string& name, const std::s
     return builder.Build();
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

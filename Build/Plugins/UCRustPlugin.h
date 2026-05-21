@@ -15,7 +15,7 @@
 #include <set>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // RUST PLUGIN CONFIGURATION
@@ -210,30 +210,30 @@ struct RustTestResult {
     std::string name;
     std::string module;
     
-    enum class Status {
+    enum class RustTestStatus {
         Passed,
         Failed,
         Ignored,
         Measured,       // Benchmark
         FilteredOut
     };
-    
-    Status status = Status::Passed;
+
+    RustTestStatus status = RustTestStatus::Passed;
     std::string errorMessage;
-    std::string stdout;
+    std::string capturedStdout;
     float duration = 0.0f;          // Seconds
-    
+
     // For benchmarks
     int64_t nsPerIter = 0;
     int64_t deviation = 0;
-    
+
     std::string GetStatusString() const {
         switch (status) {
-            case Status::Passed: return "ok";
-            case Status::Failed: return "FAILED";
-            case Status::Ignored: return "ignored";
-            case Status::Measured: return "bench";
-            case Status::FilteredOut: return "filtered";
+            case RustTestStatus::Passed: return "ok";
+            case RustTestStatus::Failed: return "FAILED";
+            case RustTestStatus::Ignored: return "ignored";
+            case RustTestStatus::Measured: return "bench";
+            case RustTestStatus::FilteredOut: return "filtered";
             default: return "unknown";
         }
     }
@@ -731,5 +731,5 @@ inline std::string CargoBuildProfileToString(CargoBuildProfile profile) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

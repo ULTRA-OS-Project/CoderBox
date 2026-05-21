@@ -13,7 +13,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Watch expression entry
@@ -83,5 +83,5 @@ private:
     mutable std::mutex mutex_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

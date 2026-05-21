@@ -18,7 +18,7 @@
 #include <set>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Single disassembly instruction
@@ -151,5 +151,5 @@ private:
     int lastSourceLine_ = -1;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

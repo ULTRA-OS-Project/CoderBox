@@ -14,7 +14,7 @@
 #include <map>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // FORTRAN COMPILER TYPE
@@ -398,5 +398,5 @@ inline std::string FortranCompilerTypeToString(FortranCompilerType type) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -15,7 +15,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // .NET SDK / RUNTIME TYPE
@@ -688,5 +688,5 @@ inline std::string DotNetVersionToString(DotNetVersion ver) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -18,7 +18,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCGoogleTestAdapter::UCGoogleTestAdapter() {
     // Initialize regex patterns for Google Test output
@@ -438,5 +438,5 @@ bool UCGoogleTestAdapter::ExtractTestLocation(const std::string& sourceFile,
     return false;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

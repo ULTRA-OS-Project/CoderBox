@@ -17,7 +17,7 @@
 #include <map>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Test Explorer Panel using UltraCanvas components
@@ -248,5 +248,5 @@ private:
     std::shared_ptr<UltraCanvasButton> cancelButton_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

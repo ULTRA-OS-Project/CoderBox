@@ -11,7 +11,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEBUGGER PLUGIN REGISTRY
@@ -261,5 +261,5 @@ inline UCDebuggerPluginRegistry& GetDebuggerRegistry() {
  */
 void RegisterBuiltInDebuggerPlugins();
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

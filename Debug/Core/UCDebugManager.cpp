@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CONFIGURATION
@@ -161,7 +161,7 @@ bool UCDebugManager::StartDebugging(const DebugLaunchConfig& config) {
     return true;
 }
 
-bool UCDebugManager::StartDebugging(std::shared_ptr<UCIDEProject> project) {
+bool UCDebugManager::StartDebugging(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return false;
     
     currentProject_ = project;
@@ -733,7 +733,7 @@ void UCDebugManager::HandleError(const std::string& error) {
     }
 }
 
-DebugLaunchConfig UCDebugManager::CreateLaunchConfig(std::shared_ptr<UCIDEProject> project) {
+DebugLaunchConfig UCDebugManager::CreateLaunchConfig(std::shared_ptr<UCCoderBoxProject> project) {
     DebugLaunchConfig config;
     
     // TODO: Extract from project
@@ -779,5 +779,5 @@ void RegisterBuiltInDebuggerPlugins() {
     std::cout << std::endl;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

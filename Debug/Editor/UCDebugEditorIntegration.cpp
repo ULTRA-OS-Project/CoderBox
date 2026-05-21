@@ -9,7 +9,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCDebugEditorIntegration::UCDebugEditorIntegration() {
     gutterRenderer_ = std::make_unique<UCDebugGutterRenderer>();
@@ -402,5 +402,5 @@ bool UCDebugEditorIntegration::PathsMatch(const std::string& path1,
     return NormalizePath(path1) == NormalizePath(path2);
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

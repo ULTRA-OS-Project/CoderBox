@@ -18,7 +18,7 @@
 #include <cstdint>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Memory display format
@@ -256,5 +256,5 @@ private:
     std::set<uint64_t> changedBytes_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

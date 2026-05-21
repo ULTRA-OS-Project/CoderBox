@@ -1,10 +1,10 @@
-// Apps/IDE/Project/UCIDEProject.cpp
+// Apps/IDE/Project/UCCoderBoxProject.cpp
 // IDE Project implementation with JSON serialization
 // Version: 1.0.0
 // Last Modified: 2025-12-27
 // Author: UltraCanvas Framework / ULTRA IDE
 
-#include "UCIDEProject.h"
+#include "UCCoderBoxProject.h"
 #include "../Build/UCBuildOutput.h"
 #include <fstream>
 #include <sstream>
@@ -27,7 +27,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // HELPER FUNCTIONS FOR JSON
@@ -401,7 +401,7 @@ bool MatchesGlob(const std::string& str, const std::string& pattern) {
 // UCIDEPROJECT IMPLEMENTATION
 // ============================================================================
 
-bool UCIDEProject::LoadFromFile(const std::string& path) {
+bool UCCoderBoxProject::LoadFromFile(const std::string& path) {
     try {
         std::ifstream file(path);
         if (!file.is_open()) {
@@ -437,7 +437,7 @@ bool UCIDEProject::LoadFromFile(const std::string& path) {
     }
 }
 
-bool UCIDEProject::SaveToFile(const std::string& path) {
+bool UCCoderBoxProject::SaveToFile(const std::string& path) {
     try {
         std::string savePath = path.empty() ? projectFilePath : path;
         if (savePath.empty()) {
@@ -465,7 +465,7 @@ bool UCIDEProject::SaveToFile(const std::string& path) {
     }
 }
 
-BuildConfiguration& UCIDEProject::GetActiveConfiguration() {
+BuildConfiguration& UCCoderBoxProject::GetActiveConfiguration() {
     if (activeConfigurationIndex >= 0 && 
         activeConfigurationIndex < static_cast<int>(configurations.size())) {
         return configurations[activeConfigurationIndex];
@@ -479,7 +479,7 @@ BuildConfiguration& UCIDEProject::GetActiveConfiguration() {
     return configurations[0];
 }
 
-const BuildConfiguration& UCIDEProject::GetActiveConfiguration() const {
+const BuildConfiguration& UCCoderBoxProject::GetActiveConfiguration() const {
     if (activeConfigurationIndex >= 0 && 
         activeConfigurationIndex < static_cast<int>(configurations.size())) {
         return configurations[activeConfigurationIndex];
@@ -489,12 +489,12 @@ const BuildConfiguration& UCIDEProject::GetActiveConfiguration() const {
     return defaultConfig;
 }
 
-void UCIDEProject::AddConfiguration(const BuildConfiguration& config) {
+void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {
     configurations.push_back(config);
     isModified = true;
 }
 
-void UCIDEProject::RemoveConfiguration(int index) {
+void UCCoderBoxProject::RemoveConfiguration(int index) {
     if (index >= 0 && index < static_cast<int>(configurations.size())) {
         configurations.erase(configurations.begin() + index);
         
@@ -505,21 +505,21 @@ void UCIDEProject::RemoveConfiguration(int index) {
     }
 }
 
-void UCIDEProject::SetActiveConfiguration(int index) {
+void UCCoderBoxProject::SetActiveConfiguration(int index) {
     if (index >= 0 && index < static_cast<int>(configurations.size())) {
         activeConfigurationIndex = index;
         isModified = true;
     }
 }
 
-void UCIDEProject::SetActiveConfiguration(const std::string& name) {
+void UCCoderBoxProject::SetActiveConfiguration(const std::string& name) {
     int index = FindConfiguration(name);
     if (index >= 0) {
         SetActiveConfiguration(index);
     }
 }
 
-int UCIDEProject::FindConfiguration(const std::string& name) const {
+int UCCoderBoxProject::FindConfiguration(const std::string& name) const {
     for (size_t i = 0; i < configurations.size(); ++i) {
         if (configurations[i].name == name) {
             return static_cast<int>(i);
@@ -528,7 +528,7 @@ int UCIDEProject::FindConfiguration(const std::string& name) const {
     return -1;
 }
 
-void UCIDEProject::RefreshFileTree() {
+void UCCoderBoxProject::RefreshFileTree() {
     rootFolder = ProjectFolder();
     rootFolder.name = name;
     rootFolder.absolutePath = rootDirectory;
@@ -540,7 +540,7 @@ void UCIDEProject::RefreshFileTree() {
     }
 }
 
-void UCIDEProject::ScanDirectory(const std::string& path, ProjectFolder& folder, int depth) {
+void UCCoderBoxProject::ScanDirectory(const std::string& path, ProjectFolder& folder, int depth) {
     if (depth > MAX_SCAN_DEPTH) {
         return;
     }
@@ -592,19 +592,19 @@ void UCIDEProject::ScanDirectory(const std::string& path, ProjectFolder& folder,
     }
 }
 
-void UCIDEProject::AddFile(const std::string& filePath) {
+void UCCoderBoxProject::AddFile(const std::string& filePath) {
     // Implementation for adding file to project
     isModified = true;
     RefreshFileTree();
 }
 
-void UCIDEProject::RemoveFile(const std::string& filePath) {
+void UCCoderBoxProject::RemoveFile(const std::string& filePath) {
     // Implementation for removing file from project
     isModified = true;
     RefreshFileTree();
 }
 
-ProjectFile* UCIDEProject::FindFile(const std::string& relativePath) {
+ProjectFile* UCCoderBoxProject::FindFile(const std::string& relativePath) {
     std::function<ProjectFile*(ProjectFolder&)> search = [&](ProjectFolder& folder) -> ProjectFile* {
         for (auto& file : folder.files) {
             if (file.relativePath == relativePath || file.absolutePath == relativePath) {
@@ -622,11 +622,11 @@ ProjectFile* UCIDEProject::FindFile(const std::string& relativePath) {
     return search(rootFolder);
 }
 
-const ProjectFile* UCIDEProject::FindFile(const std::string& relativePath) const {
-    return const_cast<UCIDEProject*>(this)->FindFile(relativePath);
+const ProjectFile* UCCoderBoxProject::FindFile(const std::string& relativePath) const {
+    return const_cast<UCCoderBoxProject*>(this)->FindFile(relativePath);
 }
 
-std::vector<ProjectFile*> UCIDEProject::GetSourceFiles() {
+std::vector<ProjectFile*> UCCoderBoxProject::GetSourceFiles() {
     std::vector<ProjectFile*> sources;
     
     std::function<void(ProjectFolder&)> collect = [&](ProjectFolder& folder) {
@@ -644,7 +644,7 @@ std::vector<ProjectFile*> UCIDEProject::GetSourceFiles() {
     return sources;
 }
 
-std::vector<const ProjectFile*> UCIDEProject::GetSourceFiles() const {
+std::vector<const ProjectFile*> UCCoderBoxProject::GetSourceFiles() const {
     std::vector<const ProjectFile*> sources;
     
     std::function<void(const ProjectFolder&)> collect = [&](const ProjectFolder& folder) {
@@ -662,7 +662,7 @@ std::vector<const ProjectFile*> UCIDEProject::GetSourceFiles() const {
     return sources;
 }
 
-std::vector<ProjectFile*> UCIDEProject::GetModifiedFiles() {
+std::vector<ProjectFile*> UCCoderBoxProject::GetModifiedFiles() {
     std::vector<ProjectFile*> modified;
     
     std::function<void(ProjectFolder&)> collect = [&](ProjectFolder& folder) {
@@ -680,7 +680,7 @@ std::vector<ProjectFile*> UCIDEProject::GetModifiedFiles() {
     return modified;
 }
 
-bool UCIDEProject::MatchesExcludePattern(const std::string& path) const {
+bool UCCoderBoxProject::MatchesExcludePattern(const std::string& path) const {
     for (const auto& pattern : excludePatterns) {
         if (MatchesGlob(path, pattern)) {
             return true;
@@ -689,7 +689,7 @@ bool UCIDEProject::MatchesExcludePattern(const std::string& path) const {
     return false;
 }
 
-bool UCIDEProject::DetectCMakeProject() {
+bool UCCoderBoxProject::DetectCMakeProject() {
     std::string cmakePath = rootDirectory + "/CMakeLists.txt";
     if (FileExists(cmakePath)) {
         cmake.enabled = true;
@@ -699,7 +699,7 @@ bool UCIDEProject::DetectCMakeProject() {
     return false;
 }
 
-bool UCIDEProject::ParseCMakeLists() {
+bool UCCoderBoxProject::ParseCMakeLists() {
     // Basic CMakeLists.txt parsing
     // Full implementation would use a proper CMake parser
     
@@ -768,7 +768,7 @@ bool UCIDEProject::ParseCMakeLists() {
     return true;
 }
 
-std::vector<std::string> UCIDEProject::GetCMakeTargetNames() const {
+std::vector<std::string> UCCoderBoxProject::GetCMakeTargetNames() const {
     std::vector<std::string> names;
     for (const auto& target : cmakeTargets) {
         names.push_back(target.name);
@@ -776,7 +776,7 @@ std::vector<std::string> UCIDEProject::GetCMakeTargetNames() const {
     return names;
 }
 
-const CMakeTarget* UCIDEProject::GetCMakeTarget(const std::string& name) const {
+const CMakeTarget* UCCoderBoxProject::GetCMakeTarget(const std::string& name) const {
     for (const auto& target : cmakeTargets) {
         if (target.name == name) {
             return &target;
@@ -785,7 +785,7 @@ const CMakeTarget* UCIDEProject::GetCMakeTarget(const std::string& name) const {
     return nullptr;
 }
 
-std::string UCIDEProject::ToJSON() const {
+std::string UCCoderBoxProject::ToJSON() const {
     std::stringstream ss;
     
     ss << "{\n";
@@ -867,7 +867,7 @@ std::string UCIDEProject::ToJSON() const {
     return ss.str();
 }
 
-bool UCIDEProject::FromJSON(const std::string& json) {
+bool UCCoderBoxProject::FromJSON(const std::string& json) {
     try {
         // Parse project section
         std::string projectSection = ExtractJsonObject(json, "project");
@@ -931,33 +931,33 @@ bool UCIDEProject::FromJSON(const std::string& json) {
     }
 }
 
-std::string UCIDEProject::GetRelativePath(const std::string& absolutePath) const {
+std::string UCCoderBoxProject::GetRelativePath(const std::string& absolutePath) const {
     return MakeRelativePath(absolutePath, rootDirectory);
 }
 
-std::string UCIDEProject::GetAbsolutePath(const std::string& relativePath) const {
+std::string UCCoderBoxProject::GetAbsolutePath(const std::string& relativePath) const {
     return JoinPath(rootDirectory, relativePath);
 }
 
-void UCIDEProject::Touch() {
+void UCCoderBoxProject::Touch() {
     modifiedDate = GetCurrentTimestamp();
     isModified = true;
 }
 
-bool UCIDEProject::HasUnsavedChanges() const {
+bool UCCoderBoxProject::HasUnsavedChanges() const {
     return isModified;
 }
 
-void UCIDEProject::SetModified(bool modified) {
+void UCCoderBoxProject::SetModified(bool modified) {
     isModified = modified;
 }
 
-std::shared_ptr<UCIDEProject> UCIDEProject::Create(
+std::shared_ptr<UCCoderBoxProject> UCCoderBoxProject::Create(
     const std::string& projectName,
     const std::string& rootPath,
     CompilerType compiler
 ) {
-    auto project = std::make_shared<UCIDEProject>();
+    auto project = std::make_shared<UCCoderBoxProject>();
     
     project->name = projectName;
     project->version = "1.0.0";
@@ -984,7 +984,7 @@ std::shared_ptr<UCIDEProject> UCIDEProject::Create(
     return project;
 }
 
-std::shared_ptr<UCIDEProject> UCIDEProject::CreateFromCMake(const std::string& cmakeListsPath) {
+std::shared_ptr<UCCoderBoxProject> UCCoderBoxProject::CreateFromCMake(const std::string& cmakeListsPath) {
     // Get directory containing CMakeLists.txt
     size_t lastSlash = cmakeListsPath.rfind('/');
     if (lastSlash == std::string::npos) lastSlash = cmakeListsPath.rfind('\\');
@@ -992,7 +992,7 @@ std::shared_ptr<UCIDEProject> UCIDEProject::CreateFromCMake(const std::string& c
     std::string rootPath = (lastSlash != std::string::npos) ? 
                            cmakeListsPath.substr(0, lastSlash) : ".";
     
-    auto project = std::make_shared<UCIDEProject>();
+    auto project = std::make_shared<UCCoderBoxProject>();
     
     project->rootDirectory = rootPath;
     project->cmake.enabled = true;
@@ -1024,7 +1024,7 @@ std::shared_ptr<UCIDEProject> UCIDEProject::CreateFromCMake(const std::string& c
     return project;
 }
 
-BuildConfiguration UCIDEProject::CreateDebugConfiguration(const std::string& outputName) {
+BuildConfiguration UCCoderBoxProject::CreateDebugConfiguration(const std::string& outputName) {
     BuildConfiguration config;
     config.name = "Debug";
     config.outputDirectory = "build/debug";
@@ -1039,7 +1039,7 @@ BuildConfiguration UCIDEProject::CreateDebugConfiguration(const std::string& out
     return config;
 }
 
-BuildConfiguration UCIDEProject::CreateReleaseConfiguration(const std::string& outputName) {
+BuildConfiguration UCCoderBoxProject::CreateReleaseConfiguration(const std::string& outputName) {
     BuildConfiguration config;
     config.name = "Release";
     config.outputDirectory = "build/release";
@@ -1059,17 +1059,17 @@ BuildConfiguration UCIDEProject::CreateReleaseConfiguration(const std::string& o
 // UCIDEPROJECTMANAGER IMPLEMENTATION
 // ============================================================================
 
-UCIDEProjectManager& UCIDEProjectManager::Instance() {
-    static UCIDEProjectManager instance;
+UCCoderBoxProjectManager& UCCoderBoxProjectManager::Instance() {
+    static UCCoderBoxProjectManager instance;
     return instance;
 }
 
-std::shared_ptr<UCIDEProject> UCIDEProjectManager::CreateProject(
+std::shared_ptr<UCCoderBoxProject> UCCoderBoxProjectManager::CreateProject(
     const std::string& name,
     const std::string& path,
     CompilerType compiler
 ) {
-    auto project = UCIDEProject::Create(name, path, compiler);
+    auto project = UCCoderBoxProject::Create(name, path, compiler);
     
     if (project) {
         openProjects.push_back(project);
@@ -1084,7 +1084,7 @@ std::shared_ptr<UCIDEProject> UCIDEProjectManager::CreateProject(
     return project;
 }
 
-std::shared_ptr<UCIDEProject> UCIDEProjectManager::OpenProject(const std::string& projectFilePath) {
+std::shared_ptr<UCCoderBoxProject> UCCoderBoxProjectManager::OpenProject(const std::string& projectFilePath) {
     // Check if already open
     for (auto& proj : openProjects) {
         if (proj->projectFilePath == projectFilePath) {
@@ -1093,7 +1093,7 @@ std::shared_ptr<UCIDEProject> UCIDEProjectManager::OpenProject(const std::string
         }
     }
     
-    auto project = std::make_shared<UCIDEProject>();
+    auto project = std::make_shared<UCCoderBoxProject>();
     if (!project->LoadFromFile(projectFilePath)) {
         if (onProjectError) {
             onProjectError("Failed to open project: " + projectFilePath);
@@ -1112,8 +1112,8 @@ std::shared_ptr<UCIDEProject> UCIDEProjectManager::OpenProject(const std::string
     return project;
 }
 
-std::shared_ptr<UCIDEProject> UCIDEProjectManager::ImportCMakeProject(const std::string& cmakeListsPath) {
-    auto project = UCIDEProject::CreateFromCMake(cmakeListsPath);
+std::shared_ptr<UCCoderBoxProject> UCCoderBoxProjectManager::ImportCMakeProject(const std::string& cmakeListsPath) {
+    auto project = UCCoderBoxProject::CreateFromCMake(cmakeListsPath);
     
     if (project) {
         openProjects.push_back(project);
@@ -1127,7 +1127,7 @@ std::shared_ptr<UCIDEProject> UCIDEProjectManager::ImportCMakeProject(const std:
     return project;
 }
 
-bool UCIDEProjectManager::SaveProject(std::shared_ptr<UCIDEProject> project) {
+bool UCCoderBoxProjectManager::SaveProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return false;
     
     if (project->SaveToFile()) {
@@ -1143,7 +1143,7 @@ bool UCIDEProjectManager::SaveProject(std::shared_ptr<UCIDEProject> project) {
     return false;
 }
 
-bool UCIDEProjectManager::CloseProject(std::shared_ptr<UCIDEProject> project) {
+bool UCCoderBoxProjectManager::CloseProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (!project) return false;
     
     auto it = std::find(openProjects.begin(), openProjects.end(), project);
@@ -1167,13 +1167,13 @@ bool UCIDEProjectManager::CloseProject(std::shared_ptr<UCIDEProject> project) {
     return false;
 }
 
-void UCIDEProjectManager::CloseAllProjects() {
+void UCCoderBoxProjectManager::CloseAllProjects() {
     while (!openProjects.empty()) {
         CloseProject(openProjects.back());
     }
 }
 
-void UCIDEProjectManager::SetActiveProject(std::shared_ptr<UCIDEProject> project) {
+void UCCoderBoxProjectManager::SetActiveProject(std::shared_ptr<UCCoderBoxProject> project) {
     if (activeProject != project) {
         activeProject = project;
         if (onActiveProjectChange) {
@@ -1182,7 +1182,7 @@ void UCIDEProjectManager::SetActiveProject(std::shared_ptr<UCIDEProject> project
     }
 }
 
-void UCIDEProjectManager::AddToRecentProjects(const std::string& path) {
+void UCCoderBoxProjectManager::AddToRecentProjects(const std::string& path) {
     // Remove if already exists
     RemoveFromRecentProjects(path);
     
@@ -1197,27 +1197,27 @@ void UCIDEProjectManager::AddToRecentProjects(const std::string& path) {
     SaveRecentProjects();
 }
 
-void UCIDEProjectManager::RemoveFromRecentProjects(const std::string& path) {
+void UCCoderBoxProjectManager::RemoveFromRecentProjects(const std::string& path) {
     auto it = std::find(recentProjects.begin(), recentProjects.end(), path);
     if (it != recentProjects.end()) {
         recentProjects.erase(it);
     }
 }
 
-void UCIDEProjectManager::ClearRecentProjects() {
+void UCCoderBoxProjectManager::ClearRecentProjects() {
     recentProjects.clear();
     SaveRecentProjects();
 }
 
-void UCIDEProjectManager::LoadRecentProjects() {
+void UCCoderBoxProjectManager::LoadRecentProjects() {
     // Implementation would load from a settings file
     // For now, just initialize empty
     recentProjects.clear();
 }
 
-void UCIDEProjectManager::SaveRecentProjects() {
+void UCCoderBoxProjectManager::SaveRecentProjects() {
     // Implementation would save to a settings file
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

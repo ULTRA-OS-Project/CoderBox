@@ -10,7 +10,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCExceptionManager::UCExceptionManager() {
     LoadDefaults();
@@ -624,5 +624,5 @@ ExceptionSeverity StringToExceptionSeverity(const std::string& str) {
     return ExceptionSeverity::Error;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

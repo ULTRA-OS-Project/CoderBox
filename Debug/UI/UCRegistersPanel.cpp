@@ -12,7 +12,7 @@
 #include <cstring>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCRegistersPanel::UCRegistersPanel(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasContainer(id, 0, x, y, width, height) {
@@ -531,5 +531,5 @@ RegisterFormat StringToRegisterFormat(const std::string& str) {
     return RegisterFormat::Hexadecimal;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -25,7 +25,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // GCC PLUGIN CONFIG
@@ -65,16 +65,16 @@ GCCPluginConfig GCCPluginConfig::Default() {
 // ============================================================================
 
 UCGCCPlugin::UCGCCPlugin(bool useCpp)
-    : useCpp(useCpp)
-    , pluginConfig(GCCPluginConfig::Default())
+    : pluginConfig(GCCPluginConfig::Default())
+    , useCpp(useCpp)
     , outputParser(std::make_unique<GCCOutputParser>())
 {
     DetectInstallation();
 }
 
 UCGCCPlugin::UCGCCPlugin(const GCCPluginConfig& config, bool useCpp)
-    : useCpp(useCpp)
-    , pluginConfig(config)
+    : pluginConfig(config)
+    , useCpp(useCpp)
     , outputParser(std::make_unique<GCCOutputParser>())
 {
     DetectInstallation();
@@ -686,5 +686,5 @@ void RegisterGCCPlugins() {
     registry.RegisterPlugin(CreateGPlusPlusPlugin());
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

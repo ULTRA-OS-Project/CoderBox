@@ -20,7 +20,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEFAULT CONFIGURATION
@@ -619,7 +619,7 @@ JavaModuleInfo UCJavaPlugin::GetModuleInfo(const std::string& path) {
     
     std::regex reqRe(R"(requires\s+(transitive\s+)?(\S+)\s*;)");
     std::sregex_iterator it(content.begin(), content.end(), reqRe), end;
-    while (it != end) { if ((*it)[1].matched) info.requiresTransitive.push_back((*it)[2]); else info.requires.push_back((*it)[2]); ++it; }
+    while (it != end) { if ((*it)[1].matched) info.requiresTransitive.push_back((*it)[2]); else info.requiredModules.push_back((*it)[2]); ++it; }
     
     std::regex expRe(R"(exports\s+(\S+)\s*;)");
     it = std::sregex_iterator(content.begin(), content.end(), expRe);
@@ -901,5 +901,5 @@ bool UCJavaPlugin::ExecuteCommand(const std::vector<std::string>& args, std::str
 #endif
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

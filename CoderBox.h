@@ -42,16 +42,34 @@
 #include "Build/UCBuildOutput.h"
 #include "Build/IUCCompilerPlugin.h"
 
-// Compiler Plugin includes
+// Compiler Plugin includes — guarded by CMake feature flags
+#ifdef CODERBOX_PLUGIN_GCC_ENABLED
 #include "Build/Plugins/UCGCCPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_FREEPASCAL_ENABLED
 #include "Build/Plugins/UCFreePascalPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_RUST_ENABLED
 #include "Build/Plugins/UCRustPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_PYTHON_ENABLED
 #include "Build/Plugins/UCPythonPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_JAVA_ENABLED
 #include "Build/Plugins/UCJavaPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_GO_ENABLED
 #include "Build/Plugins/UCGoPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_CSHARP_ENABLED
 #include "Build/Plugins/UCCSharpPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_FORTRAN_ENABLED
 #include "Build/Plugins/UCFortranPlugin.h"
+#endif
+#ifdef CODERBOX_PLUGIN_LUA_ENABLED
 #include "Build/Plugins/UCLuaPlugin.h"
+#endif
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -371,6 +389,12 @@ public:
     std::function<void(const CompilerMessage&)> onCompilerMessage;
     std::function<void(const std::string&)> onError;
 
+    // Run() callbacks: stream the running program's stdout/stderr and signal
+    // completion. Fired from a worker thread — UI consumers should marshal
+    // back to the main thread (UCCoderBoxApplication::PostToUIThread).
+    std::function<void(const std::string&)> onRunOutput;
+    std::function<void(int exitCode)>       onRunComplete;
+
 private:
     CoderBox();
     ~CoderBox();
@@ -397,9 +421,13 @@ private:
     std::shared_ptr<UCCoderBoxProject> activeProject;
     
     BuildResult lastBuildResult;
-    
+
     // Running process handle
     void* runningProcess = nullptr;
+
+    // BuildAndRun() sets this; the onBuildComplete handler consumes it and
+    // chains Run() on success.
+    bool pendingRunAfterBuild = false;
 };
 
 // ============================================================================

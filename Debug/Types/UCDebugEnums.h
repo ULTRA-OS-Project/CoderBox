@@ -8,7 +8,7 @@
 #include <string>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEBUGGER TYPE
@@ -430,5 +430,5 @@ inline std::string DebugEventTypeToString(DebugEventType type) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

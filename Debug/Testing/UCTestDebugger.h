@@ -14,7 +14,7 @@
 #include <chrono>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Test framework type
@@ -342,5 +342,5 @@ TestFramework StringToTestFramework(const std::string& str);
 std::string TestStateToString(TestState state);
 TestState StringToTestState(const std::string& str);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

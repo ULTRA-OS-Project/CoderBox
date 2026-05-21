@@ -10,7 +10,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // UCHoverTooltip IMPLEMENTATION
@@ -566,5 +566,5 @@ void UCHoverEvaluator::ShowTooltip(const HoverEvaluationResult& result) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

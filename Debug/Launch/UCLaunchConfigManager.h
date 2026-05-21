@@ -13,7 +13,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Launch configuration template type
@@ -244,5 +244,5 @@ private:
     static const size_t MAX_RECENT = 10;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

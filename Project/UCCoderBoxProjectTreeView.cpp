@@ -1,27 +1,27 @@
-// Apps/IDE/Project/UCIDEProjectTreeView.cpp
+// Apps/IDE/Project/UCCoderBoxProjectTreeView.cpp
 // Project File Tree View Implementation for ULTRA IDE
 // Version: 1.0.0
 // Last Modified: 2025-12-27
 // Author: UltraCanvas Framework / ULTRA IDE
 
-#include "UCIDEProjectTreeView.h"
+#include "UCCoderBoxProjectTreeView.h"
 #include "../Build/UCBuildOutput.h"
 #include <algorithm>
 #include <sstream>
 #include <cctype>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CONSTRUCTOR / DESTRUCTOR
 // ============================================================================
 
-UCIDEProjectTreeView::UCIDEProjectTreeView() {
+UCCoderBoxProjectTreeView::UCCoderBoxProjectTreeView() {
     style = TreeViewStyle();
 }
 
-UCIDEProjectTreeView::~UCIDEProjectTreeView() {
+UCCoderBoxProjectTreeView::~UCCoderBoxProjectTreeView() {
     Clear();
 }
 
@@ -29,12 +29,12 @@ UCIDEProjectTreeView::~UCIDEProjectTreeView() {
 // PROJECT BINDING
 // ============================================================================
 
-void UCIDEProjectTreeView::SetProject(std::shared_ptr<UCIDEProject> project) {
+void UCCoderBoxProjectTreeView::SetProject(std::shared_ptr<UCCoderBoxProject> project) {
     currentProject = project;
     Refresh();
 }
 
-void UCIDEProjectTreeView::Refresh() {
+void UCCoderBoxProjectTreeView::Refresh() {
     Clear();
     
     if (!currentProject) {
@@ -64,7 +64,7 @@ void UCIDEProjectTreeView::Refresh() {
     }
 }
 
-void UCIDEProjectTreeView::Clear() {
+void UCCoderBoxProjectTreeView::Clear() {
     rootNode.reset();
     selectedNode = nullptr;
     hoveredNode = nullptr;
@@ -78,7 +78,7 @@ void UCIDEProjectTreeView::Clear() {
 // TREE OPERATIONS
 // ============================================================================
 
-TreeNode* UCIDEProjectTreeView::FindNode(const std::string& path) {
+TreeNode* UCCoderBoxProjectTreeView::FindNode(const std::string& path) {
     auto it = pathToNodeMap.find(path);
     if (it != pathToNodeMap.end()) {
         return it->second;
@@ -86,7 +86,7 @@ TreeNode* UCIDEProjectTreeView::FindNode(const std::string& path) {
     return nullptr;
 }
 
-const TreeNode* UCIDEProjectTreeView::FindNode(const std::string& path) const {
+const TreeNode* UCCoderBoxProjectTreeView::FindNode(const std::string& path) const {
     auto it = pathToNodeMap.find(path);
     if (it != pathToNodeMap.end()) {
         return it->second;
@@ -94,7 +94,7 @@ const TreeNode* UCIDEProjectTreeView::FindNode(const std::string& path) const {
     return nullptr;
 }
 
-TreeNode* UCIDEProjectTreeView::FindNodeById(const std::string& id) {
+TreeNode* UCCoderBoxProjectTreeView::FindNodeById(const std::string& id) {
     auto it = idToNodeMap.find(id);
     if (it != idToNodeMap.end()) {
         return it->second;
@@ -102,12 +102,12 @@ TreeNode* UCIDEProjectTreeView::FindNodeById(const std::string& id) {
     return nullptr;
 }
 
-void UCIDEProjectTreeView::SelectNode(const std::string& path) {
+void UCCoderBoxProjectTreeView::SelectNode(const std::string& path) {
     TreeNode* node = FindNode(path);
     SelectNode(node);
 }
 
-void UCIDEProjectTreeView::SelectNode(TreeNode* node) {
+void UCCoderBoxProjectTreeView::SelectNode(TreeNode* node) {
     if (selectedNode == node) {
         return;
     }
@@ -140,7 +140,7 @@ void UCIDEProjectTreeView::SelectNode(TreeNode* node) {
     }
 }
 
-void UCIDEProjectTreeView::ExpandNode(TreeNode* node) {
+void UCCoderBoxProjectTreeView::ExpandNode(TreeNode* node) {
     if (!node || !node->IsFolder() || node->isExpanded) {
         return;
     }
@@ -152,7 +152,7 @@ void UCIDEProjectTreeView::ExpandNode(TreeNode* node) {
     }
 }
 
-void UCIDEProjectTreeView::CollapseNode(TreeNode* node) {
+void UCCoderBoxProjectTreeView::CollapseNode(TreeNode* node) {
     if (!node || !node->IsFolder() || !node->isExpanded) {
         return;
     }
@@ -164,7 +164,7 @@ void UCIDEProjectTreeView::CollapseNode(TreeNode* node) {
     }
 }
 
-void UCIDEProjectTreeView::ToggleNode(TreeNode* node) {
+void UCCoderBoxProjectTreeView::ToggleNode(TreeNode* node) {
     if (!node || !node->IsFolder()) {
         return;
     }
@@ -176,7 +176,7 @@ void UCIDEProjectTreeView::ToggleNode(TreeNode* node) {
     }
 }
 
-void UCIDEProjectTreeView::ExpandAll() {
+void UCCoderBoxProjectTreeView::ExpandAll() {
     if (!rootNode) return;
     
     std::function<void(TreeNode*)> expandRecursive = [&](TreeNode* node) {
@@ -191,7 +191,7 @@ void UCIDEProjectTreeView::ExpandAll() {
     expandRecursive(rootNode.get());
 }
 
-void UCIDEProjectTreeView::CollapseAll() {
+void UCCoderBoxProjectTreeView::CollapseAll() {
     if (!rootNode) return;
     
     std::function<void(TreeNode*)> collapseRecursive = [&](TreeNode* node) {
@@ -206,7 +206,7 @@ void UCIDEProjectTreeView::CollapseAll() {
     collapseRecursive(rootNode.get());
 }
 
-void UCIDEProjectTreeView::RevealPath(const std::string& path) {
+void UCCoderBoxProjectTreeView::RevealPath(const std::string& path) {
     TreeNode* node = FindNode(path);
     if (!node) {
         return;
@@ -227,7 +227,7 @@ void UCIDEProjectTreeView::RevealPath(const std::string& path) {
 // FILTERING
 // ============================================================================
 
-void UCIDEProjectTreeView::SetFilter(const std::string& filter) {
+void UCCoderBoxProjectTreeView::SetFilter(const std::string& filter) {
     filterText = filter;
     
     // Convert to lowercase for case-insensitive matching
@@ -240,7 +240,7 @@ void UCIDEProjectTreeView::SetFilter(const std::string& filter) {
     }
 }
 
-void UCIDEProjectTreeView::ClearFilter() {
+void UCCoderBoxProjectTreeView::ClearFilter() {
     filterText.clear();
     
     // Make all nodes visible
@@ -255,14 +255,14 @@ void UCIDEProjectTreeView::ClearFilter() {
     }
 }
 
-void UCIDEProjectTreeView::SetFileTypeFilter(const std::vector<ProjectFileType>& types) {
+void UCCoderBoxProjectTreeView::SetFileTypeFilter(const std::vector<ProjectFileType>& types) {
     fileTypeFilter = types;
     if (rootNode) {
         ApplyFilter(rootNode.get());
     }
 }
 
-void UCIDEProjectTreeView::ClearFileTypeFilter() {
+void UCCoderBoxProjectTreeView::ClearFileTypeFilter() {
     fileTypeFilter.clear();
     if (!filterText.empty() && rootNode) {
         ApplyFilter(rootNode.get());
@@ -271,7 +271,7 @@ void UCIDEProjectTreeView::ClearFileTypeFilter() {
     }
 }
 
-void UCIDEProjectTreeView::ApplyFilter(TreeNode* node) {
+void UCCoderBoxProjectTreeView::ApplyFilter(TreeNode* node) {
     if (!node) return;
     
     if (node->IsFolder()) {
@@ -298,7 +298,7 @@ void UCIDEProjectTreeView::ApplyFilter(TreeNode* node) {
     }
 }
 
-bool UCIDEProjectTreeView::MatchesFilter(const TreeNode* node) const {
+bool UCCoderBoxProjectTreeView::MatchesFilter(const TreeNode* node) const {
     // Check file type filter
     if (!fileTypeFilter.empty()) {
         bool matchesType = false;
@@ -331,21 +331,21 @@ bool UCIDEProjectTreeView::MatchesFilter(const TreeNode* node) const {
 // FILE MODIFICATION TRACKING
 // ============================================================================
 
-void UCIDEProjectTreeView::SetFileModified(const std::string& path, bool modified) {
+void UCCoderBoxProjectTreeView::SetFileModified(const std::string& path, bool modified) {
     TreeNode* node = FindNode(path);
     if (node) {
         node->isModified = modified;
     }
 }
 
-void UCIDEProjectTreeView::SetFileOpen(const std::string& path, bool open) {
+void UCCoderBoxProjectTreeView::SetFileOpen(const std::string& path, bool open) {
     TreeNode* node = FindNode(path);
     if (node) {
         node->isOpen = open;
     }
 }
 
-std::vector<std::string> UCIDEProjectTreeView::GetModifiedFiles() const {
+std::vector<std::string> UCCoderBoxProjectTreeView::GetModifiedFiles() const {
     std::vector<std::string> modified;
     
     if (!rootNode) return modified;
@@ -367,7 +367,7 @@ std::vector<std::string> UCIDEProjectTreeView::GetModifiedFiles() const {
 // RENDERING
 // ============================================================================
 
-std::vector<TreeNode*> UCIDEProjectTreeView::GetVisibleNodes() const {
+std::vector<TreeNode*> UCCoderBoxProjectTreeView::GetVisibleNodes() const {
     std::vector<TreeNode*> nodes;
     
     if (rootNode) {
@@ -377,11 +377,11 @@ std::vector<TreeNode*> UCIDEProjectTreeView::GetVisibleNodes() const {
     return nodes;
 }
 
-int UCIDEProjectTreeView::GetVisibleRowCount() const {
+int UCCoderBoxProjectTreeView::GetVisibleRowCount() const {
     return static_cast<int>(GetVisibleNodes().size());
 }
 
-TreeNode* UCIDEProjectTreeView::GetNodeAtRow(int row) {
+TreeNode* UCCoderBoxProjectTreeView::GetNodeAtRow(int row) {
     auto nodes = GetVisibleNodes();
     if (row >= 0 && row < static_cast<int>(nodes.size())) {
         return nodes[row];
@@ -389,7 +389,7 @@ TreeNode* UCIDEProjectTreeView::GetNodeAtRow(int row) {
     return nullptr;
 }
 
-int UCIDEProjectTreeView::GetRowOfNode(const TreeNode* node) const {
+int UCCoderBoxProjectTreeView::GetRowOfNode(const TreeNode* node) const {
     if (!node) return -1;
     
     auto nodes = GetVisibleNodes();
@@ -402,7 +402,7 @@ int UCIDEProjectTreeView::GetRowOfNode(const TreeNode* node) const {
     return -1;
 }
 
-void UCIDEProjectTreeView::CollectVisibleNodes(TreeNode* node, std::vector<TreeNode*>& nodes) const {
+void UCCoderBoxProjectTreeView::CollectVisibleNodes(TreeNode* node, std::vector<TreeNode*>& nodes) const {
     if (!node->isVisible) {
         return;
     }
@@ -420,7 +420,7 @@ void UCIDEProjectTreeView::CollectVisibleNodes(TreeNode* node, std::vector<TreeN
 // INPUT HANDLING
 // ============================================================================
 
-bool UCIDEProjectTreeView::HandleClick(int x, int y, bool isDoubleClick, bool isRightClick) {
+bool UCCoderBoxProjectTreeView::HandleClick(int x, int y, bool isDoubleClick, bool isRightClick) {
     // Calculate which row was clicked
     int row = (y + scrollOffset) / style.rowHeight;
     TreeNode* clickedNode = GetNodeAtRow(row);
@@ -467,7 +467,7 @@ bool UCIDEProjectTreeView::HandleClick(int x, int y, bool isDoubleClick, bool is
     return true;
 }
 
-bool UCIDEProjectTreeView::HandleKeyPress(int keyCode, bool ctrl, bool shift, bool alt) {
+bool UCCoderBoxProjectTreeView::HandleKeyPress(int keyCode, bool ctrl, bool shift, bool alt) {
     if (!selectedNode) {
         return false;
     }
@@ -558,16 +558,16 @@ bool UCIDEProjectTreeView::HandleKeyPress(int keyCode, bool ctrl, bool shift, bo
     return false;
 }
 
-void UCIDEProjectTreeView::HandleScroll(int delta) {
+void UCCoderBoxProjectTreeView::HandleScroll(int delta) {
     SetScrollOffset(scrollOffset - delta * style.rowHeight);
 }
 
-void UCIDEProjectTreeView::SetScrollOffset(int offset) {
+void UCCoderBoxProjectTreeView::SetScrollOffset(int offset) {
     int maxScroll = GetContentHeight() - viewHeight;
     scrollOffset = std::max(0, std::min(offset, maxScroll));
 }
 
-void UCIDEProjectTreeView::ScrollToNode(TreeNode* node) {
+void UCCoderBoxProjectTreeView::ScrollToNode(TreeNode* node) {
     if (!node) return;
     
     int row = GetRowOfNode(node);
@@ -583,7 +583,7 @@ void UCIDEProjectTreeView::ScrollToNode(TreeNode* node) {
     }
 }
 
-int UCIDEProjectTreeView::GetContentHeight() const {
+int UCCoderBoxProjectTreeView::GetContentHeight() const {
     return GetVisibleRowCount() * style.rowHeight;
 }
 
@@ -591,7 +591,7 @@ int UCIDEProjectTreeView::GetContentHeight() const {
 // INTERNAL METHODS
 // ============================================================================
 
-void UCIDEProjectTreeView::BuildTree(const ProjectFolder& folder, TreeNode* parent) {
+void UCCoderBoxProjectTreeView::BuildTree(const ProjectFolder& folder, TreeNode* parent) {
     // Add subfolders first
     for (const auto& subfolder : folder.subfolders) {
         auto node = CreateFolderNode(subfolder, parent);
@@ -622,7 +622,7 @@ void UCIDEProjectTreeView::BuildTree(const ProjectFolder& folder, TreeNode* pare
     SortChildren(parent);
 }
 
-std::unique_ptr<TreeNode> UCIDEProjectTreeView::CreateFileNode(const ProjectFile& file, TreeNode* parent) {
+std::unique_ptr<TreeNode> UCCoderBoxProjectTreeView::CreateFileNode(const ProjectFile& file, TreeNode* parent) {
     auto node = std::make_unique<TreeNode>();
     
     node->id = GenerateNodeId();
@@ -641,7 +641,7 @@ std::unique_ptr<TreeNode> UCIDEProjectTreeView::CreateFileNode(const ProjectFile
     return node;
 }
 
-std::unique_ptr<TreeNode> UCIDEProjectTreeView::CreateFolderNode(const ProjectFolder& folder, TreeNode* parent) {
+std::unique_ptr<TreeNode> UCCoderBoxProjectTreeView::CreateFolderNode(const ProjectFolder& folder, TreeNode* parent) {
     auto node = std::make_unique<TreeNode>();
     
     node->id = GenerateNodeId();
@@ -660,7 +660,7 @@ std::unique_ptr<TreeNode> UCIDEProjectTreeView::CreateFolderNode(const ProjectFo
     return node;
 }
 
-TreeNodeType UCIDEProjectTreeView::GetTreeNodeType(ProjectFileType fileType) const {
+TreeNodeType UCCoderBoxProjectTreeView::GetTreeNodeType(ProjectFileType fileType) const {
     switch (fileType) {
         case ProjectFileType::SourceC:
         case ProjectFileType::SourceCpp:
@@ -691,11 +691,11 @@ TreeNodeType UCIDEProjectTreeView::GetTreeNodeType(ProjectFileType fileType) con
     }
 }
 
-std::string UCIDEProjectTreeView::GenerateNodeId() {
+std::string UCCoderBoxProjectTreeView::GenerateNodeId() {
     return "node_" + std::to_string(nextNodeId++);
 }
 
-void UCIDEProjectTreeView::SortChildren(TreeNode* node) {
+void UCCoderBoxProjectTreeView::SortChildren(TreeNode* node) {
     if (!node || node->children.empty()) return;
     
     // Sort: folders first, then files; alphabetically within each group
@@ -717,5 +717,5 @@ void UCIDEProjectTreeView::SortChildren(TreeNode* node) {
     );
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

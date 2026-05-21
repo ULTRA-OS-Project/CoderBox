@@ -20,7 +20,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Exception settings dialog
@@ -192,5 +192,5 @@ private:
     std::shared_ptr<UltraCanvasButton> terminateButton_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

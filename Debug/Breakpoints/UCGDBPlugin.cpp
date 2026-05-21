@@ -11,7 +11,7 @@
 #include <algorithm>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CONFIGURATION
@@ -486,5 +486,5 @@ int UCGDBPlugin::GetNextToken() {
     return nextToken_++;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

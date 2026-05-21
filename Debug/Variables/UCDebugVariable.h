@@ -11,7 +11,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Enhanced variable class with tree structure support
@@ -103,5 +103,5 @@ struct VariableScopeData {
     bool isExpensive = false;  // Should be fetched lazily
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -1,11 +1,11 @@
-// Apps/IDE/Project/UCIDEProjectTreeView.h
+// Apps/IDE/Project/UCCoderBoxProjectTreeView.h
 // Project File Tree View UI Component for ULTRA IDE
 // Version: 1.0.0
 // Last Modified: 2025-12-27
 // Author: UltraCanvas Framework / ULTRA IDE
 #pragma once
 
-#include "UCIDEProject.h"
+#include "UCCoderBoxProject.h"
 #include "../Build/IUCCompilerPlugin.h"
 #include <string>
 #include <vector>
@@ -14,7 +14,7 @@
 #include <map>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // TREE NODE TYPES
@@ -224,24 +224,24 @@ enum class TreeContextAction {
  * @brief Project file tree view UI component
  * 
  * Displays the project file structure in a hierarchical tree.
- * Integrates with UCIDEProject for file management.
+ * Integrates with UCCoderBoxProject for file management.
  */
-class UCIDEProjectTreeView {
+class UCCoderBoxProjectTreeView {
 public:
-    UCIDEProjectTreeView();
-    ~UCIDEProjectTreeView();
+    UCCoderBoxProjectTreeView();
+    ~UCCoderBoxProjectTreeView();
     
     // ===== PROJECT BINDING =====
     
     /**
      * @brief Set the project to display
      */
-    void SetProject(std::shared_ptr<UCIDEProject> project);
+    void SetProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Get current project
      */
-    std::shared_ptr<UCIDEProject> GetProject() const { return currentProject; }
+    std::shared_ptr<UCCoderBoxProject> GetProject() const { return currentProject; }
     
     /**
      * @brief Refresh tree from project
@@ -538,7 +538,7 @@ private:
     
     // ===== STATE =====
     
-    std::shared_ptr<UCIDEProject> currentProject;
+    std::shared_ptr<UCCoderBoxProject> currentProject;
     std::unique_ptr<TreeNode> rootNode;
     TreeNode* selectedNode = nullptr;
     TreeNode* hoveredNode = nullptr;
@@ -584,5 +584,5 @@ struct TreeDropTarget {
     bool isValid = false;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

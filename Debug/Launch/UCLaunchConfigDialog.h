@@ -20,7 +20,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Dialog result
@@ -226,5 +226,5 @@ private:
     std::vector<std::string> configIds_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

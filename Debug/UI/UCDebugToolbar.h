@@ -12,7 +12,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Debug toolbar using UltraCanvasToolbar
@@ -84,5 +84,5 @@ private:
     UltraCanvasToolbarButton* restartButton_ = nullptr;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

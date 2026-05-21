@@ -9,7 +9,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCWatchManager::UCWatchManager() : nextId_(1) {}
 UCWatchManager::~UCWatchManager() = default;
@@ -333,5 +333,5 @@ bool UCWatchManager::LoadFromFile(const std::string& filePath) {
     return true;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

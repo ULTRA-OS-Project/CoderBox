@@ -10,7 +10,7 @@
 #include <random>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -391,5 +391,5 @@ StopAtEntry StringToStopAtEntry(const std::string& str) {
     return StopAtEntry::No;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

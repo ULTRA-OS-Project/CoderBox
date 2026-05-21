@@ -9,7 +9,7 @@
 #include <sstream>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCSignalHandler::UCSignalHandler() {
     InitializeSignals();
@@ -509,5 +509,5 @@ bool IsSignalFatal(int signalNumber) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

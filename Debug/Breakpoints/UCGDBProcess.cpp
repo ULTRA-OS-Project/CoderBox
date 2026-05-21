@@ -23,7 +23,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCGDBProcess::UCGDBProcess() = default;
 
@@ -536,5 +536,5 @@ bool CheckGDBMISupport(const std::string& gdbPath) {
     return !version.empty();
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -14,7 +14,7 @@
 #include <set>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Gutter icon types for debug visualization
@@ -175,5 +175,5 @@ private:
     int lineHeight_ = 16;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

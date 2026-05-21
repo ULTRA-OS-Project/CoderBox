@@ -22,7 +22,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 namespace DAP {
 
 UCDAPServer::UCDAPServer() = default;
@@ -1042,5 +1042,5 @@ void UCDAPServer::OnOutput(const std::string& text, bool isError) {
 }
 
 } // namespace DAP
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -16,7 +16,7 @@
 #include <string>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Inline value display mode
@@ -267,5 +267,5 @@ private:
     bool initialized_ = false;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

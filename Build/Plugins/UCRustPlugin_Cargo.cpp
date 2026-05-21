@@ -17,7 +17,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CARGO PROJECT OPERATIONS
@@ -237,7 +237,7 @@ RustTestSummary UCRustPlugin::CargoTest(const std::string& proj, const std::stri
         std::smatch m;
         if (std::regex_search(line, m, re)) {
             RustTestResult t; t.name = m[1]; size_t c = t.name.rfind("::"); if (c != std::string::npos) t.module = t.name.substr(0, c);
-            std::string s = m[2]; if (s == "ok") { t.status = RustTestResult::Status::Passed; sum.passed++; } else if (s == "FAILED") { t.status = RustTestResult::Status::Failed; sum.failed++; } else if (s == "ignored") { t.status = RustTestResult::Status::Ignored; sum.ignored++; }
+            std::string s = m[2]; if (s == "ok") { t.status = RustTestResult::RustTestStatus::Passed; sum.passed++; } else if (s == "FAILED") { t.status = RustTestResult::RustTestStatus::Failed; sum.failed++; } else if (s == "ignored") { t.status = RustTestResult::RustTestStatus::Ignored; sum.ignored++; }
             sum.tests.push_back(t);
         }
     }
@@ -262,7 +262,7 @@ RustTestSummary UCRustPlugin::CargoBench(const std::string& proj, const std::str
     while (std::getline(iss, line)) {
         std::smatch m;
         if (std::regex_search(line, m, re)) {
-            RustTestResult t; t.name = m[1]; t.status = RustTestResult::Status::Measured;
+            RustTestResult t; t.name = m[1]; t.status = RustTestResult::RustTestStatus::Measured;
             std::string ns = m[2]; ns.erase(std::remove(ns.begin(), ns.end(), ','), ns.end()); t.nsPerIter = std::stoll(ns);
             std::string dev = m[3]; dev.erase(std::remove(dev.begin(), dev.end(), ','), dev.end()); t.deviation = std::stoll(dev);
             sum.tests.push_back(t); sum.measured++;
@@ -415,5 +415,5 @@ bool UCRustPlugin::ExecuteCommandAsync(const std::vector<std::string>& args, std
     return true;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

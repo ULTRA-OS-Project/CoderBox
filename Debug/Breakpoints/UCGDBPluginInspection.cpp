@@ -9,7 +9,7 @@
 #include <iomanip>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // THREADS
@@ -615,5 +615,5 @@ std::vector<DebugCompletionItem> UCGDBPlugin::GetCompletions(const std::string& 
     return completions;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

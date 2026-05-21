@@ -13,7 +13,7 @@
 #include <string>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Line highlight type
@@ -201,5 +201,5 @@ private:
     float animationPhase_ = 0.0f;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

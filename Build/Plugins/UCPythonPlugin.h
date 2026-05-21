@@ -15,7 +15,7 @@
 #include <set>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // PYTHON PLUGIN CONFIGURATION
@@ -135,7 +135,7 @@ struct PythonTestResult {
     std::string testClass;
     std::string testMethod;
     
-    enum class Status {
+    enum class PythonTestStatus {
         Passed,
         Failed,
         Error,
@@ -144,19 +144,19 @@ struct PythonTestResult {
         UnexpectedSuccess
     };
     
-    Status status = Status::Passed;
+    PythonTestStatus status = PythonTestStatus::Passed;
     std::string errorMessage;
     std::string traceback;
     float duration = 0.0f;              // Seconds
     
     std::string GetStatusString() const {
         switch (status) {
-            case Status::Passed: return "PASSED";
-            case Status::Failed: return "FAILED";
-            case Status::Error: return "ERROR";
-            case Status::Skipped: return "SKIPPED";
-            case Status::ExpectedFailure: return "XFAIL";
-            case Status::UnexpectedSuccess: return "XPASS";
+            case PythonTestStatus::Passed: return "PASSED";
+            case PythonTestStatus::Failed: return "FAILED";
+            case PythonTestStatus::Error: return "ERROR";
+            case PythonTestStatus::Skipped: return "SKIPPED";
+            case PythonTestStatus::ExpectedFailure: return "XFAIL";
+            case PythonTestStatus::UnexpectedSuccess: return "XPASS";
             default: return "UNKNOWN";
         }
     }
@@ -530,5 +530,5 @@ private:
     int currentTracebackLine = 0;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

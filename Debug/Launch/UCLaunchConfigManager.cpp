@@ -11,7 +11,7 @@
 #include <filesystem>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCLaunchConfigManager::UCLaunchConfigManager() = default;
 UCLaunchConfigManager::~UCLaunchConfigManager() = default;
@@ -532,5 +532,5 @@ void UCLaunchConfigManager::NotifyActiveChanged(const std::string& id) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

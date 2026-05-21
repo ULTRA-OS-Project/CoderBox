@@ -5,15 +5,15 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCCMakeParser.h"
-#include "../UCBuildManager.h"
-#include "../UCBuildOutput.h"
+#include "./UCBuildManager.h"
+#include "./UCBuildOutput.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
 #include <cctype>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // CONSTRUCTOR
@@ -763,8 +763,8 @@ void UCCMakeParser::ProcessSubdirectory(const std::string& subdir,
 // PROJECT CONVERSION
 // ============================================================================
 
-std::shared_ptr<UCIDEProject> UCCMakeParser::ToIDEProject(const CMakeParsedProject& parsed) {
-    auto project = std::make_shared<UCIDEProject>();
+std::shared_ptr<UCCoderBoxProject> UCCMakeParser::ToIDEProject(const CMakeParsedProject& parsed) {
+    auto project = std::make_shared<UCCoderBoxProject>();
     
     project->name = parsed.name;
     project->version = parsed.version;
@@ -792,13 +792,13 @@ std::shared_ptr<UCIDEProject> UCCMakeParser::ToIDEProject(const CMakeParsedProje
     }
     
     // Create configurations
-    project->configurations.push_back(UCIDEProject::CreateDebugConfiguration(parsed.name));
-    project->configurations.push_back(UCIDEProject::CreateReleaseConfiguration(parsed.name));
+    project->configurations.push_back(UCCoderBoxProject::CreateDebugConfiguration(parsed.name));
+    project->configurations.push_back(UCCoderBoxProject::CreateReleaseConfiguration(parsed.name));
     
     return project;
 }
 
-void UCCMakeParser::UpdateIDEProject(std::shared_ptr<UCIDEProject> project,
+void UCCMakeParser::UpdateIDEProject(std::shared_ptr<UCCoderBoxProject> project,
                                       const CMakeParsedProject& parsed) {
     if (!project) return;
     
@@ -971,5 +971,5 @@ int UCCMakeBuildRunner::ExecuteCMake(const std::vector<std::string>& args,
     );
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

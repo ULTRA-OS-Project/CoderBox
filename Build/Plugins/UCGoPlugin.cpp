@@ -19,7 +19,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEFAULT CONFIGURATION
@@ -1058,5 +1058,5 @@ bool UCGoPlugin::ExecuteCommand(const std::vector<std::string>& args, std::strin
 #endif
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

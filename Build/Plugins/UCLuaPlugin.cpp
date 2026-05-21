@@ -22,7 +22,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // DEFAULT CONFIGURATION
@@ -1102,10 +1102,10 @@ std::vector<LuaGlobalInfo> UCLuaPlugin::ScanGlobals(const std::string& sourceFil
 }
 
 std::vector<std::string> UCLuaPlugin::ScanRequires(const std::string& sourceFile) {
-    std::vector<std::string> requires;
+    std::vector<std::string> requiredModules;
     
     std::ifstream file(sourceFile);
-    if (!file) return requires;
+    if (!file) return requiredModules;
     
     std::string line;
     std::regex requireRegex(R"(require\s*[\(\s]["']([^"']+)["']\s*\)?)");
@@ -1114,12 +1114,12 @@ std::vector<std::string> UCLuaPlugin::ScanRequires(const std::string& sourceFile
         std::smatch match;
         std::string::const_iterator searchStart(line.cbegin());
         while (std::regex_search(searchStart, line.cend(), match, requireRegex)) {
-            requires.push_back(match[1].str());
+            requiredModules.push_back(match[1].str());
             searchStart = match.suffix().first;
         }
     }
     
-    return requires;
+    return requiredModules;
 }
 
 LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
@@ -1133,7 +1133,7 @@ LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
     size_t dot = filename.rfind('.');
     info.name = (dot != std::string::npos) ? filename.substr(0, dot) : filename;
     
-    info.requires = ScanRequires(sourceFile);
+    info.requiredModules = ScanRequires(sourceFile);
     
     // Scan for exports (return table at end)
     std::ifstream file(sourceFile);
@@ -1731,5 +1731,5 @@ bool UCLuaPlugin::ExecuteCommand(const std::vector<std::string>& args,
 #endif
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

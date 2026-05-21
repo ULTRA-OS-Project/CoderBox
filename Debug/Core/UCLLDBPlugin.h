@@ -11,7 +11,7 @@
 #include <atomic>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief LLDB plugin configuration
@@ -170,5 +170,5 @@ private:
 std::string FindLLDBExecutable();
 std::string GetLLDBVersion(const std::string& lldbPath);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

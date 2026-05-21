@@ -17,10 +17,10 @@
 #include <condition_variable>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // Forward declaration
-class UCIDEProject;
+class UCCoderBoxProject;
 
 /**
  * @brief Debug manager configuration
@@ -72,7 +72,7 @@ public:
     // =========================================================================
     
     bool StartDebugging(const DebugLaunchConfig& config);
-    bool StartDebugging(std::shared_ptr<UCIDEProject> project);
+    bool StartDebugging(std::shared_ptr<UCCoderBoxProject> project);
     bool AttachToProcess(int pid);
     bool AttachToProcess(const std::string& processName);
     bool LoadCoreDump(const std::string& corePath, const std::string& execPath);
@@ -225,13 +225,13 @@ private:
     void HandleOutput(const std::string& output);
     void HandleError(const std::string& error);
     
-    DebugLaunchConfig CreateLaunchConfig(std::shared_ptr<UCIDEProject> project);
+    DebugLaunchConfig CreateLaunchConfig(std::shared_ptr<UCCoderBoxProject> project);
     
     bool initialized_ = false;
     DebugManagerConfig config_;
     
     std::shared_ptr<IUCDebuggerPlugin> activeDebugger_;
-    std::shared_ptr<UCIDEProject> currentProject_;
+    std::shared_ptr<UCCoderBoxProject> currentProject_;
     DebugLaunchConfig currentLaunchConfig_;
     
     UCBreakpointManager breakpointManager_;
@@ -252,5 +252,5 @@ inline UCDebugManager& GetDebugManager() {
 
 void RegisterBuiltInDebuggerPlugins();
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

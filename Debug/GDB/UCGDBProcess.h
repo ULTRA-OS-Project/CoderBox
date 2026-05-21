@@ -15,7 +15,7 @@
 #include <condition_variable>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Cross-platform GDB process wrapper
@@ -96,5 +96,5 @@ std::string GetGDBVersion(const std::string& gdbPath);
  */
 bool CheckGDBMISupport(const std::string& gdbPath);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

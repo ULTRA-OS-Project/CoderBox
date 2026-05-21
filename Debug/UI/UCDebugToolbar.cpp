@@ -7,7 +7,7 @@
 #include "UCDebugToolbar.h"
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCDebugToolbar::UCDebugToolbar(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasToolbar(id, 0, x, y, width, height) {
@@ -245,5 +245,5 @@ void UCDebugToolbar::UpdateButtonStates() {
     EnableControls(running, paused);
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

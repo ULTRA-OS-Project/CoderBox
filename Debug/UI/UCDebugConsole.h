@@ -16,7 +16,7 @@
 #include <deque>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Output message type
@@ -128,5 +128,5 @@ private:
     bool autoScroll_ = true;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

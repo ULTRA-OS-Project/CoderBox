@@ -11,7 +11,7 @@
 #include <regex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Catch2 framework adapter
@@ -100,5 +100,5 @@ private:
     int catch2Version_ = 3;  // Assume v3 by default
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

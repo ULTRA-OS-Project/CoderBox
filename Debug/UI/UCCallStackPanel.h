@@ -15,7 +15,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Call stack panel using UltraCanvasTreeView
@@ -84,5 +84,5 @@ private:
     int selectedThreadId_ = 1;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

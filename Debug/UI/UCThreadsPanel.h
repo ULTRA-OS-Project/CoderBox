@@ -15,7 +15,7 @@
 #include <map>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Thread display state
@@ -135,5 +135,5 @@ private:
     bool showLocation_ = true;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

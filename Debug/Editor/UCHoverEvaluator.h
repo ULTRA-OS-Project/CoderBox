@@ -15,7 +15,7 @@
 #include <chrono>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Hover evaluation result
@@ -184,5 +184,5 @@ private:
     Point2Di lastEvalPos_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

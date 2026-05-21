@@ -20,7 +20,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // UTILITY IMPLEMENTATIONS
@@ -283,7 +283,7 @@ RustTestResult UCRustPlugin::ParseTestResult(const std::string& line) {
     RustTestResult r; std::smatch m;
     if (std::regex_search(line, m, std::regex(R"(test (\S+)\s+\.\.\.\s+(\w+))"))) {
         r.name = m[1]; size_t c = r.name.rfind("::"); if (c != std::string::npos) r.module = r.name.substr(0, c);
-        std::string s = m[2]; r.status = s == "ok" ? RustTestResult::Status::Passed : s == "FAILED" ? RustTestResult::Status::Failed : s == "ignored" ? RustTestResult::Status::Ignored : RustTestResult::Status::Measured;
+        std::string s = m[2]; r.status = s == "ok" ? RustTestResult::RustTestStatus::Passed : s == "FAILED" ? RustTestResult::RustTestStatus::Failed : s == "ignored" ? RustTestResult::RustTestStatus::Ignored : RustTestResult::RustTestStatus::Measured;
     }
     return r;
 }
@@ -398,5 +398,5 @@ void UCRustPlugin::SetConfig(const RustPluginConfig& cfg) {
     pluginConfig = cfg; installationDetected = false; cachedVersion.clear(); versionInfo = RustVersionInfo(); cachedToolchains.clear(); cachedTargets.clear(); DetectInstallation();
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

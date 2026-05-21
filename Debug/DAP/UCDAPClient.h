@@ -18,7 +18,7 @@
 #include <queue>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 namespace DAP {
 
 /**
@@ -405,5 +405,5 @@ private:
 };
 
 } // namespace DAP
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

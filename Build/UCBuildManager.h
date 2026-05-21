@@ -7,7 +7,7 @@
 
 #include "IUCCompilerPlugin.h"
 #include "UCBuildOutput.h"
-#include "../Project/UCIDEProject.h"
+#include "../Project/UCCoderBoxProject.h"
 #include <thread>
 #include <mutex>
 #include <queue>
@@ -18,7 +18,18 @@
 #include <atomic>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
+
+// Fork+exec a process and stream stdout/stderr line-by-line through callbacks.
+// Implemented in UCBuildManager.cpp (platform-specific). Returns exit code,
+// or -1 on spawn failure. Pass nullptr for errorCallback to merge stderr into
+// stdout (errorCallback unset -> outputCallback receives both streams).
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback);
 
 // ============================================================================
 // BUILD STATE
@@ -97,7 +108,7 @@ struct BuildEvent {
  */
 struct BuildQueueItem {
     BuildJob job;
-    std::shared_ptr<UCIDEProject> project;
+    std::shared_ptr<UCCoderBoxProject> project;
     int priority = 0;                       // Higher = more priority
     std::chrono::steady_clock::time_point queuedTime;
     
@@ -133,26 +144,26 @@ public:
      * @brief Build entire project
      * @param project Project to build
      */
-    void BuildProject(std::shared_ptr<UCIDEProject> project);
+    void BuildProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Build a single file
      * @param project Project containing the file
      * @param filePath Path to file to compile
      */
-    void BuildFile(std::shared_ptr<UCIDEProject> project, const std::string& filePath);
+    void BuildFile(std::shared_ptr<UCCoderBoxProject> project, const std::string& filePath);
     
     /**
      * @brief Rebuild project (clean + build)
      * @param project Project to rebuild
      */
-    void RebuildProject(std::shared_ptr<UCIDEProject> project);
+    void RebuildProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Clean project (remove build artifacts)
      * @param project Project to clean
      */
-    void CleanProject(std::shared_ptr<UCIDEProject> project);
+    void CleanProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Cancel current build
@@ -170,20 +181,20 @@ public:
      * @brief Run CMake configure step
      * @param project Project with CMake configuration
      */
-    void CMakeConfigure(std::shared_ptr<UCIDEProject> project);
+    void CMakeConfigure(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Build CMake target
      * @param project Project with CMake configuration
      * @param target Target name (empty = all)
      */
-    void CMakeBuild(std::shared_ptr<UCIDEProject> project, const std::string& target = "");
+    void CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target = "");
     
     /**
      * @brief Clean CMake build
      * @param project Project with CMake configuration
      */
-    void CMakeClean(std::shared_ptr<UCIDEProject> project);
+    void CMakeClean(std::shared_ptr<UCCoderBoxProject> project);
     
     // ===== STATE QUERIES =====
     
@@ -215,7 +226,7 @@ public:
     /**
      * @brief Get current project being built
      */
-    std::shared_ptr<UCIDEProject> GetCurrentProject() const { return currentProject; }
+    std::shared_ptr<UCCoderBoxProject> GetCurrentProject() const { return currentProject; }
     
     // ===== OUTPUT ACCESS =====
     
@@ -351,7 +362,23 @@ private:
      * @brief Add job to queue
      */
     void QueueBuild(const BuildQueueItem& item);
-    
+
+    /**
+     * @brief Per-line output handler: fans `line` out to onOutputLine,
+     * runs the parser via buildOutput.ProcessLine, and emits onCompilerMessage
+     * for any newly parsed messages. Called from build worker thread.
+     */
+    void ProcessAndEmitLine(const std::string& line);
+
+    /**
+     * @brief Run `cmake -B <buildDir>` and return the result without
+     * touching state/callbacks. Used by both the public CMakeConfigure
+     * wrapper and by the auto-configure step inside ExecuteBuild.
+     */
+    BuildResult CMakeConfigureInternal(std::shared_ptr<UCCoderBoxProject> project);
+
+    size_t lastEmittedMessageIndex = 0;
+
     // ===== STATE =====
     
     std::atomic<bool> buildInProgress{false};
@@ -361,12 +388,12 @@ private:
     std::atomic<float> buildProgress{0.0f};
     
     BuildResult lastResult;
-    std::shared_ptr<UCIDEProject> currentProject;
+    std::shared_ptr<UCCoderBoxProject> currentProject;
     
     // ===== THREADING =====
     
     std::thread workerThread;
-    std::mutex queueMutex;
+    mutable std::mutex queueMutex;
     std::condition_variable queueCondition;
     std::priority_queue<BuildQueueItem> buildQueue;
     
@@ -424,5 +451,5 @@ std::string GetEnvVar(const std::string& name);
  */
 void SetEnvVar(const std::string& name, const std::string& value);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

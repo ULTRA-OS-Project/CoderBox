@@ -10,7 +10,7 @@
 #include <iomanip>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // UCExceptionSettingsDialog
@@ -677,5 +677,5 @@ void UCCrashReportDialog::HandleRender(IRenderContext* ctx) {
     UltraCanvasDialog::HandleRender(ctx);
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

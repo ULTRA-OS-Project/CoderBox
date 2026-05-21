@@ -14,7 +14,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Exception category
@@ -336,5 +336,5 @@ ExceptionBreakBehavior StringToExceptionBreakBehavior(const std::string& str);
 std::string ExceptionSeverityToString(ExceptionSeverity severity);
 ExceptionSeverity StringToExceptionSeverity(const std::string& str);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

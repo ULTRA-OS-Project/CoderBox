@@ -13,7 +13,7 @@
 #include <thread>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // GCC PLUGIN CONFIGURATION
@@ -205,7 +205,7 @@ private:
     // ===== STATE =====
     
     GCCPluginConfig pluginConfig;
-    bool useCpp;                            // Use g++ instead of gcc
+    bool useCpp = false;                            // Use g++ instead of gcc
     std::string cachedVersion;              // Cached compiler version
     bool versionCached = false;
     
@@ -239,5 +239,5 @@ std::shared_ptr<UCGCCPlugin> CreateGPlusPlusPlugin();
  */
 void RegisterGCCPlugins();
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

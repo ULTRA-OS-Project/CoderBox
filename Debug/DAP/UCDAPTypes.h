@@ -14,7 +14,7 @@
 #include <cstdint>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 namespace DAP {
 
 // ============================================================================
@@ -549,5 +549,5 @@ enum class InvalidatedAreas {
 std::string InvalidatedAreasToString(InvalidatedAreas area);
 
 } // namespace DAP
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

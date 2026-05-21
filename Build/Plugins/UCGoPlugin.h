@@ -15,7 +15,7 @@
 #include <functional>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // GO VERSION / BUILD MODE
@@ -654,5 +654,5 @@ inline std::string GoArchToString(GoArch arch) {
     }
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

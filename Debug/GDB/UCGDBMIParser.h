@@ -11,7 +11,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // GDB/MI Value (string, list, or tuple)
 struct GDBMIValue;
@@ -148,5 +148,5 @@ private:
     std::vector<std::string> arguments_;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

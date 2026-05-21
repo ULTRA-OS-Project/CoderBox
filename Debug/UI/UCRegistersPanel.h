@@ -17,7 +17,7 @@
 #include <set>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Register category for grouping
@@ -173,5 +173,5 @@ RegisterCategory StringToRegisterCategory(const std::string& str);
 std::string RegisterFormatToString(RegisterFormat format);
 RegisterFormat StringToRegisterFormat(const std::string& str);
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

@@ -16,7 +16,7 @@
 #endif
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCCatch2Adapter::UCCatch2Adapter() {
     // Initialize regex patterns for Catch2 output
@@ -516,5 +516,5 @@ bool UCCatch2Adapter::ExtractTestLocation(const std::string& sourceFile,
     return false;
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

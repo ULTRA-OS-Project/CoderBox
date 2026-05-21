@@ -15,7 +15,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Breakpoint panel using UltraCanvasTreeView
@@ -87,5 +87,5 @@ private:
     TreeNodeId nextNodeId_ = 1;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

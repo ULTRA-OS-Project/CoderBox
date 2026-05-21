@@ -14,7 +14,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // COMPILER IDENTIFICATION
@@ -577,19 +577,22 @@ struct BuildJob {
     BuildConfiguration configuration;   // Build configuration to use
     bool cleanBuild = false;            // Perform clean build
     bool runAfterBuild = false;         // Run executable after successful build
-    
+    bool isSingleFileBuild = false;     // Explicit intent: user asked to build one file (not a project that happens to have one file)
+
     /**
      * @brief Check if this is a single-file build
+     * Returns true only when the caller explicitly opted in (e.g. BuildFile),
+     * not when a whole-project build happens to have one source file.
      */
     bool IsSingleFileBuild() const {
-        return sourceFiles.size() == 1;
+        return isSingleFileBuild;
     }
-    
+
     /**
      * @brief Check if this is a full project build
      */
     bool IsFullBuild() const {
-        return sourceFiles.empty();
+        return !isSingleFileBuild;
     }
 };
 
@@ -851,5 +854,5 @@ private:
     mutable std::mutex registryMutex;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

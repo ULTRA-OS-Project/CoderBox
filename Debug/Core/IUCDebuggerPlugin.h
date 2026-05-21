@@ -14,7 +14,7 @@
 #include <atomic>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // ABSTRACT DEBUGGER PLUGIN INTERFACE
@@ -570,5 +570,5 @@ protected:
     std::atomic<bool> sessionActive{false};
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

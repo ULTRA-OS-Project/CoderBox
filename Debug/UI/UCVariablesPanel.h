@@ -15,7 +15,7 @@
 #include <memory>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 /**
  * @brief Variables panel scope tabs
@@ -106,5 +106,5 @@ private:
     TreeNodeId nextNodeId_ = 1;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

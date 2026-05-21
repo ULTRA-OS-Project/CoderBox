@@ -13,7 +13,7 @@
 #include <thread>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // FREEPASCAL PLUGIN CONFIGURATION
@@ -255,5 +255,5 @@ std::shared_ptr<UCFreePascalPlugin> CreateFreePascalPlugin();
  */
 void RegisterFreePascalPlugin();
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

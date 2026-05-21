@@ -9,7 +9,7 @@
 #include <iomanip>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 namespace DAP {
 
 // ============================================================================
@@ -453,5 +453,5 @@ std::string InvalidatedAreasToString(InvalidatedAreas area) {
 }
 
 } // namespace DAP
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

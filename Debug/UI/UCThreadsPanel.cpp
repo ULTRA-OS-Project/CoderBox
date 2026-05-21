@@ -9,7 +9,7 @@
 #include <algorithm>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCThreadsPanel::UCThreadsPanel(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasContainer(id, 0, x, y, width, height) {
@@ -378,5 +378,5 @@ void UCThreadsPanel::HandleRender(IRenderContext* ctx) {
     UltraCanvasContainer::HandleRender(ctx);
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

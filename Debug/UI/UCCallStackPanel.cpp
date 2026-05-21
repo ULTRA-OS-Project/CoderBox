@@ -9,7 +9,7 @@
 #include <iomanip>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 UCCallStackPanel::UCCallStackPanel(const std::string& id, int x, int y, int width, int height)
     : UltraCanvasContainer(id, 0, x, y, width, height) {
@@ -244,5 +244,5 @@ void UCCallStackPanel::HandleRender(IRenderContext* ctx) {
     UltraCanvasContainer::HandleRender(ctx);
 }
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas

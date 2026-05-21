@@ -1,4 +1,4 @@
-// Apps/IDE/Project/UCIDEProject.h
+// Apps/IDE/Project/UCCoderBoxProject.h
 // IDE Project data structure with JSON serialization
 // Version: 1.0.0
 // Last Modified: 2025-12-27
@@ -14,7 +14,7 @@
 #include <chrono>
 
 namespace UltraCanvas {
-namespace IDE {
+namespace CoderBox {
 
 // ============================================================================
 // PROJECT FORMAT CONSTANTS
@@ -119,7 +119,7 @@ struct SourceGroup {
  * Represents a complete ULTRA IDE project with all settings,
  * configurations, and file information.
  */
-class UCIDEProject {
+class UCCoderBoxProject {
 public:
     // ===== PROJECT METADATA =====
     std::string name;                   // Project name
@@ -160,8 +160,8 @@ public:
     
 public:
     // ===== CONSTRUCTORS =====
-    UCIDEProject() = default;
-    ~UCIDEProject() = default;
+    UCCoderBoxProject() = default;
+    ~UCCoderBoxProject() = default;
     
     // ===== FILE OPERATIONS =====
     
@@ -320,7 +320,7 @@ public:
     /**
      * @brief Create a new empty project
      */
-    static std::shared_ptr<UCIDEProject> Create(
+    static std::shared_ptr<UCCoderBoxProject> Create(
         const std::string& name,
         const std::string& rootPath,
         CompilerType compiler = CompilerType::GPlusPlus
@@ -329,7 +329,7 @@ public:
     /**
      * @brief Create project from existing CMakeLists.txt
      */
-    static std::shared_ptr<UCIDEProject> CreateFromCMake(
+    static std::shared_ptr<UCCoderBoxProject> CreateFromCMake(
         const std::string& cmakeListsPath
     );
     
@@ -359,19 +359,19 @@ private:
 /**
  * @brief Manages project lifecycle and recent projects
  */
-class UCIDEProjectManager {
+class UCCoderBoxProjectManager {
 public:
     /**
      * @brief Get singleton instance
      */
-    static UCIDEProjectManager& Instance();
+    static UCCoderBoxProjectManager& Instance();
     
     // ===== PROJECT OPERATIONS =====
     
     /**
      * @brief Create a new project
      */
-    std::shared_ptr<UCIDEProject> CreateProject(
+    std::shared_ptr<UCCoderBoxProject> CreateProject(
         const std::string& name,
         const std::string& path,
         CompilerType compiler = CompilerType::GPlusPlus
@@ -380,22 +380,22 @@ public:
     /**
      * @brief Open existing project
      */
-    std::shared_ptr<UCIDEProject> OpenProject(const std::string& projectFilePath);
+    std::shared_ptr<UCCoderBoxProject> OpenProject(const std::string& projectFilePath);
     
     /**
      * @brief Import CMake project
      */
-    std::shared_ptr<UCIDEProject> ImportCMakeProject(const std::string& cmakeListsPath);
+    std::shared_ptr<UCCoderBoxProject> ImportCMakeProject(const std::string& cmakeListsPath);
     
     /**
      * @brief Save project
      */
-    bool SaveProject(std::shared_ptr<UCIDEProject> project);
+    bool SaveProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Close project
      */
-    bool CloseProject(std::shared_ptr<UCIDEProject> project);
+    bool CloseProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Close all projects
@@ -407,17 +407,17 @@ public:
     /**
      * @brief Get currently active project
      */
-    std::shared_ptr<UCIDEProject> GetActiveProject() const { return activeProject; }
+    std::shared_ptr<UCCoderBoxProject> GetActiveProject() const { return activeProject; }
     
     /**
      * @brief Set active project
      */
-    void SetActiveProject(std::shared_ptr<UCIDEProject> project);
+    void SetActiveProject(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Get all open projects
      */
-    const std::vector<std::shared_ptr<UCIDEProject>>& GetOpenProjects() const {
+    const std::vector<std::shared_ptr<UCCoderBoxProject>>& GetOpenProjects() const {
         return openProjects;
     }
     
@@ -455,23 +455,23 @@ public:
     
     // ===== CALLBACKS =====
     
-    std::function<void(std::shared_ptr<UCIDEProject>)> onProjectOpen;
-    std::function<void(std::shared_ptr<UCIDEProject>)> onProjectClose;
-    std::function<void(std::shared_ptr<UCIDEProject>)> onProjectSave;
-    std::function<void(std::shared_ptr<UCIDEProject>)> onActiveProjectChange;
+    std::function<void(std::shared_ptr<UCCoderBoxProject>)> onProjectOpen;
+    std::function<void(std::shared_ptr<UCCoderBoxProject>)> onProjectClose;
+    std::function<void(std::shared_ptr<UCCoderBoxProject>)> onProjectSave;
+    std::function<void(std::shared_ptr<UCCoderBoxProject>)> onActiveProjectChange;
     std::function<void(const std::string&)> onProjectError;
 
 private:
-    UCIDEProjectManager() = default;
-    UCIDEProjectManager(const UCIDEProjectManager&) = delete;
-    UCIDEProjectManager& operator=(const UCIDEProjectManager&) = delete;
+    UCCoderBoxProjectManager() = default;
+    UCCoderBoxProjectManager(const UCCoderBoxProjectManager&) = delete;
+    UCCoderBoxProjectManager& operator=(const UCCoderBoxProjectManager&) = delete;
     
-    std::vector<std::shared_ptr<UCIDEProject>> openProjects;
-    std::shared_ptr<UCIDEProject> activeProject;
+    std::vector<std::shared_ptr<UCCoderBoxProject>> openProjects;
+    std::shared_ptr<UCCoderBoxProject> activeProject;
     std::vector<std::string> recentProjects;
     
     static constexpr int MAX_RECENT_PROJECTS = 10;
 };
 
-} // namespace IDE
+} // namespace CoderBox
 } // namespace UltraCanvas
