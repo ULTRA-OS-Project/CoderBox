@@ -377,8 +377,6 @@ private:
      */
     BuildResult CMakeConfigureInternal(std::shared_ptr<UCCoderBoxProject> project);
 
-    size_t lastEmittedMessageIndex = 0;
-
     // ===== STATE =====
     
     std::atomic<bool> buildInProgress{false};

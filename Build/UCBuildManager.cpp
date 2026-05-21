@@ -207,13 +207,7 @@ void UCBuildManager::CleanProject(std::shared_ptr<UCCoderBoxProject> project) {
 }
 
 void UCBuildManager::ProcessAndEmitLine(const std::string& line) {
-    if (onOutputLine) onOutputLine(line);
     buildOutput.ProcessLine(line);
-    const auto& msgs = buildOutput.GetMessages();
-    for (size_t i = lastEmittedMessageIndex; i < msgs.size(); ++i) {
-        if (onCompilerMessage) onCompilerMessage(msgs[i]);
-    }
-    lastEmittedMessageIndex = msgs.size();
 }
 
 void UCBuildManager::CancelBuild() {
@@ -245,7 +239,6 @@ BuildResult UCBuildManager::CMakeConfigureInternal(std::shared_ptr<UCCoderBoxPro
     }
 
     buildOutput.Clear();
-    lastEmittedMessageIndex = 0;
 
     // Build cmake command
     std::vector<std::string> args;
@@ -320,7 +313,6 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
     }
     
     buildOutput.Clear();
-    lastEmittedMessageIndex = 0;
     // GCC parser handles g++ output that comes through cmake/ninja/make
     buildOutput.SetParser(UCBuildOutput::GetParserForCompiler(CompilerType::GPlusPlus));
     auto startTime = std::chrono::steady_clock::now();
@@ -455,7 +447,6 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     }
     
     buildOutput.Clear();
-    lastEmittedMessageIndex = 0;
     auto startTime = std::chrono::steady_clock::now();
 
     // Get compiler plugin

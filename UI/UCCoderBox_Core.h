@@ -113,6 +113,7 @@ public:
     void OpenProject(const std::string& projectPath);
     void OpenFile(const std::string& filePath);
     void SaveCurrentFile();
+    void SaveAllFiles();
 
     // Output console
     void WriteBuildOutput(const std::string& text);

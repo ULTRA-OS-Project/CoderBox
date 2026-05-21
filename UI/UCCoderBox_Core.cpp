@@ -200,6 +200,7 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddButton("undo",   "Undo",        "", cmd(CoderBoxCommand::EditUndo))
         .AddButton("redo",   "Redo",        "", cmd(CoderBoxCommand::EditRedo))
         .AddSeparator()
+        .AddButton("build", "Build", "", cmd(CoderBoxCommand::BuildBuild))
         .AddButton("buildrun", "Build & Run", "", cmd(CoderBoxCommand::BuildRun))
         .AddButton("stop",   "Stop",        "", cmd(CoderBoxCommand::BuildStop))
         .AddButton("debug",  "Debug",       "", cmd(CoderBoxCommand::BuildDebug))
@@ -432,19 +433,35 @@ void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
     if (onFileOpened) onFileOpened(filePath);
 }
 
+static void SaveEditorToDisk(const std::string& path,
+                             UltraCanvasTextArea* editor) {
+    if (!editor || path.empty()) return;
+    std::ofstream out(path);
+    out << editor->GetText();
+}
+
 void UCCoderBoxApplication::SaveCurrentFile() {
     if (activeFilePath.empty()) return;
     auto it = openEditors.find(activeFilePath);
     if (it == openEditors.end() || !it->second.editor) return;
-    std::ofstream out(activeFilePath);
-    out << it->second.editor->GetText();
+    SaveEditorToDisk(activeFilePath, it->second.editor.get());
     SetStatus("Saved: " + activeFilePath);
+}
+
+void UCCoderBoxApplication::SaveAllFiles() {
+    int saved = 0;
+    for (auto& [path, info] : openEditors) {
+        if (!info.editor) continue;
+        SaveEditorToDisk(path, info.editor.get());
+        ++saved;
+    }
+    SetStatus("Saved " + std::to_string(saved) + " file(s)");
 }
 
 // ===== OUTPUT CONSOLE =====
 void UCCoderBoxApplication::WriteBuildOutput(const std::string& text) {
     if (!buildOutput) return;
-    buildOutput->SetText(buildOutput->GetText() + text);
+    buildOutput->InsertText(text);
 }
 
 void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, int column, const std::string& message) {
@@ -459,12 +476,12 @@ void UCCoderBoxApplication::WriteWarning(const std::string& filePath, int line, 
     if (!warningsOutput) return;
     std::ostringstream s;
     s << filePath << ":" << line << ":" << column << ": warning: " << message << "\n";
-    warningsOutput->SetText(warningsOutput->GetText() + s.str());
+    warningsOutput->InsertText(s.str());
 }
 
 void UCCoderBoxApplication::WriteApplicationOutput(const std::string& text) {
     if (!applicationOutput) return;
-    applicationOutput->SetText(applicationOutput->GetText() + text);
+    applicationOutput->InsertText(text);
 }
 
 void UCCoderBoxApplication::ClearOutput() {
@@ -552,6 +569,9 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         }
         case CoderBoxCommand::FileSave:
             SaveCurrentFile();
+            return;
+        case CoderBoxCommand::FileSaveAll:
+            SaveAllFiles();
             return;
         case CoderBoxCommand::FileExit:
             app.RequestExit();

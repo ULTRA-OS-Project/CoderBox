@@ -164,18 +164,24 @@ int main(int argc, char* argv[]) {
     };
     
     // Connect UI commands to business logic
-    app->onCommand = [](CoderBoxCommand cmd) {
+    app->onCommand = [ui](CoderBoxCommand cmd) {
         switch (cmd) {
             case CoderBoxCommand::BuildBuild:
+                ui->SaveAllFiles();
+                ui->ClearOutput();
                 GetCoderBox().Build();
                 break;
             case CoderBoxCommand::BuildRebuild:
+                ui->SaveAllFiles();
+                ui->ClearOutput();
                 GetCoderBox().Rebuild();
                 break;
             case CoderBoxCommand::BuildClean:
                 GetCoderBox().Clean();
                 break;
             case CoderBoxCommand::BuildRun:
+                ui->SaveAllFiles();
+                ui->ClearOutput();
                 GetCoderBox().BuildAndRun();   // build (if needed) then run
                 break;
             case CoderBoxCommand::BuildStop:
