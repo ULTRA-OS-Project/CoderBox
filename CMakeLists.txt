@@ -47,6 +47,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
@@ -371,6 +373,11 @@ elseif(APPLE)
         MACOSX_BUNDLE_GUI_IDENTIFIER "dev.ultracanvas.ultraide"
     )
 endif()
+
+add_custom_target(copy_assets
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_LIST_DIR}/Resources ${CMAKE_CURRENT_BINARY_DIR}/share/CoderBox
+)
+add_dependencies(CoderBox copy_assets)
 
 # ============================================================================
 # STATIC LIBRARY TARGET (for embedding/testing)

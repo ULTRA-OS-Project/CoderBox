@@ -96,6 +96,9 @@ int main(int argc, char* argv[]) {
     std::cout << "========================================\n\n";
     
     // Parse command line arguments
+    UltraCanvas::SetResourcesDir("CoderBox");
+    UltraCanvas::SetDefaultIcon("media/icons/CoderBox.png");
+
     std::string projectPath;
     CoderBoxConfiguration uiConfig = ParseArguments(argc, argv, projectPath);
     

@@ -106,34 +106,43 @@ void UCCoderBoxApplication::CreateMenuBar() {
 
     // File
     menuBar->AddItem(MenuItemData::Submenu("File", {
-        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       cmd(CoderBoxCommand::FileNewFile)),
-        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", cmd(CoderBoxCommand::FileNewProject)),
+        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"),
+                                         cmd(CoderBoxCommand::FileNewFile)),
+        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"),
+                                         cmd(CoderBoxCommand::FileNewProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       cmd(CoderBoxCommand::FileOpen)),
-        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",cmd(CoderBoxCommand::FileOpenProject)),
+        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"),
+                                         cmd(CoderBoxCommand::FileOpen)),
+        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"),
+                                         cmd(CoderBoxCommand::FileOpenProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       cmd(CoderBoxCommand::FileSave)),
-        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", cmd(CoderBoxCommand::FileSaveAs)),
-        MenuItemData::Action            ("Save All",                        cmd(CoderBoxCommand::FileSaveAll)),
+        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+                                         cmd(CoderBoxCommand::FileSave)),
+        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+                                         cmd(CoderBoxCommand::FileSaveAs)),
+        MenuItemData::Action            ("Save All", NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+                                         cmd(CoderBoxCommand::FileSaveAll)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       cmd(CoderBoxCommand::FileCloseFile)),
+        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       NormalizePath(GetResourcesDir() + "media/icons/close_tab.svg"),
+                                         cmd(CoderBoxCommand::FileCloseFile)),
         MenuItemData::Action            ("Close Project",                   cmd(CoderBoxCommand::FileCloseProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       cmd(CoderBoxCommand::FileExit)),
+        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       NormalizePath(GetResourcesDir() + "media/icons/exit.svg"),
+                                         cmd(CoderBoxCommand::FileExit)),
     }));
 
     // Edit
     menuBar->AddItem(MenuItemData::Submenu("Edit", {
-        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       cmd(CoderBoxCommand::EditUndo)),
-        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       cmd(CoderBoxCommand::EditRedo)),
+        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo)),
+        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       cmd(CoderBoxCommand::EditCut)),
-        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       cmd(CoderBoxCommand::EditCopy)),
-        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       cmd(CoderBoxCommand::EditPaste)),
+        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       NormalizePath(GetResourcesDir() + "media/icons/scissors.svg"), cmd(CoderBoxCommand::EditCut)),
+        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       NormalizePath(GetResourcesDir() + "media/icons/copy.svg"), cmd(CoderBoxCommand::EditCopy)),
+        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       NormalizePath(GetResourcesDir() + "media/icons/paste.svg"), cmd(CoderBoxCommand::EditPaste)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", cmd(CoderBoxCommand::EditFind)),
-        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", cmd(CoderBoxCommand::EditReplace)),
-        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", cmd(CoderBoxCommand::EditGoToLine)),
+        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFind)),
+        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", NormalizePath(GetResourcesDir() + "media/icons/replace.svg"), cmd(CoderBoxCommand::EditReplace)),
+        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", NormalizePath(GetResourcesDir() + "media/icons/gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
     }));
 
     // View
@@ -193,12 +202,12 @@ void UCCoderBoxApplication::CreateToolbar() {
 
     toolbar = UltraCanvasToolbarBuilder("toolbar")
         .SetDimensions(0, menuH, winW, toolbarH)
-        .AddButton("new",    "New",         "", cmd(CoderBoxCommand::FileNewFile))
-        .AddButton("open",   "Open",        "", cmd(CoderBoxCommand::FileOpenProject))
-        .AddButton("save",   "Save",        "", cmd(CoderBoxCommand::FileSave))
+        .AddButton("new",    "New",         NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"), cmd(CoderBoxCommand::FileNewFile))
+        .AddButton("open",   "Open",        NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"), cmd(CoderBoxCommand::FileOpenProject))
+        .AddButton("save",   "Save",        NormalizePath(GetResourcesDir() + "media/icons/save.svg"), cmd(CoderBoxCommand::FileSave))
         .AddSeparator()
-        .AddButton("undo",   "Undo",        "", cmd(CoderBoxCommand::EditUndo))
-        .AddButton("redo",   "Redo",        "", cmd(CoderBoxCommand::EditRedo))
+        .AddButton("undo",   "Undo",        NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo))
+        .AddButton("redo",   "Redo",        NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo))
         .AddSeparator()
         .AddButton("build", "Build", "", cmd(CoderBoxCommand::BuildBuild))
         .AddButton("buildrun", "Build & Run", "", cmd(CoderBoxCommand::BuildRun))
@@ -208,7 +217,7 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddDropdownButton("config",   "Debug",         {"Debug", "Release"}, nullptr)
         .AddDropdownButton("platform", "x86_64-linux",  {"x86_64-linux"},     nullptr)
         .AddStretch()
-        .AddButton("find",   "Find",        "", cmd(CoderBoxCommand::EditFind))
+        .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFind))
         .Build();
 
     mainWindow->AddChild(toolbar);
@@ -251,6 +260,9 @@ void UCCoderBoxApplication::CreateLayout() {
 
     editorTabs = CreateTabbedContainer("editor_tabs", 0, 0, 900, 400);
     editorTabs->SetBackgroundColor(currentTheme.editorBackground);
+    // Show the X close button on every editor tab. Output console tabs stay
+    // non-closable (default NoClose).
+    editorTabs->SetCloseMode(TabCloseMode::Closable);
     // Keep activeFilePath in sync with the visible tab so Save targets the
     // right file.
     editorTabs->onTabChange = [this](int /*oldIdx*/, int newIdx) {
@@ -259,6 +271,29 @@ void UCCoderBoxApplication::CreateLayout() {
             return;
         }
         activeFilePath = tabFilePaths[newIdx];
+    };
+    // Auto-save the file before removing its tab, then clean our parallel
+    // tabFilePaths / openEditors structures. Return true so the container
+    // removes the tab from its own state.
+    editorTabs->onTabClose = [this](int idx) -> bool {
+        if (idx < 0 || idx >= (int)tabFilePaths.size()) return true;
+        const std::string path = tabFilePaths[idx];
+
+        auto it = openEditors.find(path);
+        if (it != openEditors.end() && it->second.editor) {
+            std::ofstream out(path);
+            if (out) {
+                out << it->second.editor->GetText();
+                SetStatus("Saved & closed: " + path);
+            } else {
+                SetStatus("Closed (save failed): " + path);
+            }
+        }
+
+        openEditors.erase(path);
+        tabFilePaths.erase(tabFilePaths.begin() + idx);
+        if (activeFilePath == path) activeFilePath.clear();
+        return true;
     };
     editorPane->AddChild(editorTabs);
 
@@ -331,6 +366,7 @@ std::shared_ptr<UltraCanvasTextArea> UCCoderBoxApplication::MakeOutputArea() {
     area->SetReadOnly(true);
     area->SetBackgroundColor(currentTheme.panelBackground);
     area->SetTextColor(currentTheme.textColor);
+    area->SetHighlightCurrentLine(true);
     return area;
 }
 
@@ -405,6 +441,7 @@ void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
                                                         0, 0, 600, 400);
     editor->SetText(content);
     editor->SetBackgroundColor(currentTheme.editorBackground);
+    editor->SetHighlightCurrentLine(true);
     editor->SetTextColor(currentTheme.textColor);
     editor->SetShowLineNumbers(true);
     // Syntax highlighting is always on for the code editor; the tokenizer
