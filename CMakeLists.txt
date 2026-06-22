@@ -157,6 +157,7 @@ endif()
 # Core IDE sources
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
+    UI/UltraCanvasSearchBar.cpp
     CoderBox.cpp
     main.cpp
 )
@@ -164,6 +165,7 @@ set(CODERBOX_CORE_SOURCES
 set(CODERBOX_CORE_HEADERS
     CoderBox.h
     UI/UCCoderBox_Core.h
+    UI/UltraCanvasSearchBar.h
 )
 
 # Project management sources

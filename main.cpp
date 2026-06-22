@@ -8,6 +8,7 @@
 #include "UI/UCCoderBox_Core.h"      // UI layer
 #include <iostream>
 #include <string>
+#include <filesystem>
 
 using namespace UltraCanvas;
 using namespace UltraCanvas::CoderBox;
@@ -197,22 +198,40 @@ int main(int argc, char* argv[]) {
         }
     };
     
-    // Step 4: Open project if specified
+    // Step 4: Open project if specified — otherwise restore the last session.
     if (!projectPath.empty()) {
         std::cout << "Opening project: " << projectPath << std::endl;
-        auto project = GetCoderBox().OpenProject(projectPath);
-        if (project) {
+        namespace fs = std::filesystem;
+        fs::path p(projectPath);
+        if (fs::is_directory(p)) {
+            // Folder path: hand a CMake project to the business layer if a
+            // CMakeLists.txt is present, then populate the UI tree. Mirrors
+            // the File>Open Folder menu flow.
+            fs::path cmakeFile = p / "CMakeLists.txt";
+            if (fs::is_regular_file(cmakeFile)) {
+                GetCoderBox().ImportCMakeProject(cmakeFile.string());
+            }
             app->OpenProject(projectPath);
+        } else {
+            // Existing .ucproj-style flow.
+            auto project = GetCoderBox().OpenProject(projectPath);
+            if (project) {
+                app->OpenProject(projectPath);
+            }
         }
+    } else {
+        // No CLI path — try to restore last folder + open tabs.
+        app->LoadSession();
     }
-    
+
     std::cout << "\nCoderBox is ready.\n";
     std::cout << "Press Ctrl+N for new file, Ctrl+O to open file.\n\n";
-    
+
     // Step 5: Run the application main loop
     int result = app->Run();
-    
-    // Step 6: Shutdown
+
+    // Step 6: Shutdown — persist session before the UI object goes away.
+    app->SaveSession();
     GetCoderBox().Shutdown();
     
     std::cout << "\nCoderBox terminated with code: " << result << std::endl;

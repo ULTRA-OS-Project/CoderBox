@@ -13,6 +13,7 @@
 #include "UltraCanvasLabel.h"
 #include "UltraCanvasButton.h"
 #include "UltraCanvasCommonTypes.h"
+#include "UltraCanvasSearchBar.h"  // SearchBarMode + UltraCanvasSearchBar
 #include "../Build/IUCCompilerPlugin.h"  // OutputTabType, CompilerMessage
 
 #include <string>
@@ -37,7 +38,7 @@ enum class CoderBoxCommand {
 
     // Edit
     EditUndo, EditRedo, EditCut, EditCopy, EditPaste,
-    EditFind, EditReplace, EditGoToLine,
+    EditFind, EditFindInEditor, EditReplace, EditGoToLine,
 
     // View
     ViewProjectTree, ViewOutputConsole, ViewToolbar, ViewStatusBar,
@@ -93,7 +94,9 @@ struct CoderBoxConfiguration {
 struct EditorTabInfo {
     std::string filePath;
     std::string fileName;
-    bool isModified = false;
+    bool isModified = false;   // user has typed since last save/load
+    bool isSaved    = true;    // file is in sync with disk
+    bool isNew      = false;   // File>New File buffer, never written to disk
     std::shared_ptr<UltraCanvasTextArea> editor;
 };
 
@@ -135,6 +138,12 @@ public:
     // Wakes the event loop so the task is processed promptly.
     void PostToUIThread(std::function<void()> task);
 
+    // Session persistence — last opened folder + open editor tabs + active tab.
+    // Saved to ~/.config/coderbox/session.json on every state change and on
+    // shutdown; restored at next launch when no CLI path is given.
+    void SaveSession();
+    bool LoadSession();   // returns true if a project was restored
+
     // Callbacks
     std::function<void(CoderBoxCommand)> onCommand;
     std::function<void(const std::string&)> onFileOpened;
@@ -155,6 +164,42 @@ private:
                             std::string& file, int& ln, int& col) const;
     void NavigateToLocation(const std::string& file, int ln, int col);
 
+    // Per-tab tooltip + state-coloured marker. Mirrors Texter's
+    // FormatFullTabTooltip / UpdateTabBadge.
+    int  IndexOfTab(const std::string& filePath) const;
+    std::string FormatTabTooltip(const std::string& filePath) const;
+    void UpdateTabBadge(const std::string& filePath);
+    void RefreshTabVisuals(const std::string& filePath);
+    void MarkFileModified(const std::string& filePath);
+    void MarkFileSaved(const std::string& filePath);
+
+    // Session helpers.
+    std::string GetSessionFilePath() const;
+    bool sessionRestoring = false;   // suppress SaveSession() during LoadSession()
+
+    // ----- Find / Replace search bars -----
+    // Build one overlay bar wired to a fixed TabbedContainer; its callbacks resolve
+    // that container's active TextArea live (so in-container tab switches retarget).
+    std::shared_ptr<UltraCanvasSearchBar> BuildSearchBar(
+        const std::string& id,
+        std::shared_ptr<UltraCanvasTabbedContainer> tabs,
+        bool allowReplace);
+    void ShowSearchBar(const std::shared_ptr<UltraCanvasSearchBar>& bar,
+                       const std::shared_ptr<UltraCanvasTabbedContainer>& tabs,
+                       SearchBarMode mode);
+    void HideSearchBar(const std::shared_ptr<UltraCanvasSearchBar>& bar,
+                       const std::shared_ptr<UltraCanvasTabbedContainer>& tabs);
+    // Active TextArea of a TabbedContainer (editor or output).
+    std::shared_ptr<UltraCanvasTextArea> ActiveTextAreaOf(
+        const std::shared_ptr<UltraCanvasTabbedContainer>& tabs) const;
+    void RefreshMatchCount(UltraCanvasSearchBar* bar,
+                           const std::shared_ptr<UltraCanvasTabbedContainer>& tabs);
+    void SyncHistoryFrom(UltraCanvasSearchBar* source);  // share history across bars + persist
+
+    std::string GetSearchHistoryFilePath() const;
+    void SaveSearchHistory();
+    void LoadSearchHistory();
+
     std::mutex uiTaskMutex;
     std::vector<std::function<void()>> uiTaskQueue;
 
@@ -170,9 +215,21 @@ private:
     std::shared_ptr<UltraCanvasTreeView> projectTree;
     std::shared_ptr<UltraCanvasTabbedContainer> editorTabs;
     std::shared_ptr<UltraCanvasTabbedContainer> outputConsole;
+    std::shared_ptr<UltraCanvasContainer> statusBarContainer;
     std::shared_ptr<UltraCanvasLabel> statusLabel;
     std::shared_ptr<UltraCanvasLabel> positionLabel;
     std::shared_ptr<UltraCanvasLabel> errorCountLabel;
+
+    // ----- Find / Replace -----
+    // Two independent overlay bars, each parented to its own host: the main editor
+    // bar (Find+Replace over editorTabs) and the output bar (Find only over the
+    // read-only outputConsole). Both share one history.
+    std::shared_ptr<UltraCanvasSearchBar> editorSearchBar;
+    std::shared_ptr<UltraCanvasSearchBar> outputSearchBar;
+    std::shared_ptr<UltraCanvasContainer> editorHost;  // flex column wrapping editorTabs
+    std::shared_ptr<UltraCanvasContainer> outputHost;  // flex column wrapping outputConsole
+    std::vector<std::string> searchHistory;
+    std::vector<std::string> replaceHistory;
 
     std::shared_ptr<UltraCanvasTextArea> buildOutput;
     std::shared_ptr<UltraCanvasTextArea> errorsOutput;
