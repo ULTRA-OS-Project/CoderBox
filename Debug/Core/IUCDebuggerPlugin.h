@@ -389,7 +389,9 @@ public:
      * @param maxFrames Maximum number of frames
      * @return Vector of stack frames
      */
-    virtual std::vector<StackFrame> GetCallStack(int threadId, int maxFrames = 100) = 0;
+    // No default on maxFrames here: it would make GetCallStack(int) ambiguous
+    // with the current-thread overload above.
+    virtual std::vector<StackFrame> GetCallStack(int threadId, int maxFrames) = 0;
     
     /**
      * @brief Switch to a different stack frame
@@ -456,7 +458,16 @@ public:
      * @return Vector of child variables
      */
     virtual std::vector<Variable> ExpandVariable(int variablesReference) = 0;
-    
+
+    /**
+     * @brief Invalidate all cached variable objects used for expansion.
+     *
+     * Called once per stop (before variables are re-fetched) so handles from the
+     * previous stop don't leak or collide. Default no-op for plugins that don't
+     * use variable-object handles.
+     */
+    virtual void ResetVariableObjects() {}
+
     // =========================================================================
     // REGISTERS
     // =========================================================================
@@ -557,7 +568,9 @@ public:
     std::function<void(const Breakpoint&)> onBreakpointChange;
     std::function<void(StopReason, const SourceLocation&)> onTargetStop;
     std::function<void()> onTargetContinue;
-    std::function<void(const std::string&)> onOutput;
+    std::function<void(const std::string&)> onOutput;          // GDB console/log streams
+    std::function<void(const std::string&)> onProgramOutput;   // inferior (program) stdout
+    std::function<void()> onBeforeRun;   // invoked after load, before the target starts
     std::function<void(const std::string&)> onError;
     std::function<void(const ExceptionInfo&)> onException;
     std::function<void(const ThreadInfo&)> onThreadCreate;

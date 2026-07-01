@@ -249,9 +249,11 @@ bool UCGDBProcess::IsRunning() const {
     return false;
 #else
     if (pid_ > 0) {
-        int status;
-        int result = waitpid(pid_, &status, WNOHANG);
-        return result == 0;
+        // Liveness check only — must NOT consume the child's exit status (that is
+        // done in Stop()). waitpid(WNOHANG) here raced with reaping and could
+        // momentarily report the process dead, stalling the output thread.
+        // kill(pid, 0) returns 0 while the process exists, -1/ESRCH once gone.
+        return kill(pid_, 0) == 0;
     }
     return false;
 #endif
@@ -351,7 +353,7 @@ void UCGDBProcess::ReadThreadFunc() {
         if (pollResult <= 0) {
             continue;
         }
-        
+
         ssize_t bytesRead = read(stdoutFd_, buffer.data(), buffer.size() - 1);
         if (bytesRead <= 0) {
             if (bytesRead < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {

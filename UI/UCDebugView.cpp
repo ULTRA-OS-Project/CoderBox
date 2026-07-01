@@ -1,0 +1,248 @@
+// UI/UCDebugView.cpp
+#include "UCDebugView.h"
+
+namespace UltraCanvas {
+namespace CoderBox {
+
+UCDebugView::UCDebugView(const std::string& id)
+    : UltraCanvasContainer(id) {}
+
+void UCDebugView::Initialize(const std::string& iconsDir) {
+    BuildUI(iconsDir);
+}
+
+void UCDebugView::BuildUI(const std::string& iconsDir) {
+    using namespace CSSLayout;
+
+    layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    SetBackgroundColor(Color(37, 37, 38));
+
+    auto icon = [&](const char* file) -> std::string {
+        return iconsDir.empty() ? std::string() : (iconsDir + file);
+    };
+
+    // ----- Toolbar (top, fixed height) -----
+    toolbar_ = std::make_shared<UltraCanvasToolbar>("debug_toolbar");
+    btnStop_     = toolbar_->AddButton("dbg_stop",      "Stop",      "",                 [this] { if (onStop)     onStop(); });
+    btnContinue_ = toolbar_->AddButton("dbg_continue",  "Continue",  icon("play.svg"),   [this] { if (onContinue) onContinue(); });
+    btnPause_    = toolbar_->AddButton("dbg_pause",     "Pause",     icon("pause.svg"),  [this] { if (onPause)    onPause(); });
+    toolbar_->AddSeparator();
+    btnStepOver_ = toolbar_->AddButton("dbg_step_over", "Step Over", icon("arrow-right.svg"), [this] { if (onStepOver) onStepOver(); });
+    btnStepInto_ = toolbar_->AddButton("dbg_step_into", "Step Into", icon("arrow-down.svg"),  [this] { if (onStepInto) onStepInto(); });
+    btnStepOut_  = toolbar_->AddButton("dbg_step_out",  "Step Out",  icon("arrow-up.svg"),    [this] { if (onStepOut)  onStepOut(); });
+    toolbar_->layoutItem.SetFlexGrow(0).SetFlexShrink(0).SetAlignSelf(AlignSelf::Stretch);
+    AddChild(toolbar_);
+
+    // ----- Horizontal split: call stack (left) | variables (right) -----
+    split_ = std::make_shared<UltraCanvasSplitPane>("debug_split", SplitOrientation::Horizontal);
+    split_->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetAlignSelf(AlignSelf::Stretch);
+    auto leftPane  = split_->AddPane(0.45);
+    auto rightPane = split_->AddPane(0.55);
+    split_->SetPaneMinSize(0, 120);
+    split_->SetPaneMinSize(1, 150);
+
+    // Call stack tree
+    callStackTree_ = std::make_shared<UltraCanvasTreeView>("callstack_tree");
+    callStackTree_->SetBackgroundColor(Color(37, 37, 38));
+    callStackTree_->SetTextColor(Color(204, 204, 204));
+    callStackTree_->SetSelectionMode(TreeSelectionMode::Single);
+    callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
+    callStackTree_->onNodeSelected = [this](TreeNode* node) {
+        if (suppressFrameCallback_ || !node) return;
+        const std::string& id = node->data.nodeId;
+        if (id.rfind("frame_", 0) == 0) {
+            int idx = std::stoi(id.substr(6));
+            if (idx >= 0 && idx < (int)frames_.size() && onFrameSelected) {
+                onFrameSelected(frames_[idx].level);
+            }
+        }
+    };
+    leftPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    callStackTree_->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
+    leftPane->AddChild(callStackTree_);
+
+    // Variables tree
+    variablesTree_ = std::make_shared<UltraCanvasTreeView>("variables_tree");
+    variablesTree_->SetBackgroundColor(Color(37, 37, 38));
+    variablesTree_->SetTextColor(Color(204, 204, 204));
+    variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
+    // Expansion is strictly user-driven: don't auto-open the first child, or
+    // expanding one struct would cascade a fetch into its first field.
+    variablesTree_->SetShowFirstChildOnExpand(false);
+    variablesTree_->onNodeExpanded  = [this](TreeNode* node) { OnVariableNodeExpanded(node); };
+    variablesTree_->onNodeCollapsed = [this](TreeNode* node) { OnVariableNodeCollapsed(node); };
+    variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+    rightPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    variablesTree_->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
+    rightPane->AddChild(variablesTree_);
+
+    AddChild(split_);
+
+    UpdateButtons();
+}
+
+std::string UCDebugView::FormatVariable(const Variable& v) {
+    std::string text = v.name;
+    if (!v.value.empty())  text += " = " + v.value;
+    if (!v.type.empty())   text += "  (" + v.type + ")";
+    return text;
+}
+
+void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
+    frames_ = frames;
+    if (!callStackTree_) return;
+
+    suppressFrameCallback_ = true;
+    callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
+    for (size_t i = 0; i < frames_.size(); i++) {
+        callStackTree_->AddNode("__stack__",
+            TreeNodeData("frame_" + std::to_string(i), frames_[i].GetDisplayText()));
+    }
+    if (auto* root = callStackTree_->GetRootNode()) {
+        callStackTree_->ExpandNode(root);
+    }
+    if (auto* first = callStackTree_->FindNode("frame_0")) {
+        callStackTree_->SelectNode(first, false);
+    }
+    suppressFrameCallback_ = false;
+}
+
+std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNode* n) {
+    const std::string id = "var#" + std::to_string(varNodeSeq_++);
+    variablesTree_->AddNode(parentId, TreeNodeData(id, FormatVariable(n->var)));
+    nodeToVar_[id] = n;
+
+    if (n->var.hasChildren) {
+        if (n->expanded && n->loaded) {
+            // Restore a previously-expanded subtree from cache (no GDB calls).
+            for (auto& c : n->children) AddVarNodeRecursive(id, c.get());
+            if (auto* tn = variablesTree_->FindNode(id)) variablesTree_->ExpandNode(tn);
+        } else {
+            // Placeholder gives the collapsed node its disclosure triangle; it is
+            // swapped for real children on first expand.
+            variablesTree_->AddNode(id, TreeNodeData(id + "::__loading__", "…"));
+        }
+    }
+    return id;
+}
+
+void UCDebugView::RenderCurrentFrame() {
+    if (!variablesTree_) return;
+
+    suppressVarCallback_ = true;   // ExpandNode() below must not re-trigger loads
+    nodeToVar_.clear();
+    varNodeSeq_ = 0;
+
+    variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+    auto& roots = frameVars_[currentFrame_];
+    for (auto& n : roots) AddVarNodeRecursive("__vars__", n.get());
+
+    // Initial one-level expansion: reveal the variable rows themselves.
+    if (auto* root = variablesTree_->FindNode("__vars__")) variablesTree_->ExpandNode(root);
+    suppressVarCallback_ = false;
+}
+
+void UCDebugView::ShowFrame(int frameLevel) {
+    if (!variablesTree_) return;
+    currentFrame_ = frameLevel;
+
+    // Build this frame's top-level variables on first visit; revisits reuse the
+    // cached tree (and its expansion state).
+    if (frameVars_.find(frameLevel) == frameVars_.end()) {
+        std::vector<Variable> top = onFetchFrameVariables ? onFetchFrameVariables(frameLevel)
+                                                          : std::vector<Variable>{};
+        auto& roots = frameVars_[frameLevel];
+        for (const auto& v : top) {
+            auto n = std::make_unique<VarNode>();
+            n->var = v;
+            roots.push_back(std::move(n));
+        }
+    }
+    RenderCurrentFrame();
+}
+
+void UCDebugView::ResetVariables() {
+    frameVars_.clear();
+    nodeToVar_.clear();
+    varNodeSeq_ = 0;
+    currentFrame_ = 0;
+    if (variablesTree_) variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+}
+
+void UCDebugView::OnVariableNodeExpanded(TreeNode* node) {
+    if (suppressVarCallback_ || !node) return;
+    auto it = nodeToVar_.find(node->data.nodeId);
+    if (it == nodeToVar_.end()) return;                // group root / not a var
+    VarNode* n = it->second;
+    if (!n->var.hasChildren) return;
+    n->expanded = true;
+
+    const std::string id = node->data.nodeId;
+    // If the placeholder is gone, the real children are already present (this is
+    // a collapse -> re-expand); the tree shows them, nothing to rebuild.
+    if (!node->FindChild(id + "::__loading__")) return;
+
+    if (!n->loaded) {
+        std::vector<Variable> kids = (onExpandVariable && n->var.variablesReference > 0)
+                                     ? onExpandVariable(n->var.variablesReference)
+                                     : std::vector<Variable>{};
+        n->children.clear();
+        for (const auto& k : kids) {
+            auto c = std::make_unique<VarNode>();
+            c->var = k;
+            n->children.push_back(std::move(c));
+        }
+        n->loaded = true;
+    }
+
+    // Add real children first, then drop the placeholder, so the node stays
+    // Expanded throughout (never momentarily childless). Programmatic adds are
+    // suppressed so nested ExpandNode() calls don't re-enter this handler.
+    suppressVarCallback_ = true;
+    for (auto& c : n->children) AddVarNodeRecursive(id, c.get());
+    node->RemoveChild(id + "::__loading__");
+    suppressVarCallback_ = false;
+}
+
+void UCDebugView::OnVariableNodeCollapsed(TreeNode* node) {
+    if (suppressVarCallback_ || !node) return;
+    auto it = nodeToVar_.find(node->data.nodeId);
+    if (it != nodeToVar_.end()) it->second->expanded = false;
+}
+
+void UCDebugView::Clear() {
+    frames_.clear();
+    frameVars_.clear();
+    nodeToVar_.clear();
+    varNodeSeq_ = 0;
+    currentFrame_ = 0;
+    if (callStackTree_) callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
+    if (variablesTree_) variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+}
+
+void UCDebugView::SetState(DebugSessionState state) {
+    state_ = state;
+    UpdateButtons();
+}
+
+void UCDebugView::UpdateButtons() {
+    const bool running = (state_ == DebugSessionState::Running);
+    const bool paused  = (state_ == DebugSessionState::Paused ||
+                          state_ == DebugSessionState::Stepping);
+    const bool active  = running || paused ||
+                         state_ == DebugSessionState::Starting ||
+                         state_ == DebugSessionState::Stopping;
+
+    auto enable = [](const std::shared_ptr<UltraCanvasButton>& b, bool e) {
+        if (b) b->SetDisabled(!e);
+    };
+    enable(btnStop_,     active);
+    enable(btnContinue_, paused);
+    enable(btnPause_,    running);
+    enable(btnStepOver_, paused);
+    enable(btnStepInto_, paused);
+    enable(btnStepOut_,  paused);
+}
+
+} // namespace CoderBox
+} // namespace UltraCanvas

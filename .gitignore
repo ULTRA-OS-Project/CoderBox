@@ -1,5 +1,7 @@
 .claude/
 .idea/
 .vscode/
+.CoderBox/
 /cmake-build-debug/
+/cmake-build-release/
 /build/

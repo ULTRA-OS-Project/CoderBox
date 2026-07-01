@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <regex>
 #include <cstring>
+#include <filesystem>
 
 // Platform-specific includes for directory operations
 #ifdef _WIN32
@@ -480,13 +481,45 @@ BuildConfiguration& UCCoderBoxProject::GetActiveConfiguration() {
 }
 
 const BuildConfiguration& UCCoderBoxProject::GetActiveConfiguration() const {
-    if (activeConfigurationIndex >= 0 && 
+    if (activeConfigurationIndex >= 0 &&
         activeConfigurationIndex < static_cast<int>(configurations.size())) {
         return configurations[activeConfigurationIndex];
     }
-    
+
     static BuildConfiguration defaultConfig;
     return defaultConfig;
+}
+
+std::string UCCoderBoxProject::ResolveExecutablePath() const {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+
+    // CMake projects: the binary lands under the per-config CMake build
+    // directory (cmake-build-debug / cmake-build-release), named after the
+    // active target.
+    if (cmake.enabled && !cmake.activeTarget.empty()) {
+        const std::string base   = rootDirectory + "/" + cmake.buildDirectory;
+        const std::string direct = base + "/" + cmake.activeTarget;
+        if (fs::exists(direct, ec)) return direct;
+
+        // CMake may emit into a subdirectory (bin/, <target>/...). Search for a
+        // regular file matching the target name.
+        if (fs::is_directory(base, ec)) {
+            for (auto it = fs::recursive_directory_iterator(base, ec);
+                 it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (it->is_regular_file(ec) &&
+                    it->path().filename() == cmake.activeTarget) {
+                    return it->path().string();
+                }
+            }
+        }
+        // Not built yet: return the expected location so callers can report it.
+        return direct;
+    }
+
+    // Non-CMake: active configuration's output directory + name.
+    const BuildConfiguration& bc = GetActiveConfiguration();
+    return rootDirectory + "/" + bc.outputDirectory + "/" + bc.outputName;
 }
 
 void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {
@@ -713,58 +746,81 @@ bool UCCoderBoxProject::ParseCMakeLists() {
         return false;
     }
     
-    std::string content((std::istreambuf_iterator<char>(file)),
-                        std::istreambuf_iterator<char>());
+    // Read line-by-line and strip '#' comments (respecting quotes) so that
+    // commented-out add_executable/add_library lines don't produce phantom
+    // targets in the dropdown.
+    std::string content;
+    {
+        std::string line;
+        while (std::getline(file, line)) {
+            bool inQuote = false;
+            for (size_t i = 0; i < line.size(); ++i) {
+                if (line[i] == '"') inQuote = !inQuote;
+                else if (line[i] == '#' && !inQuote) { line.erase(i); break; }
+            }
+            content += line;
+            content += '\n';
+        }
+    }
     file.close();
-    
+
     cmakeTargets.clear();
-    
-    // Simple regex to find add_executable and add_library
-    std::regex executableRegex(R"(add_executable\s*\(\s*(\w+))", std::regex::icase);
-    std::regex libraryRegex(R"(add_library\s*\(\s*(\w+))", std::regex::icase);
+
+    // Collect set(VAR value) assignments and the project() name so that target
+    // names written as ${VAR} (commonly add_executable(${PROJECT_NAME} ...))
+    // resolve to real names, closer to how CLion models CMake targets.
+    std::map<std::string, std::string> vars;
+    {
+        std::regex setRe(R"(set\s*\(\s*(\w+)\s+([^\)\s]+))", std::regex::icase);
+        for (std::sregex_iterator it(content.cbegin(), content.cend(), setRe), end; it != end; ++it) {
+            vars[(*it)[1].str()] = (*it)[2].str();
+        }
+    }
+
     std::regex projectRegex(R"(project\s*\(\s*(\w+))", std::regex::icase);
-    
     std::smatch match;
-    std::string::const_iterator searchStart = content.cbegin();
-    
-    // Extract project name
     if (std::regex_search(content, match, projectRegex)) {
-        if (name.empty()) {
-            name = match[1].str();
+        if (name.empty()) name = match[1].str();
+        vars["PROJECT_NAME"] = match[1].str();
+        vars["CMAKE_PROJECT_NAME"] = match[1].str();
+    }
+
+    // Expand ${VAR} references (bounded to avoid loops on self-references).
+    auto resolve = [&](std::string s) -> std::string {
+        std::regex ref(R"(\$\{(\w+)\})");
+        std::smatch m;
+        for (int guard = 0; guard < 20 && std::regex_search(s, m, ref); ++guard) {
+            auto it = vars.find(m[1].str());
+            s = m.prefix().str() + (it != vars.end() ? it->second : "") + m.suffix().str();
+            if (it == vars.end()) break;   // unknown var — stop expanding
         }
-    }
-    
-    // Find executables
-    while (std::regex_search(searchStart, content.cend(), match, executableRegex)) {
-        CMakeTarget target;
-        target.name = match[1].str();
-        target.type = CMakeTarget::Type::Executable;
-        cmakeTargets.push_back(target);
-        searchStart = match.suffix().first;
-    }
-    
-    // Find libraries
-    searchStart = content.cbegin();
-    while (std::regex_search(searchStart, content.cend(), match, libraryRegex)) {
-        CMakeTarget target;
-        target.name = match[1].str();
-        // Determine library type based on content (simplified)
-        if (content.find("STATIC") != std::string::npos) {
-            target.type = CMakeTarget::Type::StaticLibrary;
-        } else if (content.find("SHARED") != std::string::npos) {
-            target.type = CMakeTarget::Type::SharedLibrary;
-        } else {
-            target.type = CMakeTarget::Type::StaticLibrary;
+        return s;
+    };
+
+    // Target names may be a plain word or a ${VAR} reference.
+    auto findTargets = [&](const std::string& command, CMakeTarget::Type type) {
+        std::regex re(command + R"(\s*\(\s*([\w${}]+))", std::regex::icase);
+        for (std::sregex_iterator it(content.cbegin(), content.cend(), re), end; it != end; ++it) {
+            std::string tn = resolve((*it)[1].str());
+            if (tn.empty()) continue;
+            bool dup = false;
+            for (const auto& e : cmakeTargets) if (e.name == tn) { dup = true; break; }
+            if (dup) continue;
+            CMakeTarget target;
+            target.name = tn;
+            target.type = type;
+            cmakeTargets.push_back(target);
         }
-        cmakeTargets.push_back(target);
-        searchStart = match.suffix().first;
-    }
-    
+    };
+
+    findTargets("add_executable", CMakeTarget::Type::Executable);
+    findTargets("add_library", CMakeTarget::Type::StaticLibrary);
+
     // Set first target as active if none selected
     if (cmake.activeTarget.empty() && !cmakeTargets.empty()) {
         cmake.activeTarget = cmakeTargets[0].name;
     }
-    
+
     return true;
 }
 

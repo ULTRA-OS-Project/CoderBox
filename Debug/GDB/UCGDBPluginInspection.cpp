@@ -193,7 +193,11 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
 
 std::vector<Variable> UCGDBPlugin::GetLocals() {
     std::vector<Variable> vars;
-    
+
+    // NOTE: varobjs are NOT reset here. They must survive across every fetch
+    // within a single stop (each frame's args + locals), so expansion state can
+    // be preserved when switching stack frames. The app resets them once per
+    // stop via ResetVariableObjects() (on a thread where -var-delete is safe).
     GDBMIRecord result = SendCommand(GDBMICommandBuilder::StackListLocals(2));
     if (!result.IsSuccess()) return vars;
     
@@ -220,18 +224,26 @@ std::vector<Variable> UCGDBPlugin::GetArguments() {
     
     for (const auto& frameVal : stackArgsIt->second.listValue) {
         if (!frameVal.IsTuple()) continue;
-        
-        auto argsIt = frameVal.tupleValue.find("args");
-        if (argsIt == frameVal.tupleValue.end() || !argsIt->second.IsList()) continue;
-        
+
+        // Each entry is `frame={level="0",args=[...]}` — parsed as a tuple whose
+        // key is "frame"; descend into it before looking for "args".
+        const GDBMITuple* frameTuple = &frameVal.tupleValue;
+        auto frameInner = frameTuple->find("frame");
+        if (frameInner != frameTuple->end() && frameInner->second.IsTuple()) {
+            frameTuple = &frameInner->second.tupleValue;
+        }
+
+        auto argsIt = frameTuple->find("args");
+        if (argsIt == frameTuple->end() || !argsIt->second.IsList()) continue;
+
         for (const auto& argVal : argsIt->second.listValue) {
             if (argVal.IsTuple()) {
                 vars.push_back(ParseVariableResult(argVal.tupleValue));
             }
         }
-        break; // Only current frame
+        break; // Only current frame (it lists all frames; first is current)
     }
-    
+
     return vars;
 }
 
@@ -274,82 +286,170 @@ bool UCGDBPlugin::SetVariable(const std::string& name, const std::string& value)
 }
 
 std::vector<Variable> UCGDBPlugin::ExpandVariable(int variablesReference) {
-    std::vector<Variable> children;
-    
     auto it = variableObjects_.find(variablesReference);
-    if (it == variableObjects_.end()) return children;
-    
-    GDBMIRecord result = SendCommand(
-        GDBMICommandBuilder::VarListChildren(it->second));
+    if (it == variableObjects_.end()) return {};
+    return ListVarObjChildren(it->second);
+}
+
+std::vector<Variable> UCGDBPlugin::ListVarObjChildren(const std::string& varObjName) {
+    std::vector<Variable> children;
+
+    GDBMIRecord result = SendCommand(GDBMICommandBuilder::VarListChildren(varObjName));
     if (!result.IsSuccess()) return children;
-    
+
     auto childrenIt = result.results.find("children");
     if (childrenIt == result.results.end() || !childrenIt->second.IsList()) return children;
-    
+
     for (const auto& childVal : childrenIt->second.listValue) {
         if (!childVal.IsTuple()) continue;
-        
+
         auto childIt = childVal.tupleValue.find("child");
-        if (childIt != childVal.tupleValue.end() && childIt->second.IsTuple()) {
-            Variable var = ParseVariableResult(childIt->second.tupleValue);
-            children.push_back(var);
+        if (childIt == childVal.tupleValue.end() || !childIt->second.IsTuple()) continue;
+        const std::map<std::string, GDBMIValue>& c = childIt->second.tupleValue;
+
+        // GDB groups class members under synthetic "public"/"protected"/"private"
+        // pseudo-children (reserved words -> never a real member/base name).
+        // Splice their members in directly so the access grouping disappears.
+        std::string exp, handle;
+        auto e = c.find("exp");  if (e != c.end()) exp = e->second.stringValue;
+        auto h = c.find("name"); if (h != c.end()) handle = h->second.stringValue;
+        if ((exp == "public" || exp == "protected" || exp == "private") && !handle.empty()) {
+            std::vector<Variable> members = ListVarObjChildren(handle);
+            children.insert(children.end(), members.begin(), members.end());
+            continue;
         }
+
+        children.push_back(ParseVarObjChild(c));
     }
-    
+
     return children;
 }
 
+void UCGDBPlugin::AssignCategory(Variable& v) {
+    if (v.type.empty()) return;
+    if (v.type.find('*') != std::string::npos) {
+        v.category = VariableCategory::Pointer;
+        v.isPointer = true;
+    } else if (v.type.find('&') != std::string::npos) {
+        v.category = VariableCategory::Reference;
+        v.isReference = true;
+    } else if (v.type.find('[') != std::string::npos) {
+        v.category = VariableCategory::Array;
+    } else if (v.type.find("struct") != std::string::npos) {
+        v.category = VariableCategory::Struct;
+    } else if (v.type.find("class") != std::string::npos) {
+        v.category = VariableCategory::Class;
+    } else if (v.type == "int" || v.type == "float" || v.type == "double" ||
+               v.type == "char" || v.type == "bool" || v.type == "long") {
+        v.category = VariableCategory::Primitive;
+    }
+}
+
+void UCGDBPlugin::ResetVariableObjects() {
+    for (const auto& kv : variableObjects_) {
+        SendCommand(GDBMICommandBuilder::VarDelete(kv.second));
+    }
+    variableObjects_.clear();
+    nextVariableRef_ = 1;
+}
+
+// Top-level local/argument. -stack-list-locals/-arguments don't report a child
+// count, so we create a GDB variable object (varobj) to discover whether the
+// value is expandable (struct/class/pointer/array/container) and to get an
+// authoritative type/value. Varobjs with children are kept for lazy expansion;
+// leaf varobjs are deleted immediately so they don't accumulate.
 Variable UCGDBPlugin::ParseVariableResult(const std::map<std::string, GDBMIValue>& var) {
     Variable v;
-    
+
     auto nameIt = var.find("name");
     if (nameIt != var.end()) v.name = nameIt->second.stringValue;
-    
+
     auto valueIt = var.find("value");
     if (valueIt != var.end()) v.value = valueIt->second.stringValue;
-    
+
     auto typeIt = var.find("type");
     if (typeIt != var.end()) v.type = typeIt->second.stringValue;
-    
-    auto numchildIt = var.find("numchild");
-    if (numchildIt != var.end()) {
-        v.numChildren = std::stoi(numchildIt->second.stringValue);
-        v.hasChildren = v.numChildren > 0;
-    }
-    
-    // Determine category from type
-    if (!v.type.empty()) {
-        if (v.type.find('*') != std::string::npos) {
-            v.category = VariableCategory::Pointer;
-            v.isPointer = true;
-        } else if (v.type.find('&') != std::string::npos) {
-            v.category = VariableCategory::Reference;
-            v.isReference = true;
-        } else if (v.type.find('[') != std::string::npos) {
-            v.category = VariableCategory::Array;
-        } else if (v.type.find("struct") != std::string::npos) {
-            v.category = VariableCategory::Struct;
-        } else if (v.type.find("class") != std::string::npos) {
-            v.category = VariableCategory::Class;
-        } else if (v.type == "int" || v.type == "float" || v.type == "double" ||
-                   v.type == "char" || v.type == "bool" || v.type == "long") {
-            v.category = VariableCategory::Primitive;
+
+    if (!v.name.empty()) {
+        std::string varObjName = "var" + std::to_string(nextVariableRef_);
+        GDBMIRecord created = SendCommand(
+            GDBMICommandBuilder::VarCreate(varObjName, v.name));
+
+        if (created.IsSuccess()) {
+            // Authoritative type/value from the varobj (fills gaps left by
+            // -stack-list-locals, e.g. when it only returned a name).
+            auto ct = created.results.find("type");
+            if (ct != created.results.end() && !ct->second.stringValue.empty())
+                v.type = ct->second.stringValue;
+            auto cv = created.results.find("value");
+            if (cv != created.results.end() && v.value.empty())
+                v.value = cv->second.stringValue;
+
+            int numchild = 0;
+            auto nc = created.results.find("numchild");
+            if (nc != created.results.end() && !nc->second.stringValue.empty())
+                numchild = std::stoi(nc->second.stringValue);
+            bool hasMore = false;
+            auto hm = created.results.find("has_more");
+            if (hm != created.results.end())
+                hasMore = (hm->second.stringValue == "1");
+
+            v.numChildren = numchild;
+            v.hasChildren = (numchild > 0) || hasMore;
+
+            if (v.hasChildren) {
+                v.variablesReference = nextVariableRef_;
+                variableObjects_[nextVariableRef_] = varObjName;
+                nextVariableRef_++;
+            } else {
+                // Leaf: the varobj isn't needed for expansion.
+                SendCommand(GDBMICommandBuilder::VarDelete(varObjName));
+            }
         }
     }
-    
-    // Create variable object for expansion if has children
+
+    AssignCategory(v);
+    return v;
+}
+
+// A child returned by -var-list-children. The display name is the field's
+// expression (`exp`), not the internal varobj handle (`name`). GDB already
+// created a varobj for the child, so if it is itself expandable we register that
+// existing handle directly — no new -var-create.
+Variable UCGDBPlugin::ParseVarObjChild(const std::map<std::string, GDBMIValue>& child) {
+    Variable v;
+
+    auto expIt = child.find("exp");
+    if (expIt != child.end()) v.name = expIt->second.stringValue;
+
+    auto valueIt = child.find("value");
+    if (valueIt != child.end()) v.value = valueIt->second.stringValue;
+
+    auto typeIt = child.find("type");
+    if (typeIt != child.end()) v.type = typeIt->second.stringValue;
+
+    int numchild = 0;
+    auto nc = child.find("numchild");
+    if (nc != child.end() && !nc->second.stringValue.empty())
+        numchild = std::stoi(nc->second.stringValue);
+    bool hasMore = false;
+    auto hm = child.find("has_more");
+    if (hm != child.end())
+        hasMore = (hm->second.stringValue == "1");
+
+    v.numChildren = numchild;
+    v.hasChildren = (numchild > 0) || hasMore;
+
     if (v.hasChildren) {
-        std::string varObjName = "var" + std::to_string(nextVariableRef_);
-        GDBMIRecord createResult = SendCommand(
-            GDBMICommandBuilder::VarCreate(varObjName, v.name));
-        
-        if (createResult.IsSuccess()) {
+        auto handleIt = child.find("name");   // child's own varobj handle
+        if (handleIt != child.end() && !handleIt->second.stringValue.empty()) {
             v.variablesReference = nextVariableRef_;
-            variableObjects_[nextVariableRef_] = varObjName;
+            variableObjects_[nextVariableRef_] = handleIt->second.stringValue;
             nextVariableRef_++;
         }
     }
-    
+
+    AssignCategory(v);
     return v;
 }
 

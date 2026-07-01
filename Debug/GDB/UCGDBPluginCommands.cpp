@@ -81,9 +81,9 @@ void UCGDBPlugin::ProcessOutput() {
     while (!stopOutputThread_ && process_ && process_->IsRunning()) {
         std::string line = process_->ReadLine(100);
         if (line.empty()) continue;
-        
+
         GDBMIRecord record = parser_->ParseLine(line);
-        
+
         if (record.type == GDBMIRecordType::Result && record.token >= 0) {
             // This is a response to a command
             std::lock_guard<std::mutex> lock(commandMutex_);
@@ -94,9 +94,19 @@ void UCGDBPlugin::ProcessOutput() {
             }
         } else if (record.IsAsync()) {
             HandleAsyncRecord(record);
-        } else if (record.IsStream()) {
-            if (onOutput) {
-                onOutput(record.streamContent);
+        } else if (record.type == GDBMIRecordType::TargetStream) {
+            // '@' — inferior (program) output explicitly routed by GDB.
+            if (onProgramOutput) onProgramOutput(record.streamContent);
+        } else if (record.type == GDBMIRecordType::ConsoleStream ||
+                   record.type == GDBMIRecordType::LogStream) {
+            // '~' / '&' are GDB's own console/log streams. A bare line that the
+            // parser defaulted to ConsoleStream is actually the inferior's stdout
+            // (it shares GDB's stdout pipe) — route that to the program output.
+            char c = line[0];
+            if (c == '~' || c == '&') {
+                if (onOutput) onOutput(record.streamContent);
+            } else if (onProgramOutput) {
+                onProgramOutput(line + "\n");
             }
         }
     }
@@ -302,10 +312,20 @@ void UCGDBPlugin::HandleLibraryEvent(const GDBMIRecord& record) {
 // BREAKPOINTS
 // ============================================================================
 
+// Build a "file:line" location for -break-insert using just the BASENAME. GDB
+// resolves a basename leniently against the program's compilation units, which
+// is far more robust than a full path that may not byte-match the path recorded
+// in the debug info (canonical vs. as-compiled, symlinks, etc.).
+static std::string BreakLocation(const std::string& file, int line) {
+    size_t slash = file.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? file : file.substr(slash + 1);
+    if (base.empty()) base = file;
+    return base + ":" + std::to_string(line);
+}
+
 Breakpoint UCGDBPlugin::AddBreakpoint(const std::string& file, int line) {
-    std::string location = file + ":" + std::to_string(line);
-    std::string cmd = GDBMICommandBuilder::BreakInsert(location);
-    
+    std::string cmd = GDBMICommandBuilder::BreakInsert(BreakLocation(file, line));
+
     GDBMIRecord result = SendCommand(cmd);
     return ParseBreakpointResult(result);
 }
@@ -318,10 +338,8 @@ Breakpoint UCGDBPlugin::AddFunctionBreakpoint(const std::string& functionName) {
 
 Breakpoint UCGDBPlugin::AddConditionalBreakpoint(const std::string& file, int line,
                                                   const std::string& condition) {
-    std::string location = file + ":" + std::to_string(line);
-    
-    // Insert breakpoint
-    GDBMIRecord result = SendCommand(GDBMICommandBuilder::BreakInsert(location));
+    // Insert breakpoint (basename location, like AddBreakpoint)
+    GDBMIRecord result = SendCommand(GDBMICommandBuilder::BreakInsert(BreakLocation(file, line)));
     Breakpoint bp = ParseBreakpointResult(result);
     
     if (bp.debuggerId >= 0 && !condition.empty()) {
@@ -344,8 +362,8 @@ Breakpoint UCGDBPlugin::AddAddressBreakpoint(uint64_t address) {
 Breakpoint UCGDBPlugin::AddLogpoint(const std::string& file, int line,
                                     const std::string& logMessage) {
     // GDB doesn't have native logpoints, so we use dprintf
-    std::string location = file + ":" + std::to_string(line);
-    std::string cmd = "-dprintf-insert \"" + UCGDBMIParser::Escape(location) + 
+    std::string location = BreakLocation(file, line);
+    std::string cmd = "-dprintf-insert \"" + UCGDBMIParser::Escape(location) +
                       "\" \"" + UCGDBMIParser::Escape(logMessage) + "\\n\"";
     
     GDBMIRecord result = SendCommand(cmd);

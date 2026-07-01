@@ -1,9 +1,15 @@
 // UI/UCCoderBox_Core.cpp
 // CoderBox - UI shell implementation
 #include "UCCoderBox_Core.h"
+#include "UCCoderBoxTextArea.h"
+#include "UltraCanvasEvent.h"   // UCEvent, UCKeys, UCEventType (for debug hotkeys)
 #include "UltraCanvasNativeDialogs.h"
 #include "../Project/UCCoderBoxProject.h"
 #include "../CoderBox.h"
+#ifdef CODERBOX_DEBUGGER_ENABLED
+#include "UCDebugView.h"
+#include "../Debug/Core/UCDebugManager.h"
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -11,6 +17,7 @@
 #include <iostream>
 #include <regex>
 #include <algorithm>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -92,6 +99,9 @@ void UCCoderBoxApplication::CreateMainWindow() {
         return;
     }
     mainWindow->SetBackgroundColor(currentTheme.windowBackground);
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    InstallDebugHotkeys();
+#endif
 }
 
 // ===== MENU BAR =====
@@ -191,7 +201,9 @@ void UCCoderBoxApplication::CreateMenuBar() {
 // ===== TOOLBAR =====
 // Mirrors the VSCode-style toolbar from the design mockup:
 // New, Open, Save | Undo, Redo | Build & Run, Stop, Debug | Config dropdown,
-// Platform dropdown | (stretch) | Find. The two dropdowns are visual stubs.
+// Target dropdown | (stretch) | Find. The Config (Debug/Release) and Target
+// (CMake target) dropdowns drive the build; their state is restored per-project
+// once a project opens (see RefreshBuildConfigUI).
 void UCCoderBoxApplication::CreateToolbar() {
     if (!mainWindow) return;
 
@@ -207,14 +219,30 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddSeparator()
         .AddButton("build", "Build", "", cmd(CoderBoxCommand::BuildBuild))
         .AddButton("buildrun", "Build & Run", "", cmd(CoderBoxCommand::BuildRun))
-        .AddButton("stop",   "Stop",        "", cmd(CoderBoxCommand::BuildStop))
+        // No standalone Stop button: the Debug button doubles as start/stop for a
+        // debug session (label toggles Debug<->Stop). Build/run cancel stays on
+        // the Run ▸ Stop menu item (Shift+F5).
         .AddButton("debug",  "Debug",       "", cmd(CoderBoxCommand::BuildDebug))
         .AddSeparator()
-        .AddDropdownButton("config",   "Debug",         {"Debug", "Release"}, nullptr)
-        .AddDropdownButton("platform", "x86_64-linux",  {"x86_64-linux"},     nullptr)
+        // Config: static Debug/Release choice — items never change, so the
+        // builder's string mapping is safe here. Target items are populated
+        // per-project (empty until a CMake project opens).
+        .AddDropdownButton("config", "Debug", {"Debug", "Release"},
+                           [this](const std::string& c) { ApplyBuildConfig(c, /*persist*/true); })
+        .AddDropdownButton("target", "Target", {}, nullptr)
         .AddStretch()
         .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
+
+    // Keep a handle to the Debug button so its label can toggle Debug<->Stop.
+    debugButton_ = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget("debug"));
+
+    // Grab the two build-config dropdowns for programmatic restore. The target
+    // dropdown's onSelectionChanged is wired in PopulateTargetDropdown (it must
+    // read the live item text, since the list is rebuilt per project).
+    configDropdown_ = std::dynamic_pointer_cast<UltraCanvasDropdown>(toolbar->GetWidget("config"));
+    targetDropdown_ = std::dynamic_pointer_cast<UltraCanvasDropdown>(toolbar->GetWidget("target"));
+    if (configDropdown_) configDropdown_->SetSelectedIndex(0, /*runNotifications*/false);  // show "Debug"
 
     mainWindow->AddChild(toolbar);
 }
@@ -241,13 +269,22 @@ void UCCoderBoxApplication::CreateLayout() {
             .SetAlignSelf(AlignSelf::Stretch);
     }
 
-    // ----- Horizontal split: tree (left) | editor area (right) -----
-    // Built without coordinates so it is an in-flow flex child that grows to
-    // fill the space between the toolbar and the status bar.
+    // ----- Outer vertical split: [tree | editor] on top, full-width output on bottom -----
+    // CLion-style: the bottom output/build/debug console spans the FULL window width,
+    // and the project tree is confined to the upper-left (above the console). This is
+    // an in-flow flex child that grows to fill the space between toolbar and status bar.
+    mainVerticalSplit = std::make_shared<UltraCanvasSplitPane>(
+        "main_vsplit", SplitOrientation::Vertical);
+    mainVerticalSplit->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetFlexOrder(2)
+        .SetAlignSelf(AlignSelf::Stretch);
+    auto topPane    = mainVerticalSplit->AddPane(0.70);
+    auto bottomPane = mainVerticalSplit->AddPane(0.30);
+    mainVerticalSplit->SetPaneMinSize(0, 150);   // tree + editor area
+    mainVerticalSplit->SetPaneMinSize(1, 100);   // output console
+
+    // ----- Inner horizontal split (top pane): tree (left) | editor area (right) -----
     mainHorizontalSplit = std::make_shared<UltraCanvasSplitPane>(
         "main_hsplit", SplitOrientation::Horizontal);
-    mainHorizontalSplit->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetFlexOrder(2)
-        .SetAlignSelf(AlignSelf::Stretch);
 
     auto leftPane  = mainHorizontalSplit->AddPane(0.25);
     auto rightPane = mainHorizontalSplit->AddPane(0.75);
@@ -268,14 +305,7 @@ void UCCoderBoxApplication::CreateLayout() {
     projectTree->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
     leftPane->AddChild(projectTree);
 
-    // ----- Vertical split inside the right pane: editor tabs (top) | output (bottom) -----
-    editorVerticalSplit = std::make_shared<UltraCanvasSplitPane>(
-        "editor_vsplit", SplitOrientation::Vertical);
-    auto editorPane = editorVerticalSplit->AddPane(0.65);
-    auto outputPane = editorVerticalSplit->AddPane(0.35);
-    editorVerticalSplit->SetPaneMinSize(0, 120);
-    editorVerticalSplit->SetPaneMinSize(1, 80);
-
+    // ----- Editor tabs fill the right pane of the top split -----
     editorTabs = std::make_shared<UltraCanvasTabbedContainer>("editor_tabs");
     editorTabs->SetBackgroundColor(currentTheme.editorBackground);
     // Show the X close button on every editor tab. Output console tabs stay
@@ -316,7 +346,7 @@ void UCCoderBoxApplication::CreateLayout() {
         SaveSession();
         return true;
     };
-    editorPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    rightPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
 
     // Host = flex column [ searchBar (order 0, hidden) | editorTabs (order 1, grows) ].
     // The TabbedContainer cannot host the bar (its Render paints only the active
@@ -328,7 +358,7 @@ void UCCoderBoxApplication::CreateLayout() {
     editorTabs->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetFlexOrder(1)
         .SetAlignSelf(AlignSelf::Stretch);
     editorHost->AddChild(editorTabs);
-    editorPane->AddChild(editorHost);
+    rightPane->AddChild(editorHost);
 
     outputConsole = std::make_shared<UltraCanvasTabbedContainer>("output_console");
     outputConsole->SetBackgroundColor(currentTheme.panelBackground);
@@ -338,14 +368,27 @@ void UCCoderBoxApplication::CreateLayout() {
     warningsOutput    = MakeOutputArea();
     messagesOutput    = MakeOutputArea();
     applicationOutput = MakeOutputArea();
-    debugTabOutput       = MakeOutputArea();
 
     outputConsole->AddTab("Build",       buildOutput);
     outputConsole->AddTab("Errors",      errorsOutput);
     outputConsole->AddTab("Warnings",    warningsOutput);
     outputConsole->AddTab("Messages",    messagesOutput);
     outputConsole->AddTab("Application", applicationOutput);
-    outputConsole->AddTab("Debug",       debugTabOutput);
+
+    // The "Debug" tab hosts the CLion-style debug view (toolbar + call stack +
+    // variables). Remember its index so a session start can activate it.
+    debugTabIndex = outputConsole->GetTabCount();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    debugView = std::make_shared<UCDebugView>("debug_view");
+    // Pass the icons dir with its trailing slash intact (NormalizePath would strip
+    // it, yielding paths like ".../iconsplay.svg").
+    debugView->Initialize(GetResourcesDir() + "media/icons/");
+    outputConsole->AddTab("Debug", debugView);
+    WireDebugView();
+#else
+    debugTabOutput = MakeOutputArea();
+    outputConsole->AddTab("Debug", debugTabOutput);
+#endif
     outputConsole->SetActiveTab(0);
 
     // Click a line in the Errors or Warnings tab → jump to file:line in editor.
@@ -366,7 +409,7 @@ void UCCoderBoxApplication::CreateLayout() {
     attachClickToNavigate(errorsOutput);
     attachClickToNavigate(warningsOutput);
 
-    outputPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    bottomPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
 
     outputHost = std::make_shared<UltraCanvasContainer>("output_host");
     outputHost->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
@@ -374,14 +417,14 @@ void UCCoderBoxApplication::CreateLayout() {
     outputConsole->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetFlexOrder(1)
         .SetAlignSelf(AlignSelf::Stretch);
     outputHost->AddChild(outputConsole);
-    outputPane->AddChild(outputHost);
+    bottomPane->AddChild(outputHost);
 
-    // Right pane hosts the vertical split, stretched to fill.
-    rightPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
-    editorVerticalSplit->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
-    rightPane->AddChild(editorVerticalSplit);
+    // Top pane hosts the [tree | editor] horizontal split, stretched to fill.
+    topPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
+    mainHorizontalSplit->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
+    topPane->AddChild(mainHorizontalSplit);
 
-    mainWindow->AddChild(mainHorizontalSplit);
+    mainWindow->AddChild(mainVerticalSplit);
 
     // ----- Status bar: flex row [status (grows) | position | errors] -----
     statusBarContainer = std::make_shared<UltraCanvasContainer>("statusbar");
@@ -450,6 +493,10 @@ void UCCoderBoxApplication::OpenProject(const std::string& projectPath) {
     projectRootPath = folder.string();
     if (mainWindow) mainWindow->SetWindowTitle(configuration.windowTitle + " — " + folder.filename().string());
     PopulateProjectTreeFromFolder(folder.string());
+    // Refresh the toolbar's Config/Target dropdowns from the freshly-opened
+    // project (business layer imports the CMake project just before this call)
+    // and restore any saved selection from <root>/.CoderBox/settings.json.
+    RefreshBuildConfigUI();
     SaveSession();
 }
 
@@ -488,27 +535,30 @@ void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& fol
     if (root) root->Expand();
 }
 
-void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
+std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::string& rawPath) {
+    // Normalize to a canonical key so every reference to the same file (tree,
+    // navigation, GDB stop location) resolves to the same editor/tab.
+    const std::string filePath = ResolveSourcePath(rawPath);
     fs::path p(filePath);
-    if (!fs::is_regular_file(p)) return;
+    if (!fs::is_regular_file(p)) return nullptr;
 
     // Already open → just activate its tab.
-    if (openEditors.find(filePath) != openEditors.end()) {
+    if (auto existing = openEditors.find(filePath); existing != openEditors.end()) {
         auto it = std::find(tabFilePaths.begin(), tabFilePaths.end(), filePath);
         if (it != tabFilePaths.end() && editorTabs) {
             int idx = static_cast<int>(std::distance(tabFilePaths.begin(), it));
             editorTabs->SetActiveTab(idx);
         }
         activeFilePath = filePath;
-        return;
+        return existing->second.editor;
     }
 
     std::ifstream in(filePath);
     std::stringstream ss; ss << in.rdbuf();
     const std::string content = ss.str();
 
-    auto editor = std::make_shared<UltraCanvasTextArea>("editor_" + p.filename().string(),
-                                                        0, 0, 600, 400);
+    auto editor = std::make_shared<UCCoderBoxTextArea>("editor_" + p.filename().string(),
+                                                       0, 0, 600, 400);
     editor->SetText(content);
     editor->SetBackgroundColor(currentTheme.editorBackground);
     editor->SetHighlightCurrentLine(true);
@@ -528,6 +578,12 @@ void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
     editor->SetOnTextChanged([this, filePath](const std::string&) {
         MarkFileModified(filePath);
     });
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // Clicking the line-number gutter toggles a breakpoint on that line.
+    editor->onGutterClicked = [this, filePath](int line) {
+        ToggleBreakpointAt(filePath, line);
+    };
+#endif
 
     if (editorTabs) {
         editorTabs->AddTab(p.filename().string(), editor);
@@ -545,8 +601,14 @@ void UCCoderBoxApplication::OpenFile(const std::string& filePath) {
     // Initial visuals: green Saved dot + full-path tooltip.
     RefreshTabVisuals(filePath);
 
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // Show any breakpoints already set for this file (e.g. set before it was open).
+    RefreshEditorBreakpoints(filePath);
+#endif
+
     if (onFileOpened) onFileOpened(filePath);
     SaveSession();
+    return editor;
 }
 
 static void SaveEditorToDisk(const std::string& path,
@@ -588,14 +650,14 @@ void UCCoderBoxApplication::SaveAllFiles() {
 // ===== OUTPUT CONSOLE =====
 void UCCoderBoxApplication::WriteBuildOutput(const std::string& text) {
     if (!buildOutput) return;
-    buildOutput->InsertText(text);
+    buildOutput->AppendText(text);
 }
 
 void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, int column, const std::string& message) {
     if (!errorsOutput) return;
     std::ostringstream s;
     s << filePath << ":" << line << ":" << column << ": error: " << message << "\n";
-    errorsOutput->SetText(errorsOutput->GetText() + s.str());
+    errorsOutput->AppendText(s.str());
     SetActiveOutputTab(OutputTabType::Errors);
 }
 
@@ -603,12 +665,12 @@ void UCCoderBoxApplication::WriteWarning(const std::string& filePath, int line, 
     if (!warningsOutput) return;
     std::ostringstream s;
     s << filePath << ":" << line << ":" << column << ": warning: " << message << "\n";
-    warningsOutput->InsertText(s.str());
+    warningsOutput->AppendText(s.str());
 }
 
 void UCCoderBoxApplication::WriteApplicationOutput(const std::string& text) {
     if (!applicationOutput) return;
-    applicationOutput->InsertText(text);
+    applicationOutput->AppendText(text);
 }
 
 void UCCoderBoxApplication::ClearOutput() {
@@ -623,6 +685,228 @@ void UCCoderBoxApplication::ClearOutput() {
 void UCCoderBoxApplication::SetActiveOutputTab(OutputTabType type) {
     if (outputConsole) outputConsole->SetActiveTab(static_cast<int>(type));
 }
+
+#ifdef CODERBOX_DEBUGGER_ENABLED
+// ===== DEBUGGER INTEGRATION =====
+
+void UCCoderBoxApplication::WireDebugView() {
+    if (!debugView) return;
+    debugView->onContinue = [] { GetDebugManager().Continue(); };
+    debugView->onPause    = [] { GetDebugManager().Pause(); };
+    debugView->onStepOver = [] { GetDebugManager().StepOver(); };
+    debugView->onStepInto = [] { GetDebugManager().StepInto(); };
+    debugView->onStepOut  = [] { GetDebugManager().StepOut(); };
+    debugView->onStop     = [] { GetDebugManager().StopDebugging(); };
+    debugView->onExpandVariable = [](int ref) {
+        return GetDebugManager().ExpandVariable(ref);
+    };
+    debugView->onFetchFrameVariables = [](int /*level*/) {
+        // Combined list (arguments first, then locals). Separate statements so
+        // the two fetches run in a defined order (unlike function-argument eval).
+        auto& dbg = GetDebugManager();
+        std::vector<Variable> vars = dbg.GetArguments();
+        std::vector<Variable> locals = dbg.GetLocals();
+        vars.insert(vars.end(), locals.begin(), locals.end());
+        return vars;
+    };
+    debugView->onFrameSelected = [this](int level) {
+        auto& dbg = GetDebugManager();
+        dbg.SwitchFrame(level);
+        if (debugView) debugView->ShowFrame(level);
+        // Move the execution-line marker to the selected frame's location.
+        StackFrame f = dbg.GetCurrentFrame();
+        if (f.location.IsValid()) {
+            auto ed = NavigateToLocation(f.location.filePath, f.location.line, f.location.column);
+            if (ed) SetExecutionLineOn(ed, f.location.line);
+        }
+    };
+}
+
+// Window-global debugging hotkeys. The filter runs before the focused element's
+// OnEvent, so these work no matter what currently has focus.
+//   F7 Step Into   F8 Step Over   Shift+F8 Step Out   F9 Continue
+//   Shift+F9 Start/Restart debugging
+void UCCoderBoxApplication::InstallDebugHotkeys() {
+    if (!mainWindow) return;
+    mainWindow->InstallEventFilter("coderbox_debug_hotkeys",
+        [this](const UCEvent& e) -> bool {
+            if (e.type != UCEventType::KeyDown) return false;
+            const bool plain     = !e.ctrl && !e.alt && !e.meta && !e.shift;
+            const bool shiftOnly =  e.shift && !e.ctrl && !e.alt && !e.meta;
+            auto& dbg = GetDebugManager();
+            switch (e.virtualKey) {
+                case UCKeys::F7:
+                    if (plain && dbg.IsDebugging()) { dbg.StepInto(); return true; }
+                    break;
+                case UCKeys::F8:
+                    if (plain     && dbg.IsDebugging()) { dbg.StepOver(); return true; }
+                    if (shiftOnly && dbg.IsDebugging()) { dbg.StepOut();  return true; }
+                    break;
+                case UCKeys::F9:
+                    if (plain && dbg.IsDebugging()) { dbg.Continue(); return true; }
+                    if (shiftOnly)                  { HotkeyStartOrRestartDebug(); return true; }
+                    break;
+                default:
+                    break;
+            }
+            return false;   // not ours → let it reach the focused element
+        },
+        { UCEventType::KeyDown });
+}
+
+void UCCoderBoxApplication::HotkeyStartOrRestartDebug() {
+    // Terminate any running session first, then (re)start via the normal Debug
+    // flow (build + launch), which also picks up any edits.
+    if (GetDebugManager().IsDebugging()) GetDebugManager().StopDebugging();
+    DispatchCommand(CoderBoxCommand::BuildDebug);   // not debugging now → starts
+}
+
+void UCCoderBoxApplication::StartDebugSession() {
+    auto& cb = GetCoderBox();
+    auto project = cb.GetActiveProject();
+    if (!project) { SetStatus("No active project to debug"); return; }
+
+    // Resolve the executable + working dir, mirroring CoderBox::Run().
+    std::string exe;
+    const BuildResult& br = cb.GetLastBuildResult();
+    if (!br.outputFile.empty()) {
+        exe = br.outputFile;
+    } else {
+        // Config-aware fallback: for CMake projects this points into
+        // cmake-build-debug / cmake-build-release, not the stale build/debug.
+        exe = project->ResolveExecutablePath();
+    }
+    if (exe.empty()) { SetStatus("No executable to debug"); return; }
+
+    std::string workDir;
+    size_t slash = exe.find_last_of("/\\");
+    workDir = (slash == std::string::npos) ? std::string(".") : exe.substr(0, slash);
+
+    DebugLaunchConfig cfg;
+    cfg.executablePath   = exe;
+    cfg.workingDirectory = workDir;
+    cfg.debuggerType     = DebuggerType::GDB;
+    cfg.stopOnEntry      = true;   // stop at main so the stack/variables populate
+    if (!cfg.IsValid()) { SetStatus("Invalid debug configuration"); return; }
+
+    if (debugView) debugView->SetState(DebugSessionState::Starting);
+    if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
+    SetStatus("Starting debugger: " + cfg.GetDisplayName());
+
+    if (!GetDebugManager().StartDebugging(cfg)) {
+        SetStatus("Failed to start debugger");
+        if (debugView) debugView->SetState(DebugSessionState::Inactive);
+    }
+}
+
+void UCCoderBoxApplication::OnDebugStopped(StopReason reason, const SourceLocation& loc) {
+    // A program-exit "stop" is not a pause — the session is ending. Let
+    // OnDebugStateChanged(Terminated) reset the UI (clear panels, disable the
+    // toolbar); don't re-enable the toolbar or read a call stack that's gone.
+    if (reason == StopReason::ExitNormal || reason == StopReason::ExitError) return;
+
+    auto& dbg = GetDebugManager();
+    auto frames = dbg.GetCallStack(100);
+
+    // Stop location: prefer call-stack frame 0 (from -stack-list-frames, which
+    // reliably carries the absolute fullname) over the *stopped event's loc.
+    const SourceLocation* where = nullptr;
+    if (!frames.empty() && frames[0].location.IsValid()) where = &frames[0].location;
+    else if (loc.IsValid())                              where = &loc;
+
+    // ----- Step filtering (CLion/VSCode-style) -----
+    // If a step landed in a frame whose source isn't available on disk (e.g. libc
+    // internals), transparently step back out toward user code instead of leaving
+    // the user stranded with no visible line.
+    const bool isStep = (reason == StopReason::Step ||
+                         reason == StopReason::FunctionFinished);
+    if (isStep && where) {
+        bool haveSource = fs::is_regular_file(ResolveSourcePath(where->filePath));
+        if (!haveSource && autoStepOutCount_ < 30) {
+            autoStepOutCount_++;
+            dbg.StepOut();   // the resulting *stopped re-enters this handler
+            return;
+        }
+    }
+    autoStepOutCount_ = 0;
+
+    if (debugView) {
+        debugView->SetCallStack(frames);
+        dbg.ResetVariableObjects();   // new stop: drop the previous stop's varobjs
+        dbg.SwitchFrame(0);
+        debugView->ResetVariables();  // clear the per-frame expansion cache
+        debugView->ShowFrame(0);      // build frame 0, one level expanded
+        debugView->SetState(DebugSessionState::Paused);
+    }
+    if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
+
+    if (where) {
+        auto ed = NavigateToLocation(where->filePath, where->line, where->column);
+        if (ed) SetExecutionLineOn(ed, where->line);
+    }
+    SetStatus("Paused");
+}
+
+void UCCoderBoxApplication::OnDebugContinued() {
+    if (debugView) debugView->SetState(DebugSessionState::Running);
+    ClearExecutionLine();
+    SetStatus("Running");
+}
+
+void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
+    if (debugView) debugView->SetState(state);
+
+    // Toggle the main toolbar Debug button: it reads "Stop" while a session is
+    // live and "Debug" once it has ended.
+    const bool sessionLive = (state == DebugSessionState::Starting ||
+                              state == DebugSessionState::Running   ||
+                              state == DebugSessionState::Paused    ||
+                              state == DebugSessionState::Stepping);
+    if (debugButton_) debugButton_->SetText(sessionLive ? "Stop" : "Debug");
+
+    if (state == DebugSessionState::Terminated ||
+        state == DebugSessionState::Inactive ||
+        state == DebugSessionState::ErrorState) {
+        if (debugView) debugView->Clear();
+        ClearExecutionLine();
+        SetStatus("Debug session ended");
+    }
+}
+
+void UCCoderBoxApplication::WriteDebugConsole(const std::string& text) {
+    // GDB's own console/log output → Messages tab (keeps Application for the
+    // debugged program's stdout).
+    if (messagesOutput) messagesOutput->AppendText(text);
+}
+
+void UCCoderBoxApplication::ToggleBreakpointAt(const std::string& filePath, int line) {
+    std::string path = ResolveSourcePath(filePath);
+    GetDebugManager().ToggleBreakpoint(path, line);
+    RefreshEditorBreakpoints(path);
+}
+
+void UCCoderBoxApplication::RefreshEditorBreakpoints(const std::string& filePath) {
+    std::string path = ResolveSourcePath(filePath);
+    auto it = openEditors.find(path);
+    if (it == openEditors.end() || !it->second.editor) return;
+    std::set<int> lines = GetDebugManager().GetBreakpointLines(path);
+    it->second.editor->SetBreakpointLines(lines);
+}
+
+void UCCoderBoxApplication::SetExecutionLineOn(const std::shared_ptr<UCCoderBoxTextArea>& ed, int line) {
+    ClearExecutionLine();
+    if (!ed) return;
+    ed->SetCurrentExecutionLine(line);
+    execMarkerEditor_ = ed;
+}
+
+void UCCoderBoxApplication::ClearExecutionLine() {
+    if (auto ed = execMarkerEditor_.lock()) {
+        ed->ClearCurrentExecutionLine();
+    }
+    execMarkerEditor_.reset();
+}
+#endif // CODERBOX_DEBUGGER_ENABLED
 
 // ===== STATUS BAR =====
 void UCCoderBoxApplication::SetStatus(const std::string& message) {
@@ -660,6 +944,7 @@ void UCCoderBoxApplication::DrainUITasks() {
     std::vector<std::function<void()>> local;
     {
         std::lock_guard<std::mutex> lk(uiTaskMutex);
+        if (uiTaskQueue.empty()) return;
         if (uiTaskQueue.empty()) return;
         local.swap(uiTaskQueue);
     }
@@ -775,21 +1060,45 @@ bool UCCoderBoxApplication::ParseErrorLocation(const std::string& line,
     return false;
 }
 
-void UCCoderBoxApplication::NavigateToLocation(const std::string& file, int ln, int col) {
+std::string UCCoderBoxApplication::ResolveSourcePath(const std::string& file) const {
+    if (file.empty()) return file;
     fs::path p(file);
     if (!p.is_absolute() && !projectRootPath.empty()) {
         p = fs::path(projectRootPath) / p;
     }
-    std::string abs = p.string();
+    // Canonical form (resolves ./ .. and symlinks for the existing prefix) so the
+    // same file always maps to one key regardless of how it was referenced —
+    // project tree, navigation, or GDB's reported fullname.
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(p, ec);
+    return ec ? p.string() : canon.string();
+}
 
-    OpenFile(abs);   // activates existing tab, or opens fresh
+std::shared_ptr<UCCoderBoxTextArea>
+UCCoderBoxApplication::NavigateToLocation(const std::string& file, int ln, int col) {
+    // Try to open/activate by resolved path.
+    std::shared_ptr<UCCoderBoxTextArea> e = OpenFile(file);
 
-    auto it = openEditors.find(abs);
-    if (it == openEditors.end() || !it->second.editor) return;
-    auto& e = it->second.editor;
+    // Fallback: GDB may report only a basename (or a path we can't resolve to a
+    // regular file). Match an already-open editor by filename so the marker still
+    // lands on the right tab.
+    if (!e) {
+        std::string base = fs::path(file).filename().string();
+        for (auto& kv : openEditors) {
+            if (kv.second.editor && fs::path(kv.first).filename().string() == base) {
+                e = kv.second.editor;
+                int idx = IndexOfTab(kv.first);
+                if (idx >= 0 && editorTabs) editorTabs->SetActiveTab(idx);
+                break;
+            }
+        }
+    }
+
+    if (!e) return nullptr;
     e->GoToLine(ln);
     e->SetCursorPosition(LineColumnIndex{ln - 1, std::max(0, col - 1)});
     e->EnsureCursorVisible();
+    return e;
 }
 
 // ===== PER-TAB STATE VISUALS =====
@@ -1276,6 +1585,170 @@ bool UCCoderBoxApplication::LoadSession() {
 
     sessionRestoring = false;
     return true;
+}
+
+// ===== BUILD CONFIG + CMAKE TARGET SELECTORS =====
+// The toolbar "config" (Debug/Release) and "target" (CMake target) dropdowns
+// drive the build entirely through the active project's CMakeSettings:
+//   - config  -> cmake.SetBuildType() + a CLion-style per-config build dir
+//                (cmake-build-debug / cmake-build-release), so switching configs
+//                triggers a fresh configure with the right CMAKE_BUILD_TYPE.
+//   - target  -> cmake.activeTarget, passed to `cmake --build --target`.
+// Selections are persisted per-project in <projectRoot>/.CoderBox/settings.json.
+
+std::string UCCoderBoxApplication::GetProjectSettingsDir() const {
+    if (projectRootPath.empty()) return "";
+    return projectRootPath + "/.CoderBox";
+}
+
+std::string UCCoderBoxApplication::GetProjectSettingsPath() const {
+    std::string dir = GetProjectSettingsDir();
+    return dir.empty() ? std::string() : dir + "/settings.json";
+}
+
+void UCCoderBoxApplication::SaveProjectSettings() const {
+    const std::string dir = GetProjectSettingsDir();
+    if (dir.empty()) return;
+    std::error_code ec;
+    fs::create_directories(dir, ec);   // best-effort; creates the .CoderBox root
+
+    std::ofstream f(GetProjectSettingsPath());
+    if (!f) return;
+
+    auto esc = [](const std::string& s) {
+        std::string out; out.reserve(s.size());
+        for (char c : s) {
+            if (c == '\\' || c == '"') out += '\\';
+            out += c;
+        }
+        return out;
+    };
+
+    f << "{\n";
+    f << "  \"buildConfig\": \"" << esc(buildConfig_) << "\",\n";
+    f << "  \"target\": \"" << esc(activeTarget_) << "\"\n";
+    f << "}\n";
+}
+
+bool UCCoderBoxApplication::LoadProjectSettings(std::string& config, std::string& target) const {
+    const std::string path = GetProjectSettingsPath();
+    if (path.empty()) return false;
+    std::ifstream f(path);
+    if (!f) return false;
+
+    std::stringstream ss; ss << f.rdbuf();
+    const std::string blob = ss.str();
+
+    // Minimal "key" : "value" string extractor (handles \" and \\ escapes).
+    auto extract = [&](const std::string& key, std::string& out) {
+        const std::string needle = "\"" + key + "\"";
+        size_t p = blob.find(needle);
+        if (p == std::string::npos) return;
+        size_t c = blob.find(':', p + needle.size());
+        if (c == std::string::npos) return;
+        size_t q = blob.find('"', c + 1);
+        if (q == std::string::npos) return;
+        std::string val;
+        for (size_t i = q + 1; i < blob.size(); ++i) {
+            if (blob[i] == '\\' && i + 1 < blob.size()) { val += blob[++i]; continue; }
+            if (blob[i] == '"') break;
+            val += blob[i];
+        }
+        out = val;
+    };
+
+    extract("buildConfig", config);
+    extract("target", target);
+    return true;
+}
+
+void UCCoderBoxApplication::ApplyBuildConfig(const std::string& config, bool persist) {
+    // Only Debug / Release are offered; ignore anything else defensively.
+    const std::string cfg = (config == "Release") ? "Release" : "Debug";
+    buildConfig_ = cfg;
+
+    // Reflect on the dropdown without re-firing its handler.
+    if (configDropdown_) {
+        configDropdown_->SetSelectedIndex(cfg == "Release" ? 1 : 0, /*runNotifications*/false);
+    }
+
+    // Push into the active project's CMake settings so the next build uses it.
+    if (auto project = GetCoderBox().GetActiveProject()) {
+        project->cmake.SetBuildType(cfg);
+        // Per-config build directory (CLion-style): switching Debug<->Release
+        // lands in a separate tree, so the auto-configure step re-runs with the
+        // correct CMAKE_BUILD_TYPE instead of reusing a stale cache.
+        project->cmake.buildDirectory =
+            (cfg == "Release") ? "cmake-build-release" : "cmake-build-debug";
+    }
+
+    SetStatus("Build configuration: " + cfg);
+    if (persist) SaveProjectSettings();
+}
+
+void UCCoderBoxApplication::ApplyTarget(const std::string& target, bool persist) {
+    activeTarget_ = target;
+    if (auto project = GetCoderBox().GetActiveProject()) {
+        project->cmake.activeTarget = target;
+    }
+    if (!target.empty()) SetStatus("Target: " + target);
+    if (persist) SaveProjectSettings();
+}
+
+void UCCoderBoxApplication::PopulateTargetDropdown(const std::vector<std::string>& targets,
+                                                   const std::string& selected) {
+    if (!targetDropdown_) return;
+
+    targetDropdown_->ClearItems();
+    for (const auto& t : targets) targetDropdown_->AddItem(t);
+
+    // Wire selection to the live item text. (The toolbar builder's helper
+    // captures a copy of the initial item list, which would go stale every time
+    // we rebuild this list per project — so we own the handler here instead.)
+    targetDropdown_->onSelectionChanged =
+        [this](int /*idx*/, const DropdownItem& item) {
+            ApplyTarget(item.text, /*persist*/true);
+        };
+
+    if (targets.empty()) {
+        ApplyTarget("", /*persist*/false);
+        return;
+    }
+
+    // Prefer the requested selection; fall back to the first target.
+    int selIdx = 0;
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (targets[i] == selected) { selIdx = static_cast<int>(i); break; }
+    }
+    targetDropdown_->SetSelectedIndex(selIdx, /*runNotifications*/false);
+    ApplyTarget(targets[selIdx], /*persist*/false);
+}
+
+void UCCoderBoxApplication::RefreshBuildConfigUI() {
+    auto project = GetCoderBox().GetActiveProject();
+
+    // No CMake project -> nothing to build with these selectors; clear targets.
+    if (!project || !project->cmake.enabled) {
+        PopulateTargetDropdown({}, "");
+        return;
+    }
+
+    // Restore persisted selections (may be empty on first open).
+    std::string savedConfig, savedTarget;
+    LoadProjectSettings(savedConfig, savedTarget);
+
+    // Build configuration: default Debug when nothing was saved.
+    ApplyBuildConfig(savedConfig.empty() ? "Debug" : savedConfig, /*persist*/false);
+
+    // CMake targets: prefer the saved target, then the parser's default
+    // (cmake.activeTarget), then the first available target.
+    std::vector<std::string> targets = project->GetCMakeTargetNames();
+    std::string target = !savedTarget.empty() ? savedTarget : project->cmake.activeTarget;
+    PopulateTargetDropdown(targets, target);
+
+    // Write a baseline settings file so .CoderBox exists with the resolved
+    // state, even before the user touches a dropdown.
+    SaveProjectSettings();
 }
 
 // ===== FACTORY =====

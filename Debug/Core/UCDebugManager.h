@@ -162,6 +162,7 @@ public:
     EvaluationResult Evaluate(const std::string& expression);
     bool SetVariable(const std::string& name, const std::string& value);
     std::vector<Variable> ExpandVariable(int variablesReference);
+    void ResetVariableObjects();
     
     // =========================================================================
     // REGISTERS & MEMORY
@@ -211,9 +212,10 @@ public:
     std::function<void(StopReason, const SourceLocation&)> onTargetStop;
     std::function<void()> onTargetContinue;
     std::function<void(const Breakpoint&)> onBreakpointHit;
-    std::function<void(const std::string&)> onOutput;
+    std::function<void(const std::string&)> onOutput;          // GDB console/log streams
+    std::function<void(const std::string&)> onProgramOutput;   // inferior (program) stdout
     std::function<void(const std::string&)> onError;
-    
+
 private:
     UCDebugManager();
     ~UCDebugManager();

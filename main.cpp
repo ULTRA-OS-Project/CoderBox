@@ -6,6 +6,9 @@
 
 #include "CoderBox.h"                // Business logic layer
 #include "UI/UCCoderBox_Core.h"      // UI layer
+#ifdef CODERBOX_DEBUGGER_ENABLED
+#include "Debug/Core/UCDebugManager.h"   // GDB debugger backend
+#endif
 #include <iostream>
 #include <string>
 #include <filesystem>
@@ -166,7 +169,51 @@ int main(int argc, char* argv[]) {
             ui->WriteApplicationOutput("\n[Exited " + std::to_string(exitCode) + "]\n");
         });
     };
-    
+
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // Initialize the GDB debugger backend and marshal all of its callbacks onto
+    // the UI thread (the GDB plugin fires them from its own worker thread, so
+    // touching widgets directly would be unsafe).
+    GetDebugManager().Initialize(DebugManagerConfig::Default());
+
+    auto& dbg = GetDebugManager();
+    dbg.onStateChange = [ui](DebugSessionState /*oldS*/, DebugSessionState newS) {
+        ui->PostToUIThread([ui, newS] { ui->OnDebugStateChanged(newS); });
+    };
+    dbg.onTargetStop = [ui](StopReason reason, const SourceLocation& loc) {
+        ui->PostToUIThread([ui, reason, loc] { ui->OnDebugStopped(reason, loc); });
+    };
+    dbg.onTargetContinue = [ui] {
+        ui->PostToUIThread([ui] { ui->OnDebugContinued(); });
+    };
+    dbg.onOutput = [ui](const std::string& s) {
+        ui->PostToUIThread([ui, s] { ui->WriteDebugConsole(s); });
+    };
+    // Inferior (debugged program) stdout → Application tab. Don't steal the
+    // active tab on every line (it would fight the Debug tab during a session);
+    // the output accumulates in Application for the user to view.
+    dbg.onProgramOutput = [ui](const std::string& s) {
+        ui->PostToUIThread([ui, s] { ui->WriteApplicationOutput(s); });
+    };
+    dbg.onError = [ui](const std::string& s) {
+        ui->PostToUIThread([ui, s] { ui->WriteDebugConsole("[debug] " + s + "\n"); });
+    };
+
+    // BuildDebug builds first; this flag makes the build-complete handler launch
+    // the debug session on success. Captured by reference into both lambdas below.
+    static bool debugRequested = false;
+    GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
+        ui->PostToUIThread([ui, result] {
+            ui->SetErrorCounts(result.errorCount, result.warningCount);
+            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+            if (debugRequested) {
+                debugRequested = false;
+                if (result.success) ui->StartDebugSession();
+            }
+        });
+    };
+#endif
+
     // Connect UI commands to business logic
     app->onCommand = [ui](CoderBoxCommand cmd) {
         switch (cmd) {
@@ -191,6 +238,25 @@ int main(int argc, char* argv[]) {
             case CoderBoxCommand::BuildStop:
                 GetCoderBox().CancelBuild();
                 GetCoderBox().Stop();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+                if (GetDebugManager().IsDebugging()) GetDebugManager().StopDebugging();
+#endif
+                break;
+            case CoderBoxCommand::BuildDebug:
+#ifdef CODERBOX_DEBUGGER_ENABLED
+                // The Debug button is a toggle: stop a live session, otherwise
+                // build then launch the debugger.
+                if (GetDebugManager().IsDebugging()) {
+                    GetDebugManager().StopDebugging();
+                } else {
+                    ui->SaveAllFiles();
+                    ui->ClearOutput();
+                    debugRequested = true;
+                    GetCoderBox().Build();   // StartDebugSession() runs in onBuildComplete on success
+                }
+#else
+                ui->SetStatus("Debugger not available in this build");
+#endif
                 break;
             default:
                 // Other commands handled by UI layer
@@ -232,6 +298,9 @@ int main(int argc, char* argv[]) {
 
     // Step 6: Shutdown — persist session before the UI object goes away.
     app->SaveSession();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    GetDebugManager().Shutdown();
+#endif
     GetCoderBox().Shutdown();
     
     std::cout << "\nCoderBox terminated with code: " << result << std::endl;

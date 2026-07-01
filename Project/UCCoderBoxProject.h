@@ -186,6 +186,19 @@ public:
      */
     BuildConfiguration& GetActiveConfiguration();
     const BuildConfiguration& GetActiveConfiguration() const;
+
+    /**
+     * @brief Best-effort absolute path to the buildable executable for the
+     *        active configuration.
+     *
+     * For CMake projects the binary lands under the per-config CMake build
+     * directory (cmake-build-debug / cmake-build-release), named after the
+     * active target; subdirectories are searched as CMake may nest the output.
+     * For non-CMake projects it falls back to the active configuration's
+     * output directory + name. Used by the build, run, and debug launchers so
+     * all three agree on where the executable lives.
+     */
+    std::string ResolveExecutablePath() const;
     
     /**
      * @brief Add a new build configuration

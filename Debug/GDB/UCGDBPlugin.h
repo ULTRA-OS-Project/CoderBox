@@ -11,6 +11,7 @@
 #include <thread>
 #include <queue>
 #include <condition_variable>
+#include <future>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -130,7 +131,7 @@ public:
     // =========================================================================
     
     std::vector<StackFrame> GetCallStack(int maxFrames = 100) override;
-    std::vector<StackFrame> GetCallStack(int threadId, int maxFrames = 100) override;
+    std::vector<StackFrame> GetCallStack(int threadId, int maxFrames) override;
     bool SwitchFrame(int frameLevel) override;
     StackFrame GetCurrentFrame() override;
     
@@ -145,7 +146,8 @@ public:
     EvaluationResult Evaluate(const std::string& expression, EvaluationContext context) override;
     bool SetVariable(const std::string& name, const std::string& value) override;
     std::vector<Variable> ExpandVariable(int variablesReference) override;
-    
+    void ResetVariableObjects() override;
+
     // =========================================================================
     // REGISTERS
     // =========================================================================
@@ -200,7 +202,14 @@ private:
     Breakpoint ParseBreakpointResult(const GDBMIRecord& record);
     StackFrame ParseFrameResult(const std::map<std::string, GDBMIValue>& frame);
     Variable ParseVariableResult(const std::map<std::string, GDBMIValue>& var);
+    Variable ParseVarObjChild(const std::map<std::string, GDBMIValue>& child);
+    // List a varobj's children, flattening GDB's synthetic public/protected/
+    // private access-specifier groups so members appear directly (CLion-style).
+    std::vector<Variable> ListVarObjChildren(const std::string& varObjName);
     ThreadInfo ParseThreadResult(const std::map<std::string, GDBMIValue>& thread);
+
+    // Fill in a Variable's category/pointer/reference flags from its type string.
+    void AssignCategory(Variable& v);
     
     // State management
     void SetState(DebugSessionState newState);

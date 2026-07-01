@@ -6,7 +6,7 @@
 
 #include "UCDebugManager.h"
 #include "../GDB/UCGDBPlugin.h"
-#include "../LLDB/UCLLDBPlugin.h"
+// LLDB plugin is out of scope this iteration (see plan); only GDB is registered.
 #include <iostream>
 #include <algorithm>
 
@@ -84,19 +84,44 @@ bool UCDebugManager::Initialize(const DebugManagerConfig& config) {
 
 void UCDebugManager::Shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
-    
+
     if (!initialized_) return;
-    
-    // Stop any active session
-    if (activeDebugger_ && activeDebugger_->IsSessionActive()) {
-        activeDebugger_->Terminate();
+
+    // Detach our own callbacks (which marshal into the UI app) so nothing fires
+    // into it during/after teardown.
+    onDebugEvent = nullptr;
+    onStateChange = nullptr;
+    onTargetStop = nullptr;
+    onTargetContinue = nullptr;
+    onBreakpointHit = nullptr;
+    onOutput = nullptr;
+    onProgramOutput = nullptr;
+    onError = nullptr;
+
+    // Stop any active session and detach the plugin's callbacks.
+    if (activeDebugger_) {
+        if (activeDebugger_->IsSessionActive()) {
+            activeDebugger_->Terminate();
+        }
+        activeDebugger_->onStateChange = nullptr;
+        activeDebugger_->onTargetStop = nullptr;
+        activeDebugger_->onBreakpointHit = nullptr;
+        activeDebugger_->onOutput = nullptr;
+        activeDebugger_->onProgramOutput = nullptr;
+        activeDebugger_->onBeforeRun = nullptr;
+        activeDebugger_->onError = nullptr;
     }
-    
+
     activeDebugger_.reset();
     currentProject_.reset();
-    
+
+    // Release the plugins now, while the app still exists — otherwise the static
+    // registry singleton destroys them at process exit (after the app is gone),
+    // and a plugin's ~ -> Terminate -> callbacks would touch the dead app.
+    UCDebuggerPluginRegistry::Instance().ClearPlugins();
+
     initialized_ = false;
-    
+
     std::cout << "[DebugManager] Shutdown complete" << std::endl;
 }
 
@@ -148,16 +173,15 @@ bool UCDebugManager::StartDebugging(const DebugLaunchConfig& config) {
     std::cout << "[DebugManager] Starting debug session with "
               << activeDebugger_->GetDebuggerName() << std::endl;
     
-    // Launch
+    // Launch. Breakpoints are synced via the onBeforeRun hook (set up in
+    // SetupDebuggerCallbacks) — i.e. while the program is loaded but not yet
+    // running — so they bind before the target starts.
     if (!activeDebugger_->Launch(config)) {
         std::cerr << "[DebugManager] Failed to launch debugger" << std::endl;
         HandleError("Failed to launch debugger.");
         return false;
     }
-    
-    // Sync breakpoints
-    breakpointManager_.SyncToDebugger(activeDebugger_.get());
-    
+
     return true;
 }
 
@@ -574,6 +598,11 @@ std::vector<Variable> UCDebugManager::ExpandVariable(int variablesReference) {
     return activeDebugger_->ExpandVariable(variablesReference);
 }
 
+void UCDebugManager::ResetVariableObjects() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (activeDebugger_) activeDebugger_->ResetVariableObjects();
+}
+
 // ============================================================================
 // REGISTERS & MEMORY
 // ============================================================================
@@ -669,9 +698,19 @@ void UCDebugManager::SetupDebuggerCallbacks() {
     activeDebugger_->onOutput = [this](const std::string& output) {
         HandleOutput(output);
     };
-    
+
+    activeDebugger_->onProgramOutput = [this](const std::string& output) {
+        if (onProgramOutput) onProgramOutput(output);
+    };
+
     activeDebugger_->onError = [this](const std::string& error) {
         HandleError(error);
+    };
+
+    // Insert user breakpoints just before the target starts (the plugin invokes
+    // this after loading the program but before -exec-run), so they bind.
+    activeDebugger_->onBeforeRun = [this]() {
+        breakpointManager_.SyncToDebugger(activeDebugger_.get());
     };
 }
 
@@ -766,17 +805,8 @@ void RegisterBuiltInDebuggerPlugins() {
         std::cout << " [Not Available]";
     }
     std::cout << std::endl;
-    
-    // Register LLDB plugin
-    auto lldbPlugin = std::make_shared<UCLLDBPlugin>();
-    registry.RegisterPlugin(lldbPlugin);
-    std::cout << "  - Registered LLDB plugin";
-    if (lldbPlugin->IsAvailable()) {
-        std::cout << " [Available: " << lldbPlugin->GetDebuggerVersion() << "]";
-    } else {
-        std::cout << " [Not Available]";
-    }
-    std::cout << std::endl;
+
+    // LLDB plugin registration intentionally omitted this iteration (GDB-only scope).
 }
 
 } // namespace CoderBox

@@ -158,6 +158,7 @@ endif()
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
     UI/UltraCanvasSearchBar.cpp
+    UI/UCCoderBoxTextArea.cpp
     CoderBox.cpp
     main.cpp
 )
@@ -166,6 +167,7 @@ set(CODERBOX_CORE_HEADERS
     CoderBox.h
     UI/UCCoderBox_Core.h
     UI/UltraCanvasSearchBar.h
+    UI/UCCoderBoxTextArea.h
 )
 
 # Project management sources
@@ -289,6 +291,42 @@ set(CODERBOX_EDITOR_HEADERS
     # Editor/UCIDEEditor.h
 )
 
+# Debugger subsystem (GDB-only this iteration). The Debug/ tree also contains
+# out-of-scope code (LLDB, DAP, registers/memory/disassembly, etc.) which is
+# intentionally NOT listed here.
+option(CODERBOX_ENABLE_DEBUGGER "Build the GDB debugger subsystem" ON)
+set(CODERBOX_DEBUG_SOURCES "")
+set(CODERBOX_DEBUG_HEADERS "")
+if(CODERBOX_ENABLE_DEBUGGER)
+    list(APPEND CODERBOX_DEBUG_SOURCES
+        Debug/Core/UCDebugManager.cpp
+        Debug/Breakpoints/UCBreakpointManager.cpp
+        Debug/Breakpoints/UCWatchManager.cpp
+        Debug/GDB/UCGDBProcess.cpp
+        Debug/GDB/UCGDBMIParser.cpp
+        Debug/GDB/UCGDBPlugin.cpp
+        Debug/GDB/UCGDBPluginCommands.cpp
+        Debug/GDB/UCGDBPluginInspection.cpp
+        UI/UCDebugView.cpp
+    )
+    list(APPEND CODERBOX_DEBUG_HEADERS
+        Debug/Core/IUCDebuggerPlugin.h
+        Debug/Core/UCDebuggerPluginRegistry.h
+        Debug/Core/UCDebugManager.h
+        Debug/Breakpoints/UCBreakpointManager.h
+        Debug/Breakpoints/UCWatchManager.h
+        Debug/GDB/UCGDBPlugin.h
+        Debug/GDB/UCGDBProcess.h
+        Debug/GDB/UCGDBMIParser.h
+        Debug/Types/UCDebugEnums.h
+        Debug/Types/UCDebugStructs.h
+        Debug/Types/UCDebugForward.h
+        Debug/Stack/UCStackFrame.h
+        UI/UCDebugView.h
+    )
+    add_compile_definitions(CODERBOX_DEBUGGER_ENABLED)
+endif()
+
 # ============================================================================
 # COMBINE ALL SOURCES
 # ============================================================================
@@ -301,6 +339,7 @@ set(CODERBOX_ALL_SOURCES
     ${CODERBOX_CMAKE_SOURCES}
     ${CODERBOX_UI_SOURCES}
     ${CODERBOX_EDITOR_SOURCES}
+    ${CODERBOX_DEBUG_SOURCES}
 )
 
 set(CODERBOX_ALL_HEADERS
@@ -311,6 +350,7 @@ set(CODERBOX_ALL_HEADERS
     ${CODERBOX_CMAKE_HEADERS}
     ${CODERBOX_UI_HEADERS}
     ${CODERBOX_EDITOR_HEADERS}
+    ${CODERBOX_DEBUG_HEADERS}
 )
 
 # ============================================================================

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <array>
 #include <filesystem>
+#include <thread>
 
 // Platform-specific includes
 #ifdef _WIN32
@@ -25,6 +26,14 @@
 
 namespace UltraCanvas {
 namespace CoderBox {
+
+// Number of parallel compiler jobs to pass to `cmake --build -j`. Leaves one
+// core free so the IDE/desktop stays responsive; floors at 1 on single-core
+// machines (and when hardware_concurrency() can't determine the count).
+static int ComputeBuildJobs() {
+    unsigned hc = std::thread::hardware_concurrency();
+    return (hc >= 2) ? static_cast<int>(hc - 1) : 1;
+}
 
 // ============================================================================
 // UCBUILDMANAGER IMPLEMENTATION
@@ -327,8 +336,10 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
         args.push_back(targetName);
     }
 
-    // Add parallel jobs
+    // Add parallel jobs (capped at CPU cores - 1 so we don't spawn an
+    // unbounded number of compiler processes; a bare "-j" means unlimited).
     args.push_back("-j");
+    args.push_back(std::to_string(ComputeBuildJobs()));
 
     // Execute cmake --build
     int exitCode = ExecuteProcess(
@@ -353,12 +364,12 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
     result.rawOutput = buildOutput.GetRawOutputString();
     result.buildTimeSeconds = buildTime;
 
-    // Report where the binary landed. CMake places executables for single-
-    // config generators (Make/Ninja) at <buildDir>/<target>. Multi-config
-    // generators aren't expected on Linux.
-    if (result.success && !targetName.empty()) {
-        std::string binPath = project->rootDirectory + "/" +
-                              project->cmake.buildDirectory + "/" + targetName;
+    // Report where the binary landed. ResolveExecutablePath() looks under the
+    // active config's CMake build directory (cmake-build-debug/release) and
+    // searches subdirectories, so the run/debug launchers can reuse the exact
+    // same path instead of guessing.
+    if (result.success) {
+        std::string binPath = project->ResolveExecutablePath();
         if (std::filesystem::exists(binPath)) {
             result.outputFile = binPath;
             if (onOutputLine) onOutputLine("Output: " + binPath + "\n");

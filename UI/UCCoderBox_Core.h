@@ -15,6 +15,9 @@
 #include "UltraCanvasCommonTypes.h"
 #include "UltraCanvasSearchBar.h"  // SearchBarMode + UltraCanvasSearchBar
 #include "../Build/IUCCompilerPlugin.h"  // OutputTabType, CompilerMessage
+#ifdef CODERBOX_DEBUGGER_ENABLED
+#include "../Debug/Types/UCDebugStructs.h"  // DebugSessionState, StopReason, SourceLocation
+#endif
 
 #include <string>
 #include <vector>
@@ -27,6 +30,8 @@ namespace UltraCanvas {
 namespace CoderBox {
 
 class UCCoderBoxProject;
+class UCDebugView;
+class UCCoderBoxTextArea;
 
 // ===== MENU/TOOLBAR COMMAND IDS =====
 enum class CoderBoxCommand {
@@ -97,7 +102,7 @@ struct EditorTabInfo {
     bool isModified = false;   // user has typed since last save/load
     bool isSaved    = true;    // file is in sync with disk
     bool isNew      = false;   // File>New File buffer, never written to disk
-    std::shared_ptr<UltraCanvasTextArea> editor;
+    std::shared_ptr<UCCoderBoxTextArea> editor;
 };
 
 // ===== MAIN APPLICATION =====
@@ -114,7 +119,9 @@ public:
 
     // File/project
     void OpenProject(const std::string& projectPath);
-    void OpenFile(const std::string& filePath);
+    // Opens (or activates if already open) the file and returns its editor, or
+    // nullptr if it can't be opened.
+    std::shared_ptr<UCCoderBoxTextArea> OpenFile(const std::string& filePath);
     void SaveCurrentFile();
     void SaveAllFiles();
 
@@ -138,6 +145,17 @@ public:
     // Wakes the event loop so the task is processed promptly.
     void PostToUIThread(std::function<void()> task);
 
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // Debugger integration. StartDebugSession launches the built binary under
+    // GDB; the On* handlers are invoked (on the UI thread) from UCDebugManager
+    // callbacks marshaled in main.cpp.
+    void StartDebugSession();
+    void OnDebugStateChanged(DebugSessionState state);
+    void OnDebugStopped(StopReason reason, const SourceLocation& loc);
+    void OnDebugContinued();
+    void WriteDebugConsole(const std::string& text);  // GDB/program output → Application tab
+#endif
+
     // Session persistence — last opened folder + open editor tabs + active tab.
     // Saved to ~/.config/coderbox/session.json on every state change and on
     // shutdown; restored at next launch when no CLI path is given.
@@ -153,6 +171,15 @@ private:
     void CreateMenuBar();
     void CreateToolbar();
     void CreateLayout();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    void WireDebugView();                                   // toolbar + frame-selection callbacks
+    void InstallDebugHotkeys();         // window-global F7/F8/Shift+F8/F9/Shift+F9
+    void HotkeyStartOrRestartDebug();   // Shift+F9
+    void ToggleBreakpointAt(const std::string& filePath, int line);  // gutter click
+    void RefreshEditorBreakpoints(const std::string& filePath);      // sync dots from manager
+    void SetExecutionLineOn(const std::shared_ptr<UCCoderBoxTextArea>& ed, int line);  // current-line marker
+    void ClearExecutionLine();
+#endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);
     std::shared_ptr<UltraCanvasTextArea> MakeOutputArea();
@@ -162,7 +189,13 @@ private:
     // Click-to-navigate from output console.
     bool ParseErrorLocation(const std::string& line,
                             std::string& file, int& ln, int& col) const;
-    void NavigateToLocation(const std::string& file, int ln, int col);
+    // Opens/activates the file, scrolls to ln:col, and returns the editor (or
+    // nullptr). Falls back to matching an already-open editor by filename when
+    // the path can't be resolved (e.g. GDB reported only a basename).
+    std::shared_ptr<UCCoderBoxTextArea> NavigateToLocation(const std::string& file, int ln, int col);
+    // Absolutize a (possibly project-relative) source path so it matches the
+    // keys used in openEditors. Used by navigation and by debug markers.
+    std::string ResolveSourcePath(const std::string& file) const;
 
     // Per-tab tooltip + state-coloured marker. Mirrors Texter's
     // FormatFullTabTooltip / UpdateTabBadge.
@@ -176,6 +209,25 @@ private:
     // Session helpers.
     std::string GetSessionFilePath() const;
     bool sessionRestoring = false;   // suppress SaveSession() during LoadSession()
+
+    // ----- Build config + CMake target selectors -----
+    // The two toolbar dropdowns ("config" = Debug/Release, "target" = CMake
+    // target) drive the build via the active project's CMakeSettings. Their
+    // state is persisted per-project in <projectRoot>/.CoderBox/settings.json.
+    // Called after a project opens: repopulate the target list and restore the
+    // saved config/target (or fall back to defaults), syncing both into the
+    // active project so Build/Run use them.
+    void RefreshBuildConfigUI();
+    void PopulateTargetDropdown(const std::vector<std::string>& targets,
+                                const std::string& selected);
+    // Apply a selection into the active project (+ dropdown reflection). When
+    // persist is true, also rewrite the .CoderBox settings file.
+    void ApplyBuildConfig(const std::string& config, bool persist);
+    void ApplyTarget(const std::string& target, bool persist);
+    std::string GetProjectSettingsDir() const;   // <projectRoot>/.CoderBox
+    std::string GetProjectSettingsPath() const;  // .../settings.json
+    void SaveProjectSettings() const;
+    bool LoadProjectSettings(std::string& config, std::string& target) const;
 
     // ----- Find / Replace search bars -----
     // Build one overlay bar wired to a fixed TabbedContainer; its callbacks resolve
@@ -210,8 +262,13 @@ private:
     std::shared_ptr<UltraCanvasWindow> mainWindow;
     std::shared_ptr<UltraCanvasMenu> menuBar;
     std::shared_ptr<UltraCanvasToolbar> toolbar;
-    std::shared_ptr<UltraCanvasSplitPane> mainHorizontalSplit;
-    std::shared_ptr<UltraCanvasSplitPane> editorVerticalSplit;
+    std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles label Debug<->Stop
+    std::shared_ptr<UltraCanvasDropdown> configDropdown_;  // Debug / Release
+    std::shared_ptr<UltraCanvasDropdown> targetDropdown_;  // CMake target
+    std::string buildConfig_ = "Debug";   // current build configuration
+    std::string activeTarget_;            // current CMake target name
+    std::shared_ptr<UltraCanvasSplitPane> mainVerticalSplit;    // outer: [tree|editor] over output
+    std::shared_ptr<UltraCanvasSplitPane> mainHorizontalSplit;  // inner top: tree | editor
     std::shared_ptr<UltraCanvasTreeView> projectTree;
     std::shared_ptr<UltraCanvasTabbedContainer> editorTabs;
     std::shared_ptr<UltraCanvasTabbedContainer> outputConsole;
@@ -236,7 +293,14 @@ private:
     std::shared_ptr<UltraCanvasTextArea> warningsOutput;
     std::shared_ptr<UltraCanvasTextArea> messagesOutput;
     std::shared_ptr<UltraCanvasTextArea> applicationOutput;
-    std::shared_ptr<UltraCanvasTextArea> debugTabOutput;
+    std::shared_ptr<UltraCanvasTextArea> debugTabOutput;   // fallback when debugger disabled
+
+    int debugTabIndex = -1;   // index of the "Debug" tab in outputConsole
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    std::shared_ptr<UCDebugView> debugView;
+    std::weak_ptr<UCCoderBoxTextArea> execMarkerEditor_;  // editor showing the exec-line marker
+    int autoStepOutCount_ = 0;   // step-filter guard: auto step-outs of source-less frames
+#endif
 
     std::map<std::string, EditorTabInfo> openEditors;
     std::vector<std::string> tabFilePaths;   // tab index → file path (insertion order)

@@ -463,10 +463,9 @@ void CoderBox::Run() {
     if (!lastBuildResult.outputFile.empty()) {
         outputPath = lastBuildResult.outputFile;
     } else {
-        auto& buildConfig = activeProject->GetActiveConfiguration();
-        outputPath = activeProject->rootDirectory + "/" +
-                     buildConfig.outputDirectory + "/" +
-                     buildConfig.outputName;
+        // Config-aware fallback shared with the debug launcher: for CMake
+        // projects this resolves under cmake-build-debug / cmake-build-release.
+        outputPath = activeProject->ResolveExecutablePath();
     }
 
     std::cout << "[CoderBox] Running: " << outputPath << std::endl;

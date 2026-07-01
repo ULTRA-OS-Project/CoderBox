@@ -11,6 +11,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cctype>
+#include <thread>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -868,12 +869,14 @@ int UCCMakeBuildRunner::Build(const std::string& buildDir,
         args.push_back(config);
     }
     
-    if (jobs > 0) {
-        args.push_back("-j");
-        args.push_back(std::to_string(jobs));
-    } else {
-        args.push_back("-j");
+    if (jobs <= 0) {
+        // Auto: leave one core free (floor 1). A bare "-j" would mean unlimited
+        // parallel jobs, spawning far more compilers than the machine has cores.
+        unsigned hc = std::thread::hardware_concurrency();
+        jobs = (hc >= 2) ? static_cast<int>(hc - 1) : 1;
     }
+    args.push_back("-j");
+    args.push_back(std::to_string(jobs));
     
     return ExecuteCMake(args, buildDir);
 }

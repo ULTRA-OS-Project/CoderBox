@@ -340,44 +340,57 @@ GDBMIList UCGDBMIParser::ParseList(const std::string& str, size_t& pos) {
     
     while (pos < str.size()) {
         SkipWhitespace(str, pos);
-        
+        if (pos >= str.size()) break;
+
         if (str[pos] == ']') {
             pos++;
             break;
         }
-        
-        // Check if this is a result (key=value) or just a value
-        size_t lookAhead = pos;
-        while (lookAhead < str.size() && str[lookAhead] != '=' && 
-               str[lookAhead] != ',' && str[lookAhead] != ']') {
-            lookAhead++;
-        }
-        
-        if (lookAhead < str.size() && str[lookAhead] == '=') {
-            // It's a tuple element
-            GDBMIValue tupleVal;
-            tupleVal.type = GDBMIValue::Type::Tuple;
-            
-            std::string key;
-            while (pos < str.size() && str[pos] != '=') {
-                key += str[pos++];
-            }
-            pos++; // skip '='
-            
-            tupleVal.tupleValue[key] = ParseValue(str, pos);
-            list.push_back(tupleVal);
-        } else {
-            // Just a value
+
+        size_t before = pos;   // progress guard against malformed input
+
+        // A tuple/list/string element is a plain value — parse it directly so
+        // the braces/brackets are consumed (e.g. ranges=[{from="..",to=".."}]).
+        if (str[pos] == '{' || str[pos] == '[' || str[pos] == '"') {
             list.push_back(ParseValue(str, pos));
+        } else {
+            // Otherwise it is either a "key=value" result element or a bare value.
+            size_t lookAhead = pos;
+            while (lookAhead < str.size() && str[lookAhead] != '=' &&
+                   str[lookAhead] != ',' && str[lookAhead] != ']') {
+                lookAhead++;
+            }
+
+            if (lookAhead < str.size() && str[lookAhead] == '=') {
+                GDBMIValue tupleVal;
+                tupleVal.type = GDBMIValue::Type::Tuple;
+
+                std::string key;
+                while (pos < str.size() && str[pos] != '=') {
+                    key += str[pos++];
+                }
+                pos++; // skip '='
+
+                tupleVal.tupleValue[key] = ParseValue(str, pos);
+                list.push_back(tupleVal);
+            } else {
+                list.push_back(ParseValue(str, pos));
+            }
         }
-        
+
         SkipWhitespace(str, pos);
-        
+
         if (pos < str.size() && str[pos] == ',') {
             pos++;
+        } else if (pos < str.size() && str[pos] == ']') {
+            pos++;
+            break;
+        } else if (pos == before) {
+            // Could not consume anything — bail out rather than spin forever.
+            break;
         }
     }
-    
+
     return list;
 }
 

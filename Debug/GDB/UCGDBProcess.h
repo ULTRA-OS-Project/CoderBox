@@ -72,7 +72,7 @@ private:
     
     // Output buffering
     std::queue<std::string> outputQueue_;
-    std::mutex outputMutex_;
+    mutable std::mutex outputMutex_;  // mutable: HasOutput() is const
     std::condition_variable outputCv_;
     
     // Threads

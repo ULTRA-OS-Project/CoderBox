@@ -50,6 +50,25 @@ UCGDBPlugin::UCGDBPlugin(const GDBPluginConfig& config)
 }
 
 UCGDBPlugin::~UCGDBPlugin() {
+    // Detach every callback BEFORE tearing down. The plugin is owned by a static
+    // registry singleton, so it can be destroyed at process exit — after the UI
+    // app is already gone. Terminate() -> SetState() would otherwise fire
+    // onStateChange into a destroyed object (pure-virtual crash).
+    onStateChange = nullptr;
+    onTargetStop = nullptr;
+    onTargetContinue = nullptr;
+    onBreakpointHit = nullptr;
+    onBreakpointChange = nullptr;
+    onOutput = nullptr;
+    onProgramOutput = nullptr;
+    onBeforeRun = nullptr;
+    onError = nullptr;
+    onException = nullptr;
+    onThreadCreate = nullptr;
+    onThreadExit = nullptr;
+    onModuleLoad = nullptr;
+    onModuleUnload = nullptr;
+    onDebugEvent = nullptr;
     Terminate();
 }
 
@@ -106,25 +125,32 @@ std::vector<std::string> UCGDBPlugin::GetSupportedExtensions() const {
 // ============================================================================
 
 bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
-    if (state_ != DebugSessionState::Inactive) {
+    // Reject only while a session is genuinely in progress. After a previous
+    // session ended (Terminated / ErrorState / Inactive) a relaunch is allowed —
+    // Cleanup() below resets the process, output thread, and pending commands so
+    // a fresh session can start without restarting the whole IDE.
+    if (state_ == DebugSessionState::Starting ||
+        state_ == DebugSessionState::Stopping ||
+        IsSessionActive()) {
         return false;
     }
-    
+
     if (!available_) {
         if (onError) onError("GDB not available");
         return false;
     }
-    
+
+    Cleanup();   // idempotent: tear down any leftover state from a prior session
+
     SetState(DebugSessionState::Starting);
-    
+
     // Start GDB process
     process_ = std::make_unique<UCGDBProcess>();
     
+    // NOTE: async mode is an MI runtime setting ("-gdb-set mi-async on"), not a
+    // GDB command-line flag — passing "--async" makes GDB exit immediately.
     std::vector<std::string> gdbArgs = config_.gdbArgs;
-    if (config_.asyncMode) {
-        gdbArgs.push_back("--async");
-    }
-    
+
     if (!process_->Start(gdbPath_, gdbArgs)) {
         SetState(DebugSessionState::ErrorState);
         if (onError) onError("Failed to start GDB");
@@ -143,10 +169,16 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
     process_->onExit = [this](int code) {
         SetState(DebugSessionState::Terminated);
     };
-    
+
+    // Start the output-processing thread NOW, before any SendCommand: it is what
+    // matches GDB's result records to pending commands. Starting it later would
+    // make every setup command below time out.
+    stopOutputThread_ = false;
+    outputThread_ = std::thread(&UCGDBPlugin::ProcessOutput, this);
+
     // Wait for initial prompt
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    
+
     // Set executable
     if (!config.executablePath.empty()) {
         std::string cmd = "-file-exec-and-symbols \"" + 
@@ -180,18 +212,29 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
         SendCommand("-enable-pretty-printing");
     }
     
-    // Set non-stop mode if async
+    // Enable background execution (all-stop async) so the target runs without
+    // blocking the MI channel and *stopped events flow to the output thread.
+    // This is the modern spelling; "target-async" is a deprecated alias and
+    // "non-stop" is intentionally left off (all-stop keeps stepping simple).
     if (config_.asyncMode) {
-        SendCommand("-gdb-set non-stop on");
-        SendCommand("-gdb-set target-async on");
+        SendCommand("-gdb-set mi-async on");
     }
-    
+
+    // Run the inferior directly (no intermediate shell). With GDB's stdio wired
+    // to pipes, the default "startup-with-shell on" can leave the inferior wedged
+    // before it ever reaches main, so -exec-run never reports back.
+    SendCommand("-gdb-set startup-with-shell off");
+
     // Start the program
     if (config.stopOnEntry) {
         // Set temporary breakpoint at main
         SendCommand("-break-insert -t main");
     }
-    
+
+    // Insert user breakpoints now — the program is loaded but not yet running, so
+    // they bind reliably (inserting them after -exec-run races with the target).
+    if (onBeforeRun) onBeforeRun();
+
     GDBMIRecord runResult = SendCommand("-exec-run");
     if (runResult.IsError()) {
         if (onError) onError("Failed to start program: " + runResult.GetError());
@@ -200,11 +243,7 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
     
     SetState(DebugSessionState::Running);
     sessionActive = true;
-    
-    // Start output processing thread
-    stopOutputThread_ = false;
-    outputThread_ = std::thread(&UCGDBPlugin::ProcessOutput, this);
-    
+
     return true;
 }
 
