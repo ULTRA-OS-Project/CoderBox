@@ -217,12 +217,12 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddButton("undo",   "Undo",        NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo))
         .AddButton("redo",   "Redo",        NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo))
         .AddSeparator()
-        .AddButton("build", "Build", "", cmd(CoderBoxCommand::BuildBuild))
-        .AddButton("buildrun", "Build & Run", "", cmd(CoderBoxCommand::BuildRun))
+        .AddButton("build", "Build", NormalizePath(GetResourcesDir() + "media/icons/hammer.svg"), cmd(CoderBoxCommand::BuildBuild))
+        .AddButton("buildrun", "Build & Run", NormalizePath(GetResourcesDir() + "media/icons/play.svg"), cmd(CoderBoxCommand::BuildRun))
         // No standalone Stop button: the Debug button doubles as start/stop for a
         // debug session (label toggles Debug<->Stop). Build/run cancel stays on
         // the Run ▸ Stop menu item (Shift+F5).
-        .AddButton("debug",  "Debug",       "", cmd(CoderBoxCommand::BuildDebug))
+        .AddButton("debug",  "Debug",       NormalizePath(GetResourcesDir() + "media/icons/bug.svg"), cmd(CoderBoxCommand::BuildDebug))
         .AddSeparator()
         // Config: static Debug/Release choice — items never change, so the
         // builder's string mapping is safe here. Target items are populated
@@ -733,8 +733,12 @@ void UCCoderBoxApplication::InstallDebugHotkeys() {
             if (e.type != UCEventType::KeyDown) return false;
             const bool plain     = !e.ctrl && !e.alt && !e.meta && !e.shift;
             const bool shiftOnly =  e.shift && !e.ctrl && !e.alt && !e.meta;
+            const bool ctrlOnly =  !e.shift && e.ctrl && !e.alt && !e.meta;
             auto& dbg = GetDebugManager();
             switch (e.virtualKey) {
+                case UCKeys::F2:
+                    if (ctrlOnly) { dbg.StopDebugging(); return true; }
+                    break;
                 case UCKeys::F7:
                     if (plain && dbg.IsDebugging()) { dbg.StepInto(); return true; }
                     break;
@@ -844,6 +848,11 @@ void UCCoderBoxApplication::OnDebugStopped(StopReason reason, const SourceLocati
         auto ed = NavigateToLocation(where->filePath, where->line, where->column);
         if (ed) SetExecutionLineOn(ed, where->line);
     }
+
+    // Bring the IDE to the foreground on every pause so the user can act on it —
+    // the debugged program or its terminal may otherwise be holding focus.
+    if (mainWindow) mainWindow->RaiseAndFocus();
+
     SetStatus("Paused");
 }
 
@@ -862,7 +871,10 @@ void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
                               state == DebugSessionState::Running   ||
                               state == DebugSessionState::Paused    ||
                               state == DebugSessionState::Stepping);
-    if (debugButton_) debugButton_->SetText(sessionLive ? "Stop" : "Debug");
+    if (debugButton_) {
+        debugButton_->SetText(sessionLive ? "Stop" : "Debug");
+        debugButton_->SetIcon(sessionLive ? NormalizePath(GetResourcesDir() + "media/icons/square-filled.svg") : NormalizePath(GetResourcesDir() + "media/icons/bug.svg"));
+    }
 
     if (state == DebugSessionState::Terminated ||
         state == DebugSessionState::Inactive ||

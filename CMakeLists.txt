@@ -138,7 +138,7 @@ FetchContent_MakeAvailable(fmt)
 # CoderBox's tree (CoderBox/UltraCanvas -> /home/slenz/projects/UltraCanvas).
 if(NOT TARGET UltraCanvas)
     add_subdirectory(
-        ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas
+        ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/UltraCanvas
         ${CMAKE_BINARY_DIR}/UltraCanvas_build
     )
 endif()

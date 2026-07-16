@@ -355,9 +355,10 @@ int UCDebugManager::AddBreakpoint(const std::string& file, int line) {
     if (IsDebugging()) {
         std::lock_guard<std::mutex> lock(mutex_);
         Breakpoint bp = activeDebugger_->AddBreakpoint(file, line);
+        bp.id = id;  // carry the local id so UpdateBreakpoint attaches debuggerId to this breakpoint
         breakpointManager_.UpdateBreakpoint(bp);
     }
-    
+
     return id;
 }
 
@@ -367,6 +368,7 @@ int UCDebugManager::AddFunctionBreakpoint(const std::string& functionName) {
     if (IsDebugging()) {
         std::lock_guard<std::mutex> lock(mutex_);
         Breakpoint bp = activeDebugger_->AddFunctionBreakpoint(functionName);
+        bp.id = id;  // carry the local id so UpdateBreakpoint attaches debuggerId to this breakpoint
         breakpointManager_.UpdateBreakpoint(bp);
     }
     
@@ -380,6 +382,7 @@ int UCDebugManager::AddConditionalBreakpoint(const std::string& file, int line,
     if (IsDebugging()) {
         std::lock_guard<std::mutex> lock(mutex_);
         Breakpoint bp = activeDebugger_->AddConditionalBreakpoint(file, line, condition);
+        bp.id = id;  // carry the local id so UpdateBreakpoint attaches debuggerId to this breakpoint
         breakpointManager_.UpdateBreakpoint(bp);
     }
     
@@ -393,6 +396,7 @@ int UCDebugManager::AddLogpoint(const std::string& file, int line,
     if (IsDebugging()) {
         std::lock_guard<std::mutex> lock(mutex_);
         Breakpoint bp = activeDebugger_->AddLogpoint(file, line, logMessage);
+        bp.id = id;  // carry the local id so UpdateBreakpoint attaches debuggerId to this breakpoint
         breakpointManager_.UpdateBreakpoint(bp);
     }
     

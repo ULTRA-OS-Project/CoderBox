@@ -440,7 +440,7 @@ Breakpoint UCLLDBPlugin::AddBreakpoint(const std::string& file, int line) {
         bp.state = BreakpointState::Invalid;
     }
     
-    breakpoints_[bp.id] = bp;
+    if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
     return bp;
 }
 
@@ -459,7 +459,7 @@ Breakpoint UCLLDBPlugin::AddFunctionBreakpoint(const std::string& functionName) 
         bp.verified = true;
     }
     
-    breakpoints_[bp.id] = bp;
+    if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
     return bp;
 }
 
@@ -470,7 +470,7 @@ Breakpoint UCLLDBPlugin::AddConditionalBreakpoint(const std::string& file, int l
         SendCommand("breakpoint modify -c \"" + condition + "\" " + 
                     std::to_string(bp.debuggerId));
         bp.condition = condition;
-        breakpoints_[bp.id] = bp;
+        if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
     }
     return bp;
 }
@@ -491,7 +491,7 @@ Breakpoint UCLLDBPlugin::AddAddressBreakpoint(uint64_t address) {
         bp.state = BreakpointState::Active;
     }
     
-    breakpoints_[bp.id] = bp;
+    if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
     return bp;
 }
 
@@ -515,7 +515,7 @@ Breakpoint UCLLDBPlugin::AddLogpoint(const std::string& file, int line,
         bp.state = BreakpointState::Active;
     }
     
-    breakpoints_[bp.id] = bp;
+    if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
     return bp;
 }
 
@@ -851,6 +851,7 @@ void UCLLDBPlugin::Cleanup() {
 #endif
     
     breakpoints_.clear();
+    nextBreakpointId_ = 1;  // fresh session restarts the debugger's breakpoint numbering
     watchpoints_.clear();
     sessionActive = false;
 }

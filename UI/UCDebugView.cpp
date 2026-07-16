@@ -23,13 +23,13 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // ----- Toolbar (top, fixed height) -----
     toolbar_ = std::make_shared<UltraCanvasToolbar>("debug_toolbar");
-    btnStop_     = toolbar_->AddButton("dbg_stop",      "Stop",      "",                 [this] { if (onStop)     onStop(); });
-    btnContinue_ = toolbar_->AddButton("dbg_continue",  "Continue",  icon("play.svg"),   [this] { if (onContinue) onContinue(); });
+    btnStop_     = toolbar_->AddButton("dbg_stop",      "Stop (Ctrl-F2)",      icon("square-filled.svg"),                 [this] { if (onStop)     onStop(); });
+    btnContinue_ = toolbar_->AddButton("dbg_continue",  "Continue (F9)",  icon("play.svg"),   [this] { if (onContinue) onContinue(); });
     btnPause_    = toolbar_->AddButton("dbg_pause",     "Pause",     icon("pause.svg"),  [this] { if (onPause)    onPause(); });
     toolbar_->AddSeparator();
-    btnStepOver_ = toolbar_->AddButton("dbg_step_over", "Step Over", icon("arrow-right.svg"), [this] { if (onStepOver) onStepOver(); });
-    btnStepInto_ = toolbar_->AddButton("dbg_step_into", "Step Into", icon("arrow-down.svg"),  [this] { if (onStepInto) onStepInto(); });
-    btnStepOut_  = toolbar_->AddButton("dbg_step_out",  "Step Out",  icon("arrow-up.svg"),    [this] { if (onStepOut)  onStepOut(); });
+    btnStepOver_ = toolbar_->AddButton("dbg_step_over", "Step Over (F8)", icon("arrow-right-to-line.svg"), [this] { if (onStepOver) onStepOver(); });
+    btnStepInto_ = toolbar_->AddButton("dbg_step_into", "Step Into (F7)", icon("arrow-down-from-line.svg"),  [this] { if (onStepInto) onStepInto(); });
+    btnStepOut_  = toolbar_->AddButton("dbg_step_out",  "Step Out (Shift-F7)",  icon("arrow-up-to-line.svg"),    [this] { if (onStepOut)  onStepOut(); });
     toolbar_->layoutItem.SetFlexGrow(0).SetFlexShrink(0).SetAlignSelf(AlignSelf::Stretch);
     AddChild(toolbar_);
 

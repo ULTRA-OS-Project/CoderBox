@@ -508,9 +508,15 @@ Breakpoint UCGDBPlugin::ParseBreakpointResult(const GDBMIRecord& record) {
         bp.pending = false;
     }
     
-    // Store breakpoint
-    breakpoints_[bp.id] = bp;
-    
+    // Store keyed by the GDB breakpoint number (debuggerId) — that is the id every
+    // caller (RemoveBreakpoint / SetBreakpoint*) passes back via GetDebuggerId().
+    // Keying by the plugin-internal bp.id would mismatch on the 2nd+ session (GDB
+    // restarts numbering at 1 while bp.id keeps growing), so -break-delete would
+    // never be issued and a "removed" breakpoint would keep firing.
+    if (bp.debuggerId >= 0) {
+        breakpoints_[bp.debuggerId] = bp;
+    }
+
     return bp;
 }
 

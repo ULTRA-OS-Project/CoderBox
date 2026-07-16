@@ -512,8 +512,10 @@ void UCGDBPlugin::Cleanup() {
         process_.reset();
     }
     
-    // Clear state
+    // Clear state. Reset the breakpoint-id counter too: a fresh GDB process
+    // restarts its breakpoint numbering at 1, so the plugin id must follow suit.
     breakpoints_.clear();
+    nextBreakpointId_ = 1;
     watchpoints_.clear();
     variableObjects_.clear();
     pendingCommands_.clear();

@@ -1,0 +1,3 @@
+[submodule "UltraCanvas"]
+	path = UltraCanvas
+	url = git@github.com:ULTRA-OS-Project/UltraCanvas.git
