@@ -952,6 +952,19 @@ void UCCoderBoxApplication::PostToUIThread(std::function<void()> task) {
     app.PushEvent(wake);
 }
 
+void UCCoderBoxApplication::ShowErrorAlert(const std::string& title,
+                                           const std::string& message) {
+    // Fatal-error callbacks (build/debug) fire on worker threads, so marshal
+    // onto the UI thread: the native modal dialog runs its own event loop and
+    // must not be entered from a background thread.
+    PostToUIThread([this, title, message] {
+        // Echo to the Messages tab (app-wide, not debugger-gated) so there is a
+        // persistent record alongside the transient modal dialog.
+        if (messagesOutput) messagesOutput->AppendText("[error] " + title + ": " + message + "\n");
+        UltraCanvasNativeDialogs::ShowError(message, title, mainWindow.get());
+    });
+}
+
 void UCCoderBoxApplication::DrainUITasks() {
     std::vector<std::function<void()>> local;
     {

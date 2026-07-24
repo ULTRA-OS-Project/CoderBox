@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-UC_CHANGELOG="$SCRIPT_DIR/Docs/CoderBox/CHANGELOG.md"
+UC_CHANGELOG="$SCRIPT_DIR/Docs/CHANGELOG.md"
 if [ ! -f "$UC_CHANGELOG" ]; then
     echo "Error: changelog not found at $UC_CHANGELOG" >&2
     exit 1
@@ -40,7 +40,8 @@ rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 
 # Copy the executables
-cp ./cnake-build/bin/CoderBox*.exe "$DIST_DIR/"
+cp ./cmake-build/bin/*.* "$DIST_DIR/"
+cp ./cmake-build/lib/*.dll "$DIST_DIR/"
 echo "Copied EXE"
 
 if $DO_SIGN; then
@@ -136,8 +137,11 @@ done
 #         echo "  Copied gdk-pixbuf loaders"
 #     fi
 # fi
-#mkdir -p $DIST_DIR/Resources/Examples
-cp -r media Docs $DIST_DIR/Resources
+mkdir -p $DIST_DIR/Resources/UltraCanvas
+cp -r UltraCanvas/Docs $DIST_DIR/Resources/UltraCanvas
+cp -r UltraCanvas/media $DIST_DIR/Resources
+cp -r Docs $DIST_DIR/Resources
+cp -rn Resources $DIST_DIR
 
 cd $DIST_DIR
 zip -r ../$PACKAGE_ZIP *

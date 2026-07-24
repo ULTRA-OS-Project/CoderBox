@@ -494,21 +494,31 @@ std::string UCCoderBoxProject::ResolveExecutablePath() const {
     namespace fs = std::filesystem;
     std::error_code ec;
 
+    // Platform executable suffix. The binary on disk carries ".exe" on Windows, so
+    // the path handed to GDB (-file-exec-and-symbols) and the runner must include it;
+    // omitting it made GDB fail to load the executable on MSys2/mingw64.
+#ifdef _WIN32
+    static constexpr const char* kExeSuffix = ".exe";
+#else
+    static constexpr const char* kExeSuffix = "";
+#endif
+
     // CMake projects: the binary lands under the per-config CMake build
     // directory (cmake-build-debug / cmake-build-release), named after the
     // active target.
     if (cmake.enabled && !cmake.activeTarget.empty()) {
         const std::string base   = rootDirectory + "/" + cmake.buildDirectory;
-        const std::string direct = base + "/" + cmake.activeTarget;
+        const std::string target = cmake.activeTarget + kExeSuffix;
+        const std::string direct = base + "/" + target;
         if (fs::exists(direct, ec)) return direct;
 
         // CMake may emit into a subdirectory (bin/, <target>/...). Search for a
-        // regular file matching the target name.
+        // regular file matching the target name (with the platform suffix).
         if (fs::is_directory(base, ec)) {
             for (auto it = fs::recursive_directory_iterator(base, ec);
                  it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (it->is_regular_file(ec) &&
-                    it->path().filename() == cmake.activeTarget) {
+                    it->path().filename() == target) {
                     return it->path().string();
                 }
             }
@@ -517,9 +527,10 @@ std::string UCCoderBoxProject::ResolveExecutablePath() const {
         return direct;
     }
 
-    // Non-CMake: active configuration's output directory + name.
+    // Non-CMake: active configuration's output directory + name + platform
+    // extension (GetOutputExtension() returns ".exe" on Windows, empty elsewhere).
     const BuildConfiguration& bc = GetActiveConfiguration();
-    return rootDirectory + "/" + bc.outputDirectory + "/" + bc.outputName;
+    return rootDirectory + "/" + bc.outputDirectory + "/" + bc.outputName + bc.GetOutputExtension();
 }
 
 void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {

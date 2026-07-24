@@ -145,6 +145,11 @@ public:
     // Wakes the event loop so the task is processed promptly.
     void PostToUIThread(std::function<void()> task);
 
+    // Show a modal error alert for a fatal condition. Safe to call from any
+    // thread — it marshals onto the UI thread internally. The message is also
+    // echoed to the debug console so there's a persistent record.
+    void ShowErrorAlert(const std::string& title, const std::string& message);
+
 #ifdef CODERBOX_DEBUGGER_ENABLED
     // Debugger integration. StartDebugSession launches the built binary under
     // GDB; the On* handlers are invoked (on the UI thread) from UCDebugManager

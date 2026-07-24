@@ -451,7 +451,9 @@ std::string FindGDBExecutable() {
         "gdb.exe",
         "C:\\MinGW\\bin\\gdb.exe",
         "C:\\msys64\\mingw64\\bin\\gdb.exe",
-        "C:\\Program Files\\GDB\\bin\\gdb.exe"
+        "C:\\Program Files\\GDB\\bin\\gdb.exe",
+        "C:\\msys64\\usr\\bin\\gdb.exe",
+        "/usr/bin/gdb"
     };
 #else
     searchPaths = {

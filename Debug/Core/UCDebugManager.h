@@ -215,6 +215,15 @@ public:
     std::function<void(const std::string&)> onOutput;          // GDB console/log streams
     std::function<void(const std::string&)> onProgramOutput;   // inferior (program) stdout
     std::function<void(const std::string&)> onError;
+    // Fired ONLY on session-fatal failures (launch failed, no debugger, debugger
+    // unavailable). Unlike onError — which streams every stderr line — this carries
+    // an (title, message) pair intended for a user-facing alert, not a per-line log.
+    std::function<void(const std::string& title, const std::string& message)> onFatalError;
+
+    // Most recent error passed to HandleError (the plugin's specific launch-failure
+    // reason is retained here so StartDebugging can surface it in the fatal alert).
+    // Returned by value: lastError_ is written from the GDB stderr worker thread.
+    std::string GetLastError() const;
 
 private:
     UCDebugManager();
@@ -226,6 +235,9 @@ private:
     void HandleBreakpointHit(const Breakpoint& bp);
     void HandleOutput(const std::string& output);
     void HandleError(const std::string& error);
+    // Surface a session-fatal failure via onFatalError (user alert); falls back to
+    // the streaming HandleError channel when no fatal handler is wired.
+    void FireFatalError(const std::string& title, const std::string& message);
     
     DebugLaunchConfig CreateLaunchConfig(std::shared_ptr<UCCoderBoxProject> project);
     
@@ -240,8 +252,14 @@ private:
     UCWatchManager watchManager_;
     
     DebugSessionState lastState_ = DebugSessionState::Inactive;
-    
+    std::string lastError_;   // most recent HandleError() message (see GetLastError)
+
     mutable std::mutex mutex_;
+    // Separate lock for lastError_ only. HandleError() is called re-entrantly while
+    // mutex_ is already held (StartDebugging -> Launch -> plugin onError), so it must
+    // NOT take mutex_; and it is also called from the stderr worker thread. This
+    // dedicated lock keeps lastError_ race-free without deadlocking that path.
+    mutable std::mutex lastErrorMutex_;
 };
 
 // ============================================================================

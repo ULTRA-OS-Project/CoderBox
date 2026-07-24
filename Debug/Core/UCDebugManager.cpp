@@ -97,6 +97,7 @@ void UCDebugManager::Shutdown() {
     onOutput = nullptr;
     onProgramOutput = nullptr;
     onError = nullptr;
+    onFatalError = nullptr;
 
     // Stop any active session and detach the plugin's callbacks.
     if (activeDebugger_) {
@@ -154,31 +155,43 @@ bool UCDebugManager::StartDebugging(const DebugLaunchConfig& config) {
     
     if (!activeDebugger_) {
         std::cerr << "[DebugManager] No debugger available" << std::endl;
-        HandleError("No debugger available. Please install GDB or LLDB.");
+        FireFatalError("Debugger Error", "No debugger available. Please install GDB or LLDB.");
         return false;
     }
-    
+
     if (!activeDebugger_->IsAvailable()) {
         std::cerr << "[DebugManager] Selected debugger not available" << std::endl;
-        HandleError("Selected debugger is not available on this system.");
+        FireFatalError("Debugger Error", "Selected debugger is not available on this system.");
         return false;
     }
-    
+
     // Setup callbacks
     SetupDebuggerCallbacks();
-    
+
     // Store config
     currentLaunchConfig_ = config;
-    
+
+    // Clear any stale reason so a launch that fails without emitting a specific
+    // error (e.g. the plugin's early state-check) doesn't report a prior session's.
+    {
+        std::lock_guard<std::mutex> lk(lastErrorMutex_);
+        lastError_.clear();
+    }
+
     std::cout << "[DebugManager] Starting debug session with "
               << activeDebugger_->GetDebuggerName() << std::endl;
-    
+
     // Launch. Breakpoints are synced via the onBeforeRun hook (set up in
     // SetupDebuggerCallbacks) — i.e. while the program is loaded but not yet
     // running — so they bind before the target starts.
     if (!activeDebugger_->Launch(config)) {
-        std::cerr << "[DebugManager] Failed to launch debugger" << std::endl;
-        HandleError("Failed to launch debugger.");
+        // The plugin emitted the specific reason via onError (-> HandleError ->
+        // lastError_) just before returning; surface that in the alert rather than
+        // the generic text. Fall back to generic only if nothing specific arrived.
+        std::string reason = GetLastError();
+        if (reason.empty()) reason = "Failed to launch debugger.";
+        std::cerr << "[DebugManager] Failed to launch debugger: " << reason << std::endl;
+        FireFatalError("Debugger Error", reason);
         return false;
     }
 
@@ -771,8 +784,29 @@ void UCDebugManager::HandleOutput(const std::string& output) {
 }
 
 void UCDebugManager::HandleError(const std::string& error) {
+    // Retain the specific reason so StartDebugging can surface it in the fatal
+    // alert. Guarded by lastErrorMutex_ (NOT mutex_): this runs re-entrantly under
+    // mutex_ on the launch path and concurrently on the stderr worker thread.
+    {
+        std::lock_guard<std::mutex> lk(lastErrorMutex_);
+        lastError_ = error;
+    }
     if (onError) {
         onError(error);
+    }
+}
+
+std::string UCDebugManager::GetLastError() const {
+    std::lock_guard<std::mutex> lk(lastErrorMutex_);
+    return lastError_;
+}
+
+void UCDebugManager::FireFatalError(const std::string& title, const std::string& message) {
+    if (onFatalError) {
+        onFatalError(title, message);
+    } else {
+        // No alert handler wired — don't lose the error; stream it to the console.
+        HandleError(message);
     }
 }
 

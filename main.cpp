@@ -170,6 +170,14 @@ int main(int argc, char* argv[]) {
         });
     };
 
+    // Business-layer fatal errors (e.g. no active project to build/run, project
+    // load/save failures) → modal alert instead of console-only. Compiler
+    // diagnostics stay on the non-alert onCompilerMessage path above — those are
+    // per-line build feedback, not fatal. ShowErrorAlert marshals to the UI thread.
+    GetCoderBox().onError = [ui](const std::string& s) {
+        ui->ShowErrorAlert("Error", s);
+    };
+
 #ifdef CODERBOX_DEBUGGER_ENABLED
     // Initialize the GDB debugger backend and marshal all of its callbacks onto
     // the UI thread (the GDB plugin fires them from its own worker thread, so
@@ -197,6 +205,13 @@ int main(int argc, char* argv[]) {
     };
     dbg.onError = [ui](const std::string& s) {
         ui->PostToUIThread([ui, s] { ui->WriteDebugConsole("[debug] " + s + "\n"); });
+    };
+    // Session-fatal failures (launch failed, no debugger) → modal alert. Unlike
+    // onError above this fires once per failure, not per stderr line, so harmless
+    // noise (e.g. the fontconfig warning) never pops a dialog. ShowErrorAlert
+    // marshals onto the UI thread internally.
+    dbg.onFatalError = [ui](const std::string& title, const std::string& msg) {
+        ui->ShowErrorAlert(title, msg);
     };
 
     // BuildDebug builds first; this flag makes the build-complete handler launch
