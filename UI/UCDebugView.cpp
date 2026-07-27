@@ -1,8 +1,46 @@
 // UI/UCDebugView.cpp
 #include "UCDebugView.h"
+#include <set>
+#include <unordered_map>
+#include <cctype>
 
 namespace UltraCanvas {
 namespace CoderBox {
+
+namespace {
+// Escape pango-markup metacharacters so variable text (types like "ACls&",
+// "std::vector<int>", values with "<...>") renders literally instead of breaking
+// the markup parse. All tree node text is drawn with isMarkup=true, so any raw
+// '&'/'<'/'>' aborts the layout and blanks the row.
+std::string EscapeMarkup(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;";  break;
+            case '>': out += "&gt;";  break;
+            default:  out += c;       break;
+        }
+    }
+    return out;
+}
+
+// Collect C-identifier tokens from a source line (skip numbers). Used to detect
+// which in-scope variables are *referenced* on the current line.
+void ExtractIdentifiers(const std::string& text, std::set<std::string>& out) {
+    std::string cur;
+    auto flush = [&]() {
+        if (!cur.empty() && !std::isdigit((unsigned char)cur[0])) out.insert(cur);
+        cur.clear();
+    };
+    for (char c : text) {
+        if (std::isalnum((unsigned char)c) || c == '_') cur += c;
+        else flush();
+    }
+    flush();
+}
+} // namespace
 
 UCDebugView::UCDebugView(const std::string& id)
     : UltraCanvasContainer(id) {}
@@ -122,12 +160,24 @@ std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNod
     const bool classic = variablesTree_ &&
         variablesTree_->GetDisplayMode() == TreeDisplayMode::Classic;
 
-    TreeNodeData d(id, vNameText);
+    // Node text (and every column cell) is rendered as pango markup, so escape the
+    // dynamic parts before embedding — otherwise a '&' (references), '<'/'>'
+    // (templates, "<optimized out>") aborts the markup parse and blanks the row.
+    const std::string nameE = EscapeMarkup(vNameText);
+    const std::string valE  = EscapeMarkup(vValueText);
+    const std::string typeE = EscapeMarkup(vTypeText);
+
+    TreeNodeData d(id, nameE);
     if (classic) {
-        if (!vValueText.empty()) d.text = "<span color='#ffff80'>" + vNameText + "</span> = <span color='#ffffff'>" + vValueText + "</span> (" + vTypeText + ")";
+        // Always show name (+type); fold in "= value" only when there is a scalar
+        // value, so compound vars like `a` still render as "a (ACls&)".
+        std::string t = "<span color='#ffff80'>" + nameE + "</span>";
+        if (!valE.empty())  t += " = <span color='#ffffff'>" + valE + "</span>";
+        if (!typeE.empty()) t += " (" + typeE + ")";
+        d.text = t;
     } else {
-        d.SetCell("type",  vTypeText);
-        d.SetCell("value", vValueText);
+        d.SetCell("type",  typeE);
+        d.SetCell("value", valE);
     }
     variablesTree_->AddNode(parentId, d);
     nodeToVar_[id] = n;
@@ -155,11 +205,77 @@ void UCDebugView::RenderCurrentFrame() {
 
     variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
     auto& roots = frameVars_[currentFrame_];
-    for (auto& n : roots) AddVarNodeRecursive("__vars__", n.get());
+
+    // Groups mode partitions the top-level variables into sections; it falls back
+    // to the flat layout when the backend can't supply lexical-scope info.
+    bool grouped = (groupingMode_ == VariableGroupingMode::Groups) &&
+                   RenderGroupedFrame(roots);
+    if (!grouped) {
+        for (auto& n : roots) AddVarNodeRecursive("__vars__", n.get());
+    }
 
     // Initial one-level expansion: reveal the variable rows themselves.
     if (auto* root = variablesTree_->FindNode("__vars__")) variablesTree_->ExpandNode(root);
     suppressVarCallback_ = false;
+}
+
+const StackFrame* UCDebugView::FindFrame(int level) const {
+    for (const auto& f : frames_) {
+        if (f.level == level) return &f;
+    }
+    return nullptr;
+}
+
+bool UCDebugView::RenderGroupedFrame(std::vector<std::unique_ptr<VarNode>>& roots) {
+    std::vector<VariableScopeInfo> scopes =
+        onFetchVariableScopes ? onFetchVariableScopes()
+                              : std::vector<VariableScopeInfo>{};
+    if (scopes.empty()) return false;   // no backend support -> flat fallback
+
+    std::unordered_map<std::string, const VariableScopeInfo*> byName;
+    for (const auto& s : scopes) byName[s.name] = &s;
+
+    // Current line number + the identifiers referenced on it (for "used on line").
+    int curLine = 0;
+    std::string file;
+    if (const StackFrame* f = FindFrame(currentFrame_)) {
+        curLine = f->location.line;
+        file = f->location.filePath;
+    }
+    std::set<std::string> lineIdents;
+    if (onFetchLineText && curLine > 0 && !file.empty()) {
+        ExtractIdentifiers(onFetchLineText(file, curLine), lineIdents);
+    }
+
+    // Assign each top-level variable to its most-specific bucket (line -> block ->
+    // function). A variable missing from the scope map defaults to function scope.
+    std::vector<VarNode*> lineVars, blockVars, funcVars;
+    for (auto& n : roots) {
+        const std::string& nm = n->var.name;
+        auto it = byName.find(nm);
+        const bool nested   = (it != byName.end()) && it->second->nestedBlock;
+        const int  declLine = (it != byName.end()) ? it->second->declLine : 0;
+        const bool onLine   = (declLine == curLine && curLine > 0) ||
+                              lineIdents.count(nm) > 0;
+        if (onLine)      lineVars.push_back(n.get());
+        else if (nested) blockVars.push_back(n.get());
+        else             funcVars.push_back(n.get());
+    }
+
+    auto addGroup = [&](const char* id, const std::string& title,
+                        std::vector<VarNode*>& vars) {
+        if (vars.empty()) return;   // hide empty sections to reduce clutter
+        TreeNodeData g(id, title);
+        g.textColor = Color(255, 190, 130);   // orange accent, matches Type column
+        variablesTree_->AddNode("__vars__", g);
+        for (VarNode* n : vars) AddVarNodeRecursive(id, n);
+        if (auto* gn = variablesTree_->FindNode(id)) variablesTree_->ExpandNode(gn);
+    };
+
+    addGroup("__grp_line__",  "Current Line",     lineVars);
+    addGroup("__grp_block__", "Current Block",    blockVars);
+    addGroup("__grp_func__",  "Current Function", funcVars);
+    return true;
 }
 
 void UCDebugView::ShowFrame(int frameLevel) {
@@ -192,6 +308,14 @@ void UCDebugView::SetVariablesDisplayMode(TreeDisplayMode mode) {
 
 TreeDisplayMode UCDebugView::GetVariablesDisplayMode() const {
     return variablesTree_ ? variablesTree_->GetDisplayMode() : TreeDisplayMode::Columns;
+}
+
+void UCDebugView::SetVariablesGroupingMode(VariableGroupingMode mode) {
+    if (groupingMode_ == mode) return;
+    groupingMode_ = mode;
+    // Rebuild the current frame's rows in the new layout (cached expansion state
+    // is restored). No-op visually when not currently stopped at a frame.
+    RenderCurrentFrame();
 }
 
 void UCDebugView::ResetVariables() {

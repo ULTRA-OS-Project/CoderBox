@@ -163,6 +163,11 @@ public:
     bool SetVariable(const std::string& name, const std::string& value);
     std::vector<Variable> ExpandVariable(int variablesReference);
     void ResetVariableObjects();
+
+    // Lexical-scope metadata (declaration line + nested-block flag) for the
+    // current frame's variables, used by the "Variable Groups" view. Empty when
+    // the active backend can't introspect blocks (e.g. LLDB, or Python-less GDB).
+    std::vector<VariableScopeInfo> GetVariableScopes();
     
     // =========================================================================
     // REGISTERS & MEMORY

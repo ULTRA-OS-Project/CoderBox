@@ -343,6 +343,26 @@ struct Variable {
 };
 
 // ============================================================================
+// VARIABLE SCOPE INFO
+// ============================================================================
+
+/**
+ * @brief Lexical-scope metadata for one in-scope variable/argument.
+ *
+ * Powers the "Variable Groups" view, which partitions the current frame's
+ * variables into Current Line / Current Block / Current Function. Produced by
+ * the debugger backend (GDB via its Python lexical-block API); backends that
+ * can't introspect blocks return an empty list and the view falls back to a
+ * flat display.
+ */
+struct VariableScopeInfo {
+    std::string name;          // Variable name (matches Variable::name)
+    int declLine = 0;          // Source line where the variable is declared (0 = unknown)
+    bool nestedBlock = false;  // true  = declared in a nested lexical block (inner scope)
+                               // false = declared at function scope (top-level locals/args)
+};
+
+// ============================================================================
 // REGISTER
 // ============================================================================
 

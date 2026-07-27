@@ -147,6 +147,7 @@ public:
     bool SetVariable(const std::string& name, const std::string& value) override;
     std::vector<Variable> ExpandVariable(int variablesReference) override;
     void ResetVariableObjects() override;
+    std::vector<VariableScopeInfo> GetVariableScopes() override;
 
     // =========================================================================
     // REGISTERS
@@ -187,7 +188,17 @@ private:
     GDBMIRecord SendCommand(const std::string& command);
     GDBMIRecord SendCommandAsync(const std::string& command);
     bool SendCommandNoWait(const std::string& command);
+    // Send a command and return the GDB console-stream ('~') text it produced
+    // (suppressed from onOutput while captured). Used to read back the output of
+    // an "-interpreter-exec console \"python ...\"" query. Runs on the caller's
+    // thread; must NOT be called from the output thread (SendCommand blocks on it).
+    std::string SendCommandCaptureConsole(const std::string& command);
     int GetNextToken();
+
+    // Write + `source` the Python scope helper (cb_scopes) into GDB once per
+    // session; returns true if the helper is available. Caches success/failure so
+    // a GDB without Python (or a write failure) is probed only once.
+    bool EnsureScopeHelper();
     
     // Response handling
     void ProcessOutput();
@@ -234,6 +245,15 @@ private:
     std::atomic<int> nextToken_{1};
     std::map<int, std::promise<GDBMIRecord>> pendingCommands_;
     std::mutex commandMutex_;
+
+    // Console-stream capture (for SendCommandCaptureConsole). When non-null, the
+    // output thread appends '~'/'&' stream content here instead of echoing it to
+    // onOutput. Guarded by captureMutex_.
+    std::string* consoleCapture_ = nullptr;
+    std::mutex captureMutex_;
+
+    // Python scope-helper probe state: 0 = not tried, 1 = ready, 2 = unavailable.
+    int scopeHelperState_ = 0;
     
     // Breakpoints
     std::map<int, Breakpoint> breakpoints_;

@@ -620,6 +620,12 @@ void UCDebugManager::ResetVariableObjects() {
     if (activeDebugger_) activeDebugger_->ResetVariableObjects();
 }
 
+std::vector<VariableScopeInfo> UCDebugManager::GetVariableScopes() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!activeDebugger_) return {};
+    return activeDebugger_->GetVariableScopes();
+}
+
 // ============================================================================
 // REGISTERS & MEMORY
 // ============================================================================

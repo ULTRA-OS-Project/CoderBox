@@ -3,6 +3,7 @@
 // Selecting a group in the tree swaps the visible panel (DemoApp-style). Groups:
 //   Editor   — Font Size (text input) + Font Family (dropdown)
 //   Debugger — Display variables (dropdown: Columns / Classic)
+//            + Variables grouping (dropdown: Flat / Variable Groups)
 //
 // Built as a Custom UltraCanvasModalDialog whose content is added directly to the
 // dialog window (see UltraMailAccountWizard) — NOT via AddDialogElement, whose deep
@@ -46,11 +47,13 @@ public:
     float       GetEditorFontSize() const;            // parsed + clamped [6, 72]
     std::string GetEditorFontFamily() const;           // selected dropdown text
     int         GetDebuggerVariablesDisplay() const;   // TreeDisplayMode ordinal: 0=Classic, 1=Columns
+    int         GetDebuggerVariablesGrouping() const;  // 0=Flat, 1=Variable Groups
 
     // ----- Seed values (call BEFORE Build(); they only store, never touch widgets) -----
     void SetEditorFontSize(float size);
     void SetEditorFontFamily(const std::string& family);
     void SetDebuggerVariablesDisplay(int mode);        // TreeDisplayMode ordinal: 0=Classic, 1=Columns
+    void SetDebuggerVariablesGrouping(int mode);       // 0=Flat, 1=Variable Groups
 
 private:
     std::shared_ptr<UltraCanvasContainer> BuildTree();
@@ -66,9 +69,10 @@ private:
     static const std::vector<std::string>& FontFamilies();
 
     // Pending seeded values (applied to widgets in Build()).
-    float       pendingFontSize_   = 12.0f;
-    std::string pendingFontFamily_ = "Monospace";
-    int         pendingVarDisplay_ = 1;                // TreeDisplayMode ordinal (0=Classic, 1=Columns)
+    float       pendingFontSize_    = 12.0f;
+    std::string pendingFontFamily_  = "Monospace";
+    int         pendingVarDisplay_  = 1;               // TreeDisplayMode ordinal (0=Classic, 1=Columns)
+    int         pendingVarGrouping_ = 0;               // 0=Flat, 1=Variable Groups
 
     std::shared_ptr<UltraCanvasTreeView> tree_;
 
@@ -81,10 +85,12 @@ private:
     std::shared_ptr<UltraCanvasTextInput> fontSizeInput_;
     std::shared_ptr<UltraCanvasDropdown>  fontFamilyDropdown_;
 
-    // Debugger group widget. Dropdown order is Columns(0)/Classic(1) for UX; this
-    // is the INVERSE of TreeDisplayMode ordinals (Classic=0/Columns=1). The
-    // get/set helpers convert in one place.
+    // Debugger group widgets. Display dropdown order is Columns(0)/Classic(1) for
+    // UX; this is the INVERSE of TreeDisplayMode ordinals (Classic=0/Columns=1) —
+    // the get/set helpers convert in one place. Grouping dropdown maps 1:1 to the
+    // config ordinal (Flat=0, Variable Groups=1).
     std::shared_ptr<UltraCanvasDropdown>  varDisplayDropdown_;
+    std::shared_ptr<UltraCanvasDropdown>  varGroupingDropdown_;
 
     // Window sizing.
     static constexpr int kW     = 660;

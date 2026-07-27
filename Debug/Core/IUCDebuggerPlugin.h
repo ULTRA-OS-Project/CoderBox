@@ -468,6 +468,19 @@ public:
      */
     virtual void ResetVariableObjects() {}
 
+    /**
+     * @brief Get lexical-scope metadata for the current frame's variables.
+     *
+     * Returns, for each in-scope local/argument, its declaration line and
+     * whether it lives in a nested lexical block vs function scope. Powers the
+     * "Variable Groups" view (Current Line / Block / Function).
+     *
+     * Default returns empty — a backend that can't introspect lexical blocks
+     * (e.g. LLDB here, or a GDB built without Python) signals "no grouping",
+     * and the view falls back to a flat variable list. Never throws.
+     */
+    virtual std::vector<VariableScopeInfo> GetVariableScopes() { return {}; }
+
     // =========================================================================
     // REGISTERS
     // =========================================================================

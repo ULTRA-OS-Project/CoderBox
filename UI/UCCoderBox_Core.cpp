@@ -390,6 +390,11 @@ void UCCoderBoxApplication::CreateLayout() {
     // Apply the persisted "Display variables" (Columns/Classic) setting.
     debugView->SetVariablesDisplayMode(
         static_cast<TreeDisplayMode>(GetCoderBox().GetConfig().debuggerVariablesDisplay));
+    // Apply the persisted "Variables grouping" (Flat / Variable Groups) setting.
+    debugView->SetVariablesGroupingMode(
+        GetCoderBox().GetConfig().debuggerVariablesGrouping == 1
+            ? UCDebugView::VariableGroupingMode::Groups
+            : UCDebugView::VariableGroupingMode::Flat);
     outputConsole->AddTab("Debug", debugView);
     WireDebugView();
 #else
@@ -711,6 +716,24 @@ void UCCoderBoxApplication::WireDebugView() {
     debugView->onStop     = [] { GetDebugManager().StopDebugging(); };
     debugView->onExpandVariable = [](int ref) {
         return GetDebugManager().ExpandVariable(ref);
+    };
+    // Lexical-scope metadata for the "Variable Groups" view (empty on backends
+    // without block introspection, which makes the view fall back to a flat list).
+    debugView->onFetchVariableScopes = [] {
+        return GetDebugManager().GetVariableScopes();
+    };
+    // Read the text of a source line so Groups mode can detect which variables are
+    // *used* on the current line (in addition to those declared on it).
+    debugView->onFetchLineText = [this](const std::string& file, int line) -> std::string {
+        if (line <= 0) return "";
+        std::ifstream in(ResolveSourcePath(file));
+        if (!in) return "";
+        std::string cur;
+        int n = 0;
+        while (std::getline(in, cur)) {
+            if (++n == line) return cur;
+        }
+        return "";
     };
     debugView->onFetchFrameVariables = [](int /*level*/) {
         // Combined list (arguments first, then locals). Separate statements so
@@ -1080,19 +1103,25 @@ void UCCoderBoxApplication::ShowConfigDialog() {
     configDialog_->SetEditorFontSize(cfg.editorFontSize);
     configDialog_->SetEditorFontFamily(cfg.editorFontFamily);
     configDialog_->SetDebuggerVariablesDisplay(cfg.debuggerVariablesDisplay);
+    configDialog_->SetDebuggerVariablesGrouping(cfg.debuggerVariablesGrouping);
     configDialog_->Build();
 
     configDialog_->onApply = [this]() {
         auto& c = GetCoderBox().GetConfig();
-        c.editorFontSize           = configDialog_->GetEditorFontSize();
-        c.editorFontFamily         = configDialog_->GetEditorFontFamily();
-        c.debuggerVariablesDisplay = configDialog_->GetDebuggerVariablesDisplay();
+        c.editorFontSize            = configDialog_->GetEditorFontSize();
+        c.editorFontFamily          = configDialog_->GetEditorFontFamily();
+        c.debuggerVariablesDisplay  = configDialog_->GetDebuggerVariablesDisplay();
+        c.debuggerVariablesGrouping = configDialog_->GetDebuggerVariablesGrouping();
         GetCoderBox().SaveConfig();
         ApplyEditorConfig();
 #ifdef CODERBOX_DEBUGGER_ENABLED
         if (debugView) {
             debugView->SetVariablesDisplayMode(
                 static_cast<TreeDisplayMode>(c.debuggerVariablesDisplay));
+            debugView->SetVariablesGroupingMode(
+                c.debuggerVariablesGrouping == 1
+                    ? UCDebugView::VariableGroupingMode::Groups
+                    : UCDebugView::VariableGroupingMode::Flat);
         }
 #endif
     };

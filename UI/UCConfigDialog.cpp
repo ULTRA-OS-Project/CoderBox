@@ -175,6 +175,14 @@ std::shared_ptr<UltraCanvasContainer> UCConfigDialog::BuildDebuggerPanel() {
     varDisplayDropdown_->AddItem("Classic");   // index 1
     panel->AddChild(MakeRow("cfg-dbg-disp", "Display variables", varDisplayDropdown_));
 
+    // Grouping is orthogonal to the display mode above: it partitions the
+    // variables into Current Line / Block / Function sections. Order maps 1:1 to
+    // the stored ordinal (Flat=0, Variable Groups=1).
+    varGroupingDropdown_ = std::make_shared<UltraCanvasDropdown>("cfg-dbg-group", 0, 0, 220, 28);
+    varGroupingDropdown_->AddItem("Flat");             // index 0
+    varGroupingDropdown_->AddItem("Variable Groups");  // index 1
+    panel->AddChild(MakeRow("cfg-dbg-group", "Variables grouping", varGroupingDropdown_));
+
 #ifndef CODERBOX_DEBUGGER_ENABLED
     auto note = CreateLabel("cfg-dbg-note", 0, 0, 400, 40,
         "(Debugger not built in this configuration; the setting is saved for future use.)");
@@ -223,6 +231,10 @@ void UCConfigDialog::ApplyValuesToWidgets() {
         // Dropdown: 0=Columns, 1=Classic.
         varDisplayDropdown_->SetSelectedIndex(pendingVarDisplay_ == 1 ? 0 : 1, false);
     }
+    if (varGroupingDropdown_) {
+        // 1:1 with the stored ordinal (0=Flat, 1=Variable Groups).
+        varGroupingDropdown_->SetSelectedIndex(pendingVarGrouping_ == 1 ? 1 : 0, false);
+    }
 }
 
 float UCConfigDialog::GetEditorFontSize() const {
@@ -250,6 +262,12 @@ int UCConfigDialog::GetDebuggerVariablesDisplay() const {
     return varDisplayDropdown_->GetSelectedIndex() == 0 ? 1 : 0;
 }
 
+int UCConfigDialog::GetDebuggerVariablesGrouping() const {
+    // Dropdown maps 1:1 to the stored ordinal (0=Flat, 1=Variable Groups).
+    if (!varGroupingDropdown_) return pendingVarGrouping_;
+    return varGroupingDropdown_->GetSelectedIndex() == 1 ? 1 : 0;
+}
+
 void UCConfigDialog::SetEditorFontSize(float size) {
     pendingFontSize_ = size;
 }
@@ -260,6 +278,10 @@ void UCConfigDialog::SetEditorFontFamily(const std::string& family) {
 
 void UCConfigDialog::SetDebuggerVariablesDisplay(int mode) {
     pendingVarDisplay_ = mode;
+}
+
+void UCConfigDialog::SetDebuggerVariablesGrouping(int mode) {
+    pendingVarGrouping_ = mode;
 }
 
 } // namespace CoderBox

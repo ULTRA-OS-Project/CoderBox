@@ -67,10 +67,27 @@ bool UCGDBPlugin::SendCommandNoWait(const std::string& command) {
     if (!process_ || !process_->IsRunning()) {
         return false;
     }
-    
+
     int token = GetNextToken();
     std::string fullCommand = std::to_string(token) + command;
     return process_->SendLine(fullCommand);
+}
+
+std::string UCGDBPlugin::SendCommandCaptureConsole(const std::string& command) {
+    std::string buf;
+    {
+        std::lock_guard<std::mutex> lk(captureMutex_);
+        consoleCapture_ = &buf;
+    }
+    // SendCommand blocks until the '^done'/'^error' result for this command; GDB
+    // emits all '~' stream lines *before* that result, so by the time SendCommand
+    // returns the output thread has finished appending them to buf.
+    SendCommand(command);
+    {
+        std::lock_guard<std::mutex> lk(captureMutex_);
+        consoleCapture_ = nullptr;
+    }
+    return buf;
 }
 
 // ============================================================================
@@ -104,7 +121,18 @@ void UCGDBPlugin::ProcessOutput() {
             // (it shares GDB's stdout pipe) — route that to the program output.
             char c = line[0];
             if (c == '~' || c == '&') {
-                if (onOutput) onOutput(record.streamContent);
+                // If a SendCommandCaptureConsole() is in flight, divert this
+                // stream text into its buffer (and suppress the echo) so the
+                // caller can read the payload of an interpreter-exec query.
+                bool captured = false;
+                {
+                    std::lock_guard<std::mutex> lk(captureMutex_);
+                    if (consoleCapture_) {
+                        consoleCapture_->append(record.streamContent);
+                        captured = true;
+                    }
+                }
+                if (!captured && onOutput) onOutput(record.streamContent);
             } else if (onProgramOutput) {
                 onProgramOutput(line + "\n");
             }

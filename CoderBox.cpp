@@ -96,6 +96,9 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesDisplay") {
             try { debuggerVariablesDisplay = std::stoi(value); } catch (...) {}
         }
+        else if (key == "debuggerVariablesGrouping") {
+            try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
+        }
     }
 
     return true;
@@ -129,6 +132,7 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
 
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
+    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n";
 
     return true;
 }

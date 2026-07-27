@@ -7,6 +7,9 @@
 #include "UCGDBPlugin.h"
 #include <sstream>
 #include <iomanip>
+#include <fstream>
+#include <filesystem>
+#include <cstdlib>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -351,6 +354,118 @@ void UCGDBPlugin::ResetVariableObjects() {
     }
     variableObjects_.clear();
     nextVariableRef_ = 1;
+}
+
+// ============================================================================
+// VARIABLE SCOPES (for the "Variable Groups" view)
+// ============================================================================
+
+// GDB Python helper. Walks the selected frame's lexical blocks from innermost
+// out to (and including) the function block, emitting one "name|declLine|nested"
+// triple per in-scope variable/argument. nested=1 => declared in an inner block
+// (current visibility context); nested=0 => function-level local/argument. The
+// whole line is prefixed with CBSCOPES: so the C++ side can find it in the
+// console stream. Any failure (no frame, no debug info) yields an empty payload.
+static const char* kScopeHelperPy = R"PY(import gdb
+
+def cb_scopes():
+    try:
+        block = gdb.selected_frame().block()
+    except Exception:
+        gdb.write("CBSCOPES:\n")
+        return
+    out = []
+    seen = set()
+    while block is not None:
+        is_func = block.function is not None
+        try:
+            syms = list(block)
+        except Exception:
+            syms = []
+        for sym in syms:
+            if (sym.is_variable or sym.is_argument) and sym.name not in seen:
+                seen.add(sym.name)
+                line = sym.line if sym.line is not None else 0
+                out.append("%s|%d|%d" % (sym.name, line, 0 if is_func else 1))
+        if is_func:
+            break
+        block = block.superblock
+    gdb.write("CBSCOPES:" + ";".join(out) + "\n")
+)PY";
+
+bool UCGDBPlugin::EnsureScopeHelper() {
+    if (scopeHelperState_ == 1) return true;   // already sourced
+    if (scopeHelperState_ == 2) return false;  // known-unavailable (no Python etc.)
+
+    // Write the helper next to the OS temp dir (once). A write failure or a GDB
+    // without Python is a hard "unavailable" — probed only this once.
+    std::string path;
+    try {
+        namespace fs = std::filesystem;
+        path = (fs::temp_directory_path() / "coderbox_cb_scopes.py").string();
+        std::ofstream f(path, std::ios::trunc | std::ios::binary);
+        if (!f) { scopeHelperState_ = 2; return false; }
+        f << kScopeHelperPy;
+        f.close();
+        if (!f) { scopeHelperState_ = 2; return false; }
+    } catch (...) {
+        scopeHelperState_ = 2;
+        return false;
+    }
+
+    // `source X.py` runs X as Python; it errors on a GDB built without Python
+    // support, which is exactly the signal we want.
+    GDBMIRecord r = SendCommand(
+        "-interpreter-exec console \"source " + UCGDBMIParser::Escape(path) + "\"");
+    if (r.IsError()) { scopeHelperState_ = 2; return false; }
+
+    scopeHelperState_ = 1;
+    return true;
+}
+
+std::vector<VariableScopeInfo> UCGDBPlugin::GetVariableScopes() {
+    std::vector<VariableScopeInfo> scopes;
+
+    // Only meaningful while stopped; and skip entirely if this GDB can't run the
+    // Python helper (caller then falls back to a flat variable list).
+    if (state_ != DebugSessionState::Paused) return scopes;
+    if (!EnsureScopeHelper()) return scopes;
+
+    // Reflects gdb.selected_frame(), which the app has already positioned via
+    // SwitchFrame() for the frame being displayed.
+    std::string out = SendCommandCaptureConsole(
+        "-interpreter-exec console \"python cb_scopes()\"");
+
+    const std::string tag = "CBSCOPES:";
+    size_t pos = out.find(tag);
+    if (pos == std::string::npos) return scopes;
+    pos += tag.size();
+    size_t end = out.find('\n', pos);
+    std::string payload = out.substr(
+        pos, end == std::string::npos ? std::string::npos : end - pos);
+
+    // payload = "name|line|nested;name|line|nested;..."
+    size_t i = 0;
+    while (i < payload.size()) {
+        size_t semi = payload.find(';', i);
+        std::string tok = payload.substr(
+            i, semi == std::string::npos ? std::string::npos : semi - i);
+        i = (semi == std::string::npos) ? payload.size() : semi + 1;
+        if (tok.empty()) continue;
+
+        size_t b1 = tok.find('|');
+        size_t b2 = (b1 == std::string::npos) ? std::string::npos
+                                              : tok.find('|', b1 + 1);
+        if (b1 == std::string::npos || b2 == std::string::npos) continue;
+
+        VariableScopeInfo info;
+        info.name = tok.substr(0, b1);
+        try { info.declLine = std::stoi(tok.substr(b1 + 1, b2 - b1 - 1)); }
+        catch (...) { info.declLine = 0; }
+        info.nestedBlock = (tok.substr(b2 + 1) == "1");
+        scopes.push_back(std::move(info));
+    }
+    return scopes;
 }
 
 // Top-level local/argument. -stack-list-locals/-arguments don't report a child

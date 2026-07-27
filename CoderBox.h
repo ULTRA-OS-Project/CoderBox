@@ -120,6 +120,11 @@ struct CoderBoxConfig {
     // int to avoid a framework include in this business-logic header.
     int debuggerVariablesDisplay = 1;   // default: Columns
 
+    // Variables grouping mode (orthogonal to the display mode above):
+    // 0 = Flat (all variables in one list),
+    // 1 = Variable Groups (partition into Current Line / Block / Function).
+    int debuggerVariablesGrouping = 0;  // default: Flat
+
     /**
      * @brief Get default configuration
      */
