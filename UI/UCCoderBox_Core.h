@@ -32,6 +32,7 @@ namespace CoderBox {
 class UCCoderBoxProject;
 class UCDebugView;
 class UCCoderBoxTextArea;
+class UCConfigDialog;
 
 // ===== MENU/TOOLBAR COMMAND IDS =====
 enum class CoderBoxCommand {
@@ -39,7 +40,8 @@ enum class CoderBoxCommand {
 
     // File
     FileNewProject, FileNewFile, FileOpen, FileOpenProject,
-    FileSave, FileSaveAs, FileSaveAll, FileCloseFile, FileCloseProject, FileExit,
+    FileSave, FileSaveAs, FileSaveAll, FileCloseFile, FileCloseProject,
+    FileConfiguration, FileExit,
 
     // Edit
     EditUndo, EditRedo, EditCut, EditCopy, EditPaste,
@@ -187,6 +189,14 @@ private:
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);
+
+    // ----- Configuration dialog + settings application -----
+    // ShowConfigDialog builds/shows the modal Configuration dialog and, on
+    // OK/Apply, writes the widget values into CoderBoxConfig, persists them
+    // (SaveConfig), and applies them live. ApplyEditorConfig pushes the current
+    // editor font settings onto every open editor.
+    void ShowConfigDialog();
+    void ApplyEditorConfig();
     std::shared_ptr<UltraCanvasTextArea> MakeOutputArea();
     std::string DetectLanguageFromPath(const std::string& path) const;
     void DrainUITasks();   // runs on UI thread
@@ -311,6 +321,10 @@ private:
     std::vector<std::string> tabFilePaths;   // tab index → file path (insertion order)
     std::string activeFilePath;
     std::string projectRootPath;
+
+    // Configuration dialog (kept alive across opens; also owned by DialogManager
+    // while shown).
+    std::shared_ptr<UCConfigDialog> configDialog_;
 };
 
 // Factory

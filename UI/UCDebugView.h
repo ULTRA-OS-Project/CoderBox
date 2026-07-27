@@ -8,6 +8,7 @@
 #include "UltraCanvasButton.h"
 #include "UltraCanvasSplitPane.h"
 #include "UltraCanvasTreeView.h"
+#include "UltraCanvasColumnsTreeView.h"
 #include "../Debug/Types/UCDebugStructs.h"   // StackFrame, Variable, DebugSessionState
 
 #include <memory>
@@ -46,6 +47,12 @@ public:
     void Clear();
     void SetState(DebugSessionState state);
 
+    // ----- Variables display mode (Columns / Classic) -----
+    // Forwards to the columnar variables tree; safe to call at any time. Wired
+    // to the "Display variables" setting in the Configuration dialog.
+    void SetVariablesDisplayMode(TreeDisplayMode mode);
+    TreeDisplayMode GetVariablesDisplayMode() const;
+
     // ----- Callbacks (wired by the app to UCDebugManager) -----
     std::function<void()> onStop;
     std::function<void()> onContinue;
@@ -65,7 +72,6 @@ public:
 private:
     void BuildUI(const std::string& iconsDir);
     void UpdateButtons();
-    static std::string FormatVariable(const Variable& v);
 
     // One entry in the per-frame variable tree cache. Owns its children so the
     // raw VarNode* stored in nodeToVar_ stays valid as children are appended.
@@ -94,9 +100,9 @@ private:
     std::shared_ptr<UltraCanvasButton>    btnStepInto_;
     std::shared_ptr<UltraCanvasButton>    btnStepOut_;
 
-    std::shared_ptr<UltraCanvasSplitPane> split_;
-    std::shared_ptr<UltraCanvasTreeView>  callStackTree_;
-    std::shared_ptr<UltraCanvasTreeView>  variablesTree_;
+    std::shared_ptr<UltraCanvasSplitPane>        split_;
+    std::shared_ptr<UltraCanvasTreeView>         callStackTree_;
+    std::shared_ptr<UltraCanvasColumnsTreeView>  variablesTree_;
 
     std::vector<StackFrame> frames_;
     DebugSessionState state_ = DebugSessionState::Inactive;

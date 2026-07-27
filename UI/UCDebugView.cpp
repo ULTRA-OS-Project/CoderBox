@@ -61,11 +61,21 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     callStackTree_->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
     leftPane->AddChild(callStackTree_);
 
-    // Variables tree
-    variablesTree_ = std::make_shared<UltraCanvasTreeView>("variables_tree");
+    // Variables tree — columnar Name / Type / Value layout (Columns is the default).
+    variablesTree_ = std::make_shared<UltraCanvasColumnsTreeView>("variables_tree");
     variablesTree_->SetBackgroundColor(Color(37, 37, 38));
     variablesTree_->SetTextColor(Color(204, 204, 204));
+    variablesTree_->SetSelectionColor(Color(32, 32, 32));
     variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
+    // Name / Type / Value columns. Name (the tree column) and Value flex to fill;
+    // Type is fixed with the orange accent. Value text is lightened so it stays
+    // readable on the dark background. Users can drag the boundaries to resize.
+    variablesTree_->SetColumns({
+        { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, Color(204, 204, 204), Colors::Transparent, 0, /*isTreeColumn*/true  },
+        { "type",  "Type",  128, 0,  1.0f, TextAlignment::Left, Color(40, 40, 40),    Color(255, 190, 130), 4, false },
+        { "value", "Value", 0,   48, 1.0f, TextAlignment::Left, Color(204, 204, 204), Colors::Transparent, 0, false },
+    });
+    variablesTree_->SetShowColumnHeader(true);
     // Expansion is strictly user-driven: don't auto-open the first child, or
     // expanding one struct would cascade a fetch into its first field.
     variablesTree_->SetShowFirstChildOnExpand(false);
@@ -79,13 +89,6 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     AddChild(split_);
 
     UpdateButtons();
-}
-
-std::string UCDebugView::FormatVariable(const Variable& v) {
-    std::string text = v.name;
-    if (!v.value.empty())  text += " = " + v.value;
-    if (!v.type.empty())   text += "  (" + v.type + ")";
-    return text;
 }
 
 void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
@@ -109,7 +112,24 @@ void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
 
 std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNode* n) {
     const std::string id = "var#" + std::to_string(varNodeSeq_++);
-    variablesTree_->AddNode(parentId, TreeNodeData(id, FormatVariable(n->var)));
+    // Compose the row for the active display mode. Columns feeds the separate
+    // Name / Type / Value columns; Classic has no columns, so fold the value into
+    // the displayed name ("name = value").
+    std::string vTypeText = n->var.type;
+    std::string vValueText = n->var.value;
+    std::string vNameText = n->var.name;
+
+    const bool classic = variablesTree_ &&
+        variablesTree_->GetDisplayMode() == TreeDisplayMode::Classic;
+
+    TreeNodeData d(id, vNameText);
+    if (classic) {
+        if (!vValueText.empty()) d.text = "<span color='#ffff80'>" + vNameText + "</span> = <span color='#ffffff'>" + vValueText + "</span> (" + vTypeText + ")";
+    } else {
+        d.SetCell("type",  vTypeText);
+        d.SetCell("value", vValueText);
+    }
+    variablesTree_->AddNode(parentId, d);
     nodeToVar_[id] = n;
 
     if (n->var.hasChildren) {
@@ -159,6 +179,19 @@ void UCDebugView::ShowFrame(int frameLevel) {
         }
     }
     RenderCurrentFrame();
+}
+
+void UCDebugView::SetVariablesDisplayMode(TreeDisplayMode mode) {
+    if (!variablesTree_) return;
+    if (variablesTree_->GetDisplayMode() == mode) return;
+    variablesTree_->SetDisplayMode(mode);
+    // Row text is composed per-mode in AddVarNodeRecursive, so rebuild the current
+    // frame's rows (expansion state is restored from cache) to reflect the switch.
+    RenderCurrentFrame();
+}
+
+TreeDisplayMode UCDebugView::GetVariablesDisplayMode() const {
+    return variablesTree_ ? variablesTree_->GetDisplayMode() : TreeDisplayMode::Columns;
 }
 
 void UCDebugView::ResetVariables() {

@@ -159,6 +159,7 @@ set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
     UI/UltraCanvasSearchBar.cpp
     UI/UCCoderBoxTextArea.cpp
+    UI/UCConfigDialog.cpp
     CoderBox.cpp
     main.cpp
 )
@@ -168,6 +169,7 @@ set(CODERBOX_CORE_HEADERS
     UI/UCCoderBox_Core.h
     UI/UltraCanvasSearchBar.h
     UI/UCCoderBoxTextArea.h
+    UI/UCConfigDialog.h
 )
 
 # Project management sources

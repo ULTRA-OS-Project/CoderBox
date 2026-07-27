@@ -110,7 +110,16 @@ struct CoderBoxConfig {
     // Plugin settings
     bool autoDetectCompilers = true;
     std::map<std::string, std::string> customCompilerPaths;
-    
+
+    // Editor settings
+    float editorFontSize = 12.0f;
+    std::string editorFontFamily = "Monospace";
+
+    // Debugger settings — matches UltraCanvas::TreeDisplayMode ordinals
+    // (0 = Classic single-line rows, 1 = Columns Name/Type/Value); stored as
+    // int to avoid a framework include in this business-logic header.
+    int debuggerVariablesDisplay = 1;   // default: Columns
+
     /**
      * @brief Get default configuration
      */

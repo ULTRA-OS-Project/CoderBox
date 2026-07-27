@@ -89,8 +89,15 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "defaultProjectPath") defaultProjectPath = value;
         else if (key == "maxRecentProjects") maxRecentProjects = std::stoi(value);
         else if (key == "autoDetectCompilers") autoDetectCompilers = (value == "true" || value == "1");
+        else if (key == "editorFontSize") {
+            try { editorFontSize = std::stof(value); } catch (...) {}
+        }
+        else if (key == "editorFontFamily") editorFontFamily = value;
+        else if (key == "debuggerVariablesDisplay") {
+            try { debuggerVariablesDisplay = std::stoi(value); } catch (...) {}
+        }
     }
-    
+
     return true;
 }
 
@@ -114,8 +121,15 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
     file << "maxRecentProjects=" << maxRecentProjects << "\n\n";
     
     file << "[Plugins]\n";
-    file << "autoDetectCompilers=" << (autoDetectCompilers ? "true" : "false") << "\n";
-    
+    file << "autoDetectCompilers=" << (autoDetectCompilers ? "true" : "false") << "\n\n";
+
+    file << "[Editor]\n";
+    file << "editorFontSize=" << editorFontSize << "\n";
+    file << "editorFontFamily=" << editorFontFamily << "\n\n";
+
+    file << "[Debugger]\n";
+    file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
+
     return true;
 }
 

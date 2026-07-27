@@ -40,7 +40,7 @@ enum class TreeNodeType {
  */
 inline std::string GetTreeNodeIcon(TreeNodeType type) {
     switch (type) {
-        case TreeNodeType::Root:         return "project";
+        case TreeNodeType::Root:         return "folder";
         case TreeNodeType::Folder:       return "folder";
         case TreeNodeType::SourceFile:   return "file-code";
         case TreeNodeType::HeaderFile:   return "file-header";

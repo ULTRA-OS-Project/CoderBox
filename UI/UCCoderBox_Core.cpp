@@ -2,6 +2,7 @@
 // CoderBox - UI shell implementation
 #include "UCCoderBox_Core.h"
 #include "UCCoderBoxTextArea.h"
+#include "UCConfigDialog.h"
 #include "UltraCanvasEvent.h"   // UCEvent, UCKeys, UCEventType (for debug hotkeys)
 #include "UltraCanvasNativeDialogs.h"
 #include "../Project/UCCoderBoxProject.h"
@@ -137,6 +138,9 @@ void UCCoderBoxApplication::CreateMenuBar() {
         MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       NormalizePath(GetResourcesDir() + "media/icons/close_tab.svg"),
                                          cmd(CoderBoxCommand::FileCloseFile)),
         MenuItemData::Action            ("Close Project",                   cmd(CoderBoxCommand::FileCloseProject)),
+        MenuItemData::Separator(),
+        MenuItemData::Action            ("Configuration...", NormalizePath(GetResourcesDir() + "media/icons/settings-sliders.svg"),
+                                         cmd(CoderBoxCommand::FileConfiguration)),
         MenuItemData::Separator(),
         MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       NormalizePath(GetResourcesDir() + "media/icons/exit.svg"),
                                          cmd(CoderBoxCommand::FileExit)),
@@ -383,6 +387,9 @@ void UCCoderBoxApplication::CreateLayout() {
     // Pass the icons dir with its trailing slash intact (NormalizePath would strip
     // it, yielding paths like ".../iconsplay.svg").
     debugView->Initialize(GetResourcesDir() + "media/icons/");
+    // Apply the persisted "Display variables" (Columns/Classic) setting.
+    debugView->SetVariablesDisplayMode(
+        static_cast<TreeDisplayMode>(GetCoderBox().GetConfig().debuggerVariablesDisplay));
     outputConsole->AddTab("Debug", debugView);
     WireDebugView();
 #else
@@ -569,6 +576,11 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
     // when the extension is unknown.
     editor->SetProgrammingLanguageByFilename(p.filename().string());
     editor->SetHighlightSyntax(true);
+    // Apply the configured editor font (size + family).
+    {
+        const auto& cfg = GetCoderBox().GetConfig();
+        editor->SetFont(cfg.editorFontFamily, cfg.editorFontSize);
+    }
     // Mirror caret position into the status bar (1-based for display).
     editor->SetOnCursorPositionChanged([this](const LineColumnIndex& pos) {
         SetCursorPosition(pos.lineIndex + 1, pos.columnIndex + 1);
@@ -1010,6 +1022,9 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         case CoderBoxCommand::FileSaveAll:
             SaveAllFiles();
             return;
+        case CoderBoxCommand::FileConfiguration:
+            ShowConfigDialog();
+            return;
         case CoderBoxCommand::FileExit:
             app.RequestExit();
             return;
@@ -1044,6 +1059,45 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
     }
 
     if (onCommand) onCommand(cmd);
+}
+
+// Push the configured editor font onto every open editor.
+void UCCoderBoxApplication::ApplyEditorConfig() {
+    const auto& cfg = GetCoderBox().GetConfig();
+    for (auto& [path, info] : openEditors) {
+        if (info.editor) info.editor->SetFont(cfg.editorFontFamily, cfg.editorFontSize);
+    }
+}
+
+// Build + show the modal Configuration dialog. OK/Apply write the widget values
+// back into CoderBoxConfig, persist them, and apply them live.
+void UCCoderBoxApplication::ShowConfigDialog() {
+    const auto& cfg = GetCoderBox().GetConfig();
+
+    configDialog_ = std::make_shared<UCConfigDialog>();
+    // Seed values BEFORE Build() so the dialog applies them to its widgets while
+    // the content subtree is still detached (see UCConfigDialog crash fix).
+    configDialog_->SetEditorFontSize(cfg.editorFontSize);
+    configDialog_->SetEditorFontFamily(cfg.editorFontFamily);
+    configDialog_->SetDebuggerVariablesDisplay(cfg.debuggerVariablesDisplay);
+    configDialog_->Build();
+
+    configDialog_->onApply = [this]() {
+        auto& c = GetCoderBox().GetConfig();
+        c.editorFontSize           = configDialog_->GetEditorFontSize();
+        c.editorFontFamily         = configDialog_->GetEditorFontFamily();
+        c.debuggerVariablesDisplay = configDialog_->GetDebuggerVariablesDisplay();
+        GetCoderBox().SaveConfig();
+        ApplyEditorConfig();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+        if (debugView) {
+            debugView->SetVariablesDisplayMode(
+                static_cast<TreeDisplayMode>(c.debuggerVariablesDisplay));
+        }
+#endif
+    };
+
+    configDialog_->ShowModal(mainWindow.get());
 }
 
 std::string UCCoderBoxApplication::DetectLanguageFromPath(const std::string& path) const {
