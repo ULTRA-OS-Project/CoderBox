@@ -125,7 +125,7 @@ void UCCoderBoxApplication::CreateMenuBar() {
     menuBar->AddItem(MenuItemData::Submenu("File", {
         MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       IconPath("add-document.svg"),
                                          cmd(CoderBoxCommand::FileNewFile)),
-        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", IconPath("add-document.svg"),
+        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", IconPath("new-project.svg"),
                                          cmd(CoderBoxCommand::FileNewProject)),
         MenuItemData::Separator(),
         MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       IconPath("folder-open.svg"),
@@ -188,7 +188,7 @@ void UCCoderBoxApplication::CreateMenuBar() {
                                          cmd(CoderBoxCommand::BuildRun)),
         MenuItemData::ActionWithShortcut("Debug",         "Shift+F9",     IconPath("debug.svg"),
                                          cmd(CoderBoxCommand::BuildDebug)),
-        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     IconPath("square-filled.svg"),
+        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     IconPath("stop.svg"),
                                          cmd(CoderBoxCommand::BuildStop)),
         MenuItemData::Separator(),
         MenuItemData::ActionWithShortcut("Next Error",     "F8",          IconPath("error-next.svg"),
@@ -256,7 +256,8 @@ void UCCoderBoxApplication::CreateToolbar() {
         .Build();
 
     // The toolbar draws icons as one-colour silhouettes in the text colour;
-    // the build/run/debug icons are drawn in colour, so show them as they are.
+    // the build/run/debug icons (and the red Stop the Debug button switches
+    // to) are drawn in colour, so show them as they are.
     for (const char* id : {"build", "run", "buildrun", "debug"}) {
         if (auto b = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget(id)))
             b->SetUseIconAsMask(false);
@@ -932,8 +933,7 @@ void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
                               state == DebugSessionState::Stepping);
     if (debugButton_) {
         debugButton_->SetText(sessionLive ? "Stop" : "Debug");
-        debugButton_->SetIcon(IconPath(sessionLive ? "square-filled.svg" : "debug.svg"));
-        debugButton_->SetUseIconAsMask(sessionLive);   // the Stop square follows the text colour
+        debugButton_->SetIcon(IconPath(sessionLive ? "stop.svg" : "debug.svg"));
     }
 
     if (state == DebugSessionState::Terminated ||

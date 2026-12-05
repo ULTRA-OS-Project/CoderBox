@@ -61,9 +61,11 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // ----- Toolbar (top, fixed height) -----
     toolbar_ = std::make_shared<UltraCanvasToolbar>("debug_toolbar");
-    btnStop_     = toolbar_->AddButton("dbg_stop",      "Stop (Ctrl-F2)",      icon("square-filled.svg"),                 [this] { if (onStop)     onStop(); });
+    btnStop_     = toolbar_->AddButton("dbg_stop",      "Stop (Ctrl-F2)",      icon("stop.svg"),                          [this] { if (onStop)     onStop(); });
     btnContinue_ = toolbar_->AddButton("dbg_continue",  "Continue (F9)",  icon("run.svg"),    [this] { if (onContinue) onContinue(); });
-    if (btnContinue_) btnContinue_->SetUseIconAsMask(false);   // keep the Run icon's blue
+    // Stop and Continue are drawn in colour (red, blue): show them as they are.
+    if (btnStop_)     btnStop_->SetUseIconAsMask(false);
+    if (btnContinue_) btnContinue_->SetUseIconAsMask(false);
     btnPause_    = toolbar_->AddButton("dbg_pause",     "Pause",     icon("pause.svg"),  [this] { if (onPause)    onPause(); });
     toolbar_->AddSeparator();
     btnStepOver_ = toolbar_->AddButton("dbg_step_over", "Step Over (F8)", icon("arrow-right-to-line.svg"), [this] { if (onStepOver) onStepOver(); });
