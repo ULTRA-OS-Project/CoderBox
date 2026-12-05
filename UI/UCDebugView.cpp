@@ -165,8 +165,8 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     // ----- Horizontal split: call stack (left) | variables (right) -----
     split_ = std::make_shared<UltraCanvasSplitPane>("debug_split", SplitOrientation::Horizontal);
     split_->layoutItem.SetFlexGrow(1).SetFlexShrink(1).SetAlignSelf(AlignSelf::Stretch);
-    auto leftPane  = split_->AddPane(0.45);
-    auto rightPane = split_->AddPane(0.55);
+    auto leftPane  = split_->AddPane(0.25);
+    auto rightPane = split_->AddPane(0.75);
     split_->SetPaneMinSize(0, 120);
     split_->SetPaneMinSize(1, 150);
 
