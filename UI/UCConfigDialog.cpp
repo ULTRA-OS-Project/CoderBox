@@ -1,5 +1,6 @@
 // UI/UCConfigDialog.cpp
 #include "UCConfigDialog.h"
+#include "UCMarkupText.h"   // ApplyCoderBoxTreeLook
 #include "UltraCanvasButton.h"
 
 #include <cstdio>
@@ -113,6 +114,7 @@ std::shared_ptr<UltraCanvasContainer> UCConfigDialog::BuildTree() {
     tree_ = std::make_shared<UltraCanvasTreeView>("cfg-tree", 0, 0, kTreeW, 100);
     tree_->SetSelectionMode(TreeSelectionMode::Single);
     tree_->SetShowExpandButtons(false);
+    ApplyCoderBoxTreeLook(*tree_);
     tree_->SetRootNode(TreeNodeData("__root__", "Settings"));
     tree_->AddNode("__root__", TreeNodeData("editor",   "Editor"));
     tree_->AddNode("__root__", TreeNodeData("debugger", "Debugger"));

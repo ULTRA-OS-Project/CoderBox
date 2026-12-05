@@ -70,12 +70,11 @@ public:
     using UltraCanvasColumnsTreeView::UltraCanvasColumnsTreeView;
     void Render(IRenderContext* ctx, const Rect2Df& dirtyRect) override;
     bool OnEvent(const UCEvent& event) override;
-    // UltraCanvas tree views take no keyboard focus; these do, and claim it
-    // on a click, so they get the keys (Delete in Watches).
-    bool AcceptsFocus() const override { return true; }
 
     // A key pressed while the tree has focus; return true to consume it
-    // (the Watches tab removes the selected watch on Delete).
+    // (the Watches tab removes the selected watch on Delete). The tree's own
+    // keys (the arrows, Enter, Space, Home, End) are not seen here unless the
+    // handler lets them through.
     std::function<bool(const UCEvent&)> onKeyDown;
 
 private:

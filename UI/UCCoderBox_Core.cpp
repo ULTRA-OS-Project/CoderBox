@@ -429,6 +429,7 @@ void UCCoderBoxApplication::CreateLayout() {
     projectTree = std::make_shared<UltraCanvasTreeView>("project_tree");
     projectTree->SetBackgroundColor(currentTheme.panelBackground);
     projectTree->SetTextColor(currentTheme.textColor);
+    ApplyCoderBoxTreeLook(*projectTree);
     if (configuration.darkTheme) {
         // The tree's default hover is a pale blue that light text vanishes on.
         projectTree->SetSelectionColor(currentTheme.selectedColor);
@@ -666,8 +667,8 @@ void UCCoderBoxApplication::OpenProject(const std::string& projectPath) {
 void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& folderPath) {
     if (!projectTree) return;
 
-    // Tree rows are drawn as markup: escape names ("R&D", "a<b>.txt").
-    const std::string rootName = EscapeMarkup(fs::path(folderPath).filename().string());
+    // Names as written ("R&D", "a<b>.txt"), escaped where the tree takes markup.
+    const std::string rootName = TreeText(fs::path(folderPath).filename().string());
     projectTree->SetRootNode(TreeNodeData("__root__", rootName));
     TreeNode* root = projectTree->SetRootNode(TreeNodeData("__root__", rootName));
     if (!root) return;
@@ -688,7 +689,7 @@ void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& fol
                 if (!name.empty() && name[0] == '.') continue;  // skip hidden
                 if (name == "build" || name == "cmake-build-debug" || name == "cmake-build-release") continue;
 
-                TreeNodeData d(entry.path().string(), EscapeMarkup(name));
+                TreeNodeData d(entry.path().string(), TreeText(name));
                 d.userData = new std::string(entry.path().string());  // leaked: tied to tree lifetime
                 TreeNode* child = parent->AddChild(d);
                 if (entry.is_directory(ec) && child) walk(child, entry.path());

@@ -159,8 +159,7 @@ void UCVariablesTreeView::Render(IRenderContext* ctx, const Rect2Df& dirtyRect) 
 }
 
 bool UCVariablesTreeView::OnEvent(const UCEvent& event) {
-    // A click takes the keyboard focus (widgets claim it themselves).
-    if (event.type == UCEventType::MouseDown && !IsFocused()) SetFocus(true);
+    // The tree takes the keyboard focus on a click itself; the keys come here.
     if (event.type == UCEventType::KeyDown && onKeyDown && onKeyDown(event)) return true;
     return UltraCanvasColumnsTreeView::OnEvent(event);
 }
@@ -220,9 +219,9 @@ void UCVariablesTreeView::FitColumns(IRenderContext* ctx) {
     int nameNeed = ctx->GetTextLineWidth(cols[nameIdx].title) + GetTextPadding() + pad;
     int typeNeed = ctx->GetTextLineWidth(cols[typeIdx].title) + pad;
     for (const Row& r : rows) {
-        nameNeed = std::max(nameNeed, r.offset + ctx->GetTextLineWidth(UnescapeMarkup(r.node->data.text)) + pad);
+        nameNeed = std::max(nameNeed, r.offset + ctx->GetTextLineWidth(ShownTreeText(r.node->data.text)) + pad);
         if (const TreeCellData* type = r.node->data.GetCell("type"))
-            typeNeed = std::max(typeNeed, ctx->GetTextLineWidth(UnescapeMarkup(type->text)) + pad);
+            typeNeed = std::max(typeNeed, ctx->GetTextLineWidth(ShownTreeText(type->text)) + pad);
     }
     ctx->PopState();
 
@@ -290,7 +289,7 @@ void UCFramesTreeView::FitColumns(IRenderContext* ctx) {
     int needUser = need;
     for (const TreeNode* n : rows)
         if (const TreeCellData* loc = n->data.GetCell("location")) {
-            const int w = ctx->GetTextLineWidth(UnescapeMarkup(loc->text)) + pad;
+            const int w = ctx->GetTextLineWidth(ShownTreeText(loc->text)) + pad;
             need = std::max(need, w);
             if (loc->textColor == Colors::Transparent) needUser = std::max(needUser, w);
         }
@@ -354,6 +353,7 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     callStackTree_->SetTextColor(colors_.text);
     callStackTree_->SetSelectionColor(colors_.selection);
     callStackTree_->SetHoverColor(colors_.hover);
+    ApplyCoderBoxTreeLook(*callStackTree_);
     callStackTree_->SetSelectionMode(TreeSelectionMode::Single);
     callStackTree_->SetColumns({
         { "function", "Function", 0,  0, 1.0f, TextAlignment::Left, colors_.text,     Colors::Transparent, 0, /*isTreeColumn*/true  },
@@ -393,6 +393,7 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     variablesTree_->SetTextColor(colors_.text);
     variablesTree_->SetSelectionColor(colors_.selection);
     variablesTree_->SetHoverColor(colors_.hover);
+    ApplyCoderBoxTreeLook(*variablesTree_);
     variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
     // Name / Type / Value columns. UCVariablesTreeView fits Name and Type to
     // their contents before painting and gives Value the rest; these are the
@@ -429,6 +430,7 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
         t->SetTextColor(colors_.text);
         t->SetSelectionColor(colors_.selection);
         t->SetHoverColor(colors_.hover);
+        ApplyCoderBoxTreeLook(*t);
         t->SetSelectionMode(TreeSelectionMode::Single);
         t->SetColumns({
             { "name",  c1, 0,   0,  2.0f, TextAlignment::Left, colors_.text, Colors::Transparent, 0, true  },
@@ -514,10 +516,10 @@ void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
     }
 
     auto frameRow = [&](int i) {
-        TreeNodeData d("frame_" + std::to_string(i), EscapeMarkup(FrameFunctionText(frames_[i])));
+        TreeNodeData d("frame_" + std::to_string(i), TreeText(FrameFunctionText(frames_[i])));
         const Color muted = colors_.mutedText;
         if (!user[i]) d.textColor = muted;
-        d.SetCell("location", EscapeMarkup(FrameLocationText(frames_[i])),
+        d.SetCell("location", TreeText(FrameLocationText(frames_[i])),
                   user[i] ? Colors::Transparent : muted);
         return d;
     };
@@ -531,7 +533,7 @@ void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
         if (anyUser && end > i) {
             // Named after its outermost frame: the call the user's code made.
             const std::string gid = "group_" + std::to_string(end);
-            TreeNodeData g(gid, EscapeMarkup(ShortFunctionName(frames_[end].functionName)));
+            TreeNodeData g(gid, TreeText(ShortFunctionName(frames_[end].functionName)));
             g.textColor = colors_.mutedText;
             g.SetCell("location", std::to_string(end - i + 1) + " library frames", colors_.mutedText);
             callStackTree_->AddNode("__stack__", g);
@@ -570,9 +572,9 @@ std::string UCDebugView::AddVarNodeRecursive(VarTree& t, const std::string& pare
     // Node text (and every column cell) is rendered as pango markup, so escape the
     // dynamic parts before embedding — otherwise a '&' (references), '<'/'>'
     // (templates, "<optimized out>") aborts the markup parse and blanks the row.
-    const std::string nameE = EscapeMarkup(vNameText);
-    const std::string valE  = EscapeMarkup(vValueText);
-    const std::string typeE = EscapeMarkup(vTypeText);
+    const std::string nameE = TreeText(vNameText);
+    const std::string valE  = TreeText(vValueText);
+    const std::string typeE = TreeText(vTypeText);
 
     TreeNodeData d(id, nameE);
     if (classic) {
@@ -939,11 +941,11 @@ void UCDebugView::RenderWatches() {
         if (!row) continue;
 
         if (!watchErrors_[i].empty()) {
-            row->data.SetCell("value", EscapeMarkup(watchErrors_[i]), colors_.errorText);
+            row->data.SetCell("value", TreeText(watchErrors_[i]), colors_.errorText);
         } else if (currentFrame_ == 0) {
             auto before = watchBefore_.find(watchExprs_[i]);
             if (before != watchBefore_.end() && before->second != n->var.value)
-                row->data.SetCell("value", EscapeMarkup(n->var.value), colors_.changedText);
+                row->data.SetCell("value", TreeText(n->var.value), colors_.changedText);
         }
     }
 
@@ -1009,7 +1011,7 @@ void UCDebugView::RefreshRegisters() {
     registersTree_->SetRootNode(TreeNodeData("__regs__", "Registers"));
     auto addGroup = [&](const char* id, const char* title, const std::vector<const Register*>& list) {
         if (list.empty()) return;
-        TreeNodeData g(id, EscapeMarkup(title));
+        TreeNodeData g(id, TreeText(title));
         g.textColor = colors_.groupText;
         registersTree_->AddNode("__regs__", g);
         for (const Register* r : list) {
@@ -1017,15 +1019,15 @@ void UCDebugView::RefreshRegisters() {
             const bool parsed = ParseRegisterValue(r->value, v);
             Color dColor;
             const std::string d = details(*r, v, parsed, dColor);
-            TreeNodeData row("reg_" + r->name, EscapeMarkup(r->name));
+            TreeNodeData row("reg_" + r->name, TreeText(r->name));
             bool changed = false;
             if (currentFrame_ == 0) {
                 regsNow_[r->name] = r->value;
                 auto before = regsBefore_.find(r->name);
                 changed = before != regsBefore_.end() && before->second != r->value;
             }
-            row.SetCell("type", EscapeMarkup(r->value), changed ? colors_.changedText : Colors::Transparent);
-            row.SetCell("value", EscapeMarkup(d), dColor);
+            row.SetCell("type", TreeText(r->value), changed ? colors_.changedText : Colors::Transparent);
+            row.SetCell("value", TreeText(d), dColor);
             registersTree_->AddNode(id, row);
         }
         if (regGroupOpen_[id])
