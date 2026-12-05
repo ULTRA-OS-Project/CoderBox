@@ -25,9 +25,92 @@ namespace fs = std::filesystem;
 namespace UltraCanvas {
 namespace CoderBox {
 
+// In the dark theme icons come from media/icons/dark/ when a copy is there
+// (scripts/make_dark_icons.py makes them: the black line art redrawn in light
+// grey, so it stays visible on dark menus and toolbars).
+static bool darkIcons = false;
+
 // Full path of an icon under Resources/media/icons.
 static std::string IconPath(const std::string& file) {
+    if (darkIcons) {
+        const std::string dark = NormalizePath(GetResourcesDir() + "media/icons/dark/" + file);
+        std::error_code ec;
+        if (fs::is_regular_file(fs::path(std::u8string(dark.begin(), dark.end())), ec)) return dark;
+    }
     return NormalizePath(GetResourcesDir() + "media/icons/" + file);
+}
+
+// ----- Dark-theme styling for UltraCanvas widgets that default to light -----
+
+// Toolbar background, its buttons, dropdowns and separators. Only colours
+// change: each button keeps its icon mode (tinted or full colour).
+static void StyleToolbarDark(UltraCanvasToolbar& bar, const CoderBoxTheme& t) {
+    bar.SetBackgroundColor(t.toolbarBackground);
+    bar.SetBorders(1, Color(30, 30, 30));
+    for (int i = 0; i < bar.GetItemCount(); ++i) {
+        auto w = bar.GetWidgetAt(i);
+        if (auto b = std::dynamic_pointer_cast<UltraCanvasButton>(w)) {
+            ButtonStyle s = b->GetStyle();
+            s.normalColor       = Color(72, 72, 75);
+            s.hoverColor        = Color(90, 90, 95);
+            s.pressedColor      = t.selectedColor;
+            s.disabledColor     = Color(64, 64, 66);
+            s.normalTextColor   = t.textColor;
+            s.hoverTextColor    = t.activeTextColor;
+            s.pressedTextColor  = t.activeTextColor;
+            s.disabledTextColor = Color(120, 120, 120);
+            s.borderColor       = Color(95, 95, 100);
+            b->SetStyle(s);
+        } else if (auto d = std::dynamic_pointer_cast<UltraCanvasDropdown>(w)) {
+            DropdownStyle s = d->GetStyle();
+            s.normalColor         = Color(51, 51, 53);
+            s.hoverColor          = Color(70, 70, 74);
+            s.pressedColor        = Color(70, 70, 74);
+            s.disabledColor       = Color(51, 51, 53);
+            s.borderColor         = Color(95, 95, 100);
+            s.normalTextColor     = t.textColor;
+            s.disabledTextColor   = Color(120, 120, 120);
+            s.listBackgroundColor = t.panelBackground;
+            s.listBorderColor     = Color(95, 95, 100);
+            s.itemHoverColor      = Color(70, 70, 74);
+            s.itemSelectedColor   = t.selectedColor;
+            d->SetStyle(s);
+        } else if (auto sep = std::dynamic_pointer_cast<UltraCanvasSeparator>(w)) {
+            sep->SetColor(Color(90, 90, 90));
+        }
+    }
+}
+
+// Tab strip of a tabbed container whose pages have background `content`.
+static void StyleTabsDark(UltraCanvasTabbedContainer& tabs, const CoderBoxTheme& t,
+                          const Color& content) {
+    tabs.tabBarColor            = t.tabBarBackground;
+    tabs.activeTabColor         = content;
+    tabs.inactiveTabColor       = Color(56, 56, 58);
+    tabs.hoveredTabColor        = Color(70, 70, 74);
+    tabs.disabledTabColor       = Color(50, 50, 50);
+    tabs.tabBorderColor         = Color(70, 70, 70);
+    tabs.tabContentBorderColor  = Color(70, 70, 70);
+    tabs.activeTabTextColor     = t.activeTextColor;
+    tabs.inactiveTabTextColor   = Color(170, 170, 170);
+    tabs.disabledTabTextColor   = Color(110, 110, 110);
+    tabs.closeButtonColor       = Color(160, 160, 160);
+    tabs.contentAreaColor       = content;
+    tabs.tabSeparatorColor      = Color(70, 70, 70);
+    tabs.navButtonBackgroundColor = Color(60, 60, 60);
+    tabs.navButtonIconColor     = t.textColor;
+    tabs.newTabButtonColor      = Color(56, 56, 58);
+    tabs.newTabButtonHoverColor = Color(70, 70, 74);
+    tabs.newTabButtonIconColor  = t.textColor;
+    tabs.SetBackgroundColor(t.tabBarBackground);
+}
+
+static void StyleSplitDark(UltraCanvasSplitPane& split, const CoderBoxTheme& t) {
+    SplitPaneStyle s = split.GetSplitPaneStyle();
+    s.splitterColor       = Color(60, 60, 60);
+    s.splitterHoverColor  = Color(90, 90, 95);
+    s.splitterActiveColor = t.accentColor;
+    split.SetSplitPaneStyle(s);
 }
 
 // ===== THEME =====
@@ -56,6 +139,7 @@ UCCoderBoxApplication::~UCCoderBoxApplication() = default;
 bool UCCoderBoxApplication::Initialize(const CoderBoxConfiguration& config) {
     configuration = config;
     currentTheme = config.darkTheme ? CoderBoxTheme::Dark() : CoderBoxTheme::Light();
+    darkIcons = config.darkTheme;
 
     if (!app.Initialize("CoderBox")) {
         std::cerr << "CoderBox: failed to initialize UltraCanvas application\n";
@@ -215,6 +299,22 @@ void UCCoderBoxApplication::CreateMenuBar() {
         MenuItemData::Action("About CoderBox", IconPath("info.svg"), cmd(CoderBoxCommand::HelpAbout)),
     }));
 
+    if (configuration.darkTheme) {
+        // Keep the menu bar's own sizes and spacing; change only the colours.
+        MenuStyle style = menuBar->GetStyle();
+        style.backgroundColor = currentTheme.menuBarBackground;
+        style.textColor       = currentTheme.textColor;
+        style.hoverTextColor  = currentTheme.activeTextColor;
+        style.pressedColor    = currentTheme.selectedColor;
+        style.disabledTextColor = Color(120, 120, 120);
+        style.headerTextColor = Color(170, 170, 170);
+        style.borderColor     = Color(30, 30, 30);
+        style.separatorColor  = Color(80, 80, 80);
+        style.shortcutColor   = Color(170, 170, 170);
+        style.hoverColor      = currentTheme.selectedColor;
+        menuBar->SetStyle(style);
+    }
+
     mainWindow->AddChild(menuBar);
 }
 
@@ -254,6 +354,8 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddStretch()
         .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
+
+    if (configuration.darkTheme) StyleToolbarDark(*toolbar, currentTheme);
 
     // The toolbar draws icons as one-colour silhouettes in the text colour;
     // the build/run/debug icons (and the red Stop the Debug button switches
@@ -310,6 +412,7 @@ void UCCoderBoxApplication::CreateLayout() {
     auto bottomPane = mainVerticalSplit->AddPane(0.30);
     mainVerticalSplit->SetPaneMinSize(0, 150);   // tree + editor area
     mainVerticalSplit->SetPaneMinSize(1, 100);   // output console
+    if (configuration.darkTheme) StyleSplitDark(*mainVerticalSplit, currentTheme);
 
     // ----- Inner horizontal split (top pane): tree (left) | editor area (right) -----
     mainHorizontalSplit = std::make_shared<UltraCanvasSplitPane>(
@@ -319,11 +422,17 @@ void UCCoderBoxApplication::CreateLayout() {
     auto rightPane = mainHorizontalSplit->AddPane(0.75);
     mainHorizontalSplit->SetPaneMinSize(0, 150);
     mainHorizontalSplit->SetPaneMinSize(1, 300);
+    if (configuration.darkTheme) StyleSplitDark(*mainHorizontalSplit, currentTheme);
 
     // Project tree fills the left pane
     projectTree = std::make_shared<UltraCanvasTreeView>("project_tree");
     projectTree->SetBackgroundColor(currentTheme.panelBackground);
     projectTree->SetTextColor(currentTheme.textColor);
+    if (configuration.darkTheme) {
+        // The tree's default hover is a pale blue that light text vanishes on.
+        projectTree->SetSelectionColor(currentTheme.selectedColor);
+        projectTree->SetHoverColor(Color(55, 55, 58));
+    }
     projectTree->SetRootNode(TreeNodeData("__root__", "Explorer"));
     projectTree->onNodeDoubleClicked = [this](TreeNode* node) {
         if (!node || !node->data.userData) return;
@@ -337,6 +446,7 @@ void UCCoderBoxApplication::CreateLayout() {
     // ----- Editor tabs fill the right pane of the top split -----
     editorTabs = std::make_shared<UltraCanvasTabbedContainer>("editor_tabs");
     editorTabs->SetBackgroundColor(currentTheme.editorBackground);
+    if (configuration.darkTheme) StyleTabsDark(*editorTabs, currentTheme, currentTheme.editorBackground);
     // Show the X close button on every editor tab. Output console tabs stay
     // non-closable (default NoClose).
     editorTabs->SetCloseMode(TabCloseMode::Closable);
@@ -391,6 +501,7 @@ void UCCoderBoxApplication::CreateLayout() {
 
     outputConsole = std::make_shared<UltraCanvasTabbedContainer>("output_console");
     outputConsole->SetBackgroundColor(currentTheme.panelBackground);
+    if (configuration.darkTheme) StyleTabsDark(*outputConsole, currentTheme, currentTheme.panelBackground);
 
     buildOutput       = MakeOutputArea();
     errorsOutput      = MakeOutputArea();
@@ -422,6 +533,10 @@ void UCCoderBoxApplication::CreateLayout() {
         GetCoderBox().GetConfig().debuggerVariablesGrouping == 1
             ? UCDebugView::VariableGroupingMode::Groups
             : UCDebugView::VariableGroupingMode::Flat);
+    if (configuration.darkTheme && debugView->GetToolbar()) {
+        StyleToolbarDark(*debugView->GetToolbar(), currentTheme);
+        debugView->SetBackgroundColor(currentTheme.panelBackground);
+    }
     outputConsole->AddTab("Debug", debugView);
     WireDebugView();
 #else
@@ -515,6 +630,11 @@ void UCCoderBoxApplication::CreateLayout() {
 std::shared_ptr<UltraCanvasTextArea> UCCoderBoxApplication::MakeOutputArea() {
     auto area = std::make_shared<UltraCanvasTextArea>("output_area", 0, 0, 600, 200);
     area->SetReadOnly(true);
+    if (configuration.darkTheme) {
+        area->ApplyDarkTheme();
+        // The text area's yellow current-line tint is meant for white pages.
+        area->GetStyle().currentLineHighlightColor = Color(255, 255, 255, 14);
+    }
     area->SetBackgroundColor(currentTheme.panelBackground);
     area->SetTextColor(currentTheme.textColor);
     area->SetHighlightCurrentLine(true);
@@ -599,6 +719,10 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
     auto editor = std::make_shared<UCCoderBoxTextArea>("editor_" + p.filename().string(),
                                                        0, 0, 600, 400);
     editor->SetText(content);
+    if (configuration.darkTheme) {
+        editor->ApplyDarkTheme();   // background, gutter, syntax colours
+        editor->GetStyle().currentLineHighlightColor = Color(255, 255, 255, 14);
+    }
     editor->SetBackgroundColor(currentTheme.editorBackground);
     editor->SetHighlightCurrentLine(true);
     editor->SetTextColor(currentTheme.textColor);

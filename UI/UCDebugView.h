@@ -21,8 +21,8 @@ namespace UltraCanvas {
 namespace CoderBox {
 
 // Colours of the debug view. Light() matches CoderBox's light theme (white
-// panels, dark text, the editor's blue for selection); Dark() is the original
-// dark look.
+// panels, dark text, the editor's blue for selection); Dark() matches the
+// dark theme.
 struct UCDebugViewColors {
     Color background;        // panel and both trees
     Color text;              // frame names, variable names and values
@@ -44,7 +44,7 @@ struct UCDebugViewColors {
     }
     static UCDebugViewColors Dark() {
         return { Color(37, 37, 38), Color(204, 204, 204),
-                 Color(40, 40, 40), Color(255, 190, 130),
+                 Color(78, 201, 176), Colors::Transparent,
                  Color(255, 190, 130),
                  Color(9, 71, 113), Color(55, 55, 58),
                  Color(60, 60, 60), Color(220, 220, 220), Color(90, 90, 90) };
@@ -63,6 +63,9 @@ public:
     // Resources media/icons directory (with trailing separator); pass "" for none.
     void Initialize(const std::string& iconsDir,
                     const UCDebugViewColors& colors = UCDebugViewColors::Light());
+
+    // The Stop / Continue / Step toolbar, for the host to theme.
+    std::shared_ptr<UltraCanvasToolbar> GetToolbar() const { return toolbar_; }
 
     // ----- Data updates -----
     void SetCallStack(const std::vector<StackFrame>& frames);

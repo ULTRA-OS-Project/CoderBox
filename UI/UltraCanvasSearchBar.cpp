@@ -519,6 +519,8 @@ namespace UltraCanvas {
             s.normalColor = Color(40, 40, 40, 255);
             s.hoverColor  = Color(60, 60, 60, 255);
             s.normalTextColor   = Color(200, 200, 200, 255);
+            s.hoverTextColor    = Color(230, 230, 230, 255);
+            s.useIconAsMask     = true;   // draw the black icons in the light text colour
             btn->SetStyle(s);
         };
         applyBtnDark(searchIconButton);
