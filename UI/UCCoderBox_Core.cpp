@@ -261,31 +261,52 @@ void UCCoderBoxApplication::CreateToolbar() {
 
     auto cmd = [this](CoderBoxCommand c) { return [this, c] { DispatchCommand(c); }; };
 
+    // Icon-only buttons: what each does, with its shortcut, is the tooltip.
     toolbar = UltraCanvasToolbarBuilder("toolbar")
-        .AddButton("new",    "New",         NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"), cmd(CoderBoxCommand::FileNewFile))
-        .AddButton("open",   "Open",        NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"), cmd(CoderBoxCommand::FileOpenProject))
-        .AddButton("save",   "Save",        NormalizePath(GetResourcesDir() + "media/icons/save.svg"), cmd(CoderBoxCommand::FileSave))
+        .AddButton("new",    "", NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"), cmd(CoderBoxCommand::FileNewFile))
+        .AddButton("open",   "", NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"), cmd(CoderBoxCommand::FileOpenProject))
+        .AddButton("save",   "", NormalizePath(GetResourcesDir() + "media/icons/save.svg"), cmd(CoderBoxCommand::FileSave))
         .AddSeparator()
-        .AddButton("undo",   "Undo",        NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo))
-        .AddButton("redo",   "Redo",        NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo))
+        .AddButton("undo",   "", NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo))
+        .AddButton("redo",   "", NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo))
         .AddSeparator()
-        .AddButton("build",    "Build",       IconPath("build.svg"),     cmd(CoderBoxCommand::BuildBuild))
-        .AddButton("run",      "Run",         IconPath("run.svg"),       cmd(CoderBoxCommand::BuildRunOnly))
-        .AddButton("buildrun", "Build & Run", IconPath("build-run.svg"), cmd(CoderBoxCommand::BuildRun))
+        .AddButton("build",    "", IconPath("build.svg"),     cmd(CoderBoxCommand::BuildBuild))
+        .AddButton("run",      "", IconPath("run.svg"),       cmd(CoderBoxCommand::BuildRunOnly))
+        .AddButton("buildrun", "", IconPath("build-run.svg"), cmd(CoderBoxCommand::BuildRun))
         // No standalone Stop button: the Debug button doubles as start/stop for a
-        // debug session (label toggles Debug<->Stop). Build/run cancel stays on
-        // the Run ▸ Stop menu item (Shift+F5).
-        .AddButton("debug",    "Debug",       IconPath("debug.svg"),     cmd(CoderBoxCommand::BuildDebug))
+        // debug session (icon and tooltip toggle Debug<->Stop). Build/run cancel
+        // stays on the Build ▸ Stop menu item (Shift+F5).
+        .AddButton("debug",    "", IconPath("debug.svg"),     cmd(CoderBoxCommand::BuildDebug))
         .AddSeparator()
         // Config: static Debug/Release choice — items never change, so the
         // builder's string mapping is safe here. Target items are populated
-        // per-project (empty until a CMake project opens).
+        // per-project (empty until a CMake project opens); its caption says
+        // what the list is.
         .AddDropdownButton("config", "Debug", {"Debug", "Release"},
                            [this](const std::string& c) { ApplyBuildConfig(c, /*persist*/true); })
+        .AddLabel("target_caption", "Target:")
         .AddDropdownButton("target", "Target", {}, nullptr)
         .AddStretch()
-        .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
+        .AddButton("find",   "", NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
+    for (const auto& [id, tip] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"new",      "New File (Ctrl+N)"},
+             {"open",     "Open Folder (Ctrl+K Ctrl+O)"},
+             {"save",     "Save (Ctrl+S)"},
+             {"undo",     "Undo (Ctrl+Z)"},
+             {"redo",     "Redo (Ctrl+Y)"},
+             {"build",    "Build (Ctrl+B)"},
+             {"run",      "Run"},
+             {"buildrun", "Build & Run (Ctrl+F5)"},
+             {"debug",    "Debug (Shift+F9)"},
+             {"config",   "Build configuration"},
+             {"target_caption", "The CMake target that Build, Run and Debug use"},
+             {"target",   "The CMake target that Build, Run and Debug use"},
+             {"find",     "Find in File (Ctrl+F)"}}) {
+        if (auto w = toolbar->GetWidget(id)) w->SetTooltip(tip);
+    }
+    if (auto caption = std::dynamic_pointer_cast<UltraCanvasLabel>(toolbar->GetWidget("target_caption")))
+        caption->SetThemeVariant(LabelVariant::Muted);
     ApplyCoderBoxToolbarLook(*toolbar);
 
     // The toolbar draws icons as one-colour silhouettes in the text colour;
@@ -1002,14 +1023,15 @@ void UCCoderBoxApplication::OnDebugContinued() {
 void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
     if (debugView) debugView->SetState(state);
 
-    // Toggle the main toolbar Debug button: it reads "Stop" while a session is
-    // live and "Debug" once it has ended.
+    // Toggle the main toolbar Debug button: it is Stop (icon and tooltip)
+    // while a session is live and Debug once it has ended.
     const bool sessionLive = (state == DebugSessionState::Starting ||
                               state == DebugSessionState::Running   ||
                               state == DebugSessionState::Paused    ||
                               state == DebugSessionState::Stepping);
+    debugSessionLive_ = sessionLive;
     if (debugButton_) {
-        debugButton_->SetText(sessionLive ? "Stop" : "Debug");
+        debugButton_->SetTooltip(sessionLive ? "Stop Debugging" : "Debug (Shift+F9)");
         debugButton_->SetIcon(IconPath(sessionLive ? "stop.svg" : "debug.svg"));
     }
 
@@ -1259,7 +1281,7 @@ void UCCoderBoxApplication::ApplyCoderBoxColors(const UltraCanvasTheme& theme) {
             }
         }
         if (debugButton_)
-            debugButton_->SetIcon(IconPath(debugButton_->GetText() == "Stop" ? "stop.svg" : "debug.svg"));
+            debugButton_->SetIcon(IconPath(debugSessionLive_ ? "stop.svg" : "debug.svg"));
         PopulateMenuBar();
     }
     if (mainWindow) mainWindow->RequestRedraw();

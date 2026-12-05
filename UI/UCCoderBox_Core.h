@@ -280,7 +280,8 @@ private:
     std::shared_ptr<UltraCanvasMenu> menuBar;
     std::shared_ptr<UltraCanvasMenu> editorMenu_;   // right-click menu of the editor
     std::shared_ptr<UltraCanvasToolbar> toolbar;
-    std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles label Debug<->Stop
+    std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles Debug<->Stop (icon, tooltip)
+    bool debugSessionLive_ = false;                   // the Debug button shows Stop
     std::shared_ptr<UltraCanvasDropdown> configDropdown_;  // Debug / Release
     std::shared_ptr<UltraCanvasDropdown> targetDropdown_;  // CMake target
     std::string buildConfig_ = "Debug";   // current build configuration
