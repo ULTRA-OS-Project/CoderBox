@@ -1222,9 +1222,15 @@ void UCCoderBoxApplication::ApplyCoderBoxColors(const UltraCanvasTheme& theme) {
     const bool lookChanged = darkIcons != theme.dark;
     darkIcons = theme.dark;
 
-    if (toolbar) ThemeToolbarButtonFaces(*toolbar, theme);
+    if (toolbar) {
+        ThemeToolbarButtonFaces(*toolbar, theme);
+        ApplyCoderBoxToolbarEdge(*toolbar, theme);
+    }
 #ifdef CODERBOX_DEBUGGER_ENABLED
-    if (debugView && debugView->GetToolbar()) ThemeToolbarButtonFaces(*debugView->GetToolbar(), theme);
+    if (debugView && debugView->GetToolbar()) {
+        ThemeToolbarButtonFaces(*debugView->GetToolbar(), theme);
+        ApplyCoderBoxToolbarEdge(*debugView->GetToolbar(), theme);
+    }
 #endif
 
     // The status bar: CoderBox's blue band with white text.

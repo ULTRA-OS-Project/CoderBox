@@ -53,14 +53,22 @@ inline constexpr const char* DebugError       = "coderbox.debug.error";      // 
 inline constexpr const char* SearchFound      = "coderbox.search.found";     // the search bar's match count
 } // namespace Roles
 
+// The hairline under a toolbar, in the theme's divider colour. A flat bar
+// has no border, and UltraCanvas clears its borders again on every theme
+// change, so this follows each one (UCCoderBoxApplication::ApplyCoderBoxColors).
+inline void ApplyCoderBoxToolbarEdge(UltraCanvasToolbar& bar, const UltraCanvasTheme& theme) {
+    bar.SetBorderBottom(1, theme.roles.line);
+}
+
 // CoderBox's toolbars: flat - no frame around a button until the pointer is
-// over it - and following the theme (SetAppearance alone would stop that).
-// Call it once the bar's buttons are added.
+// over it - and following the theme (SetAppearance alone would stop that),
+// with a hairline under the bar. Call it once the bar's buttons are added.
 inline void ApplyCoderBoxToolbarLook(UltraCanvasToolbar& bar) {
     ToolbarAppearance look = bar.GetAppearance();
     look.style = ToolbarStyle::Flat;
     bar.SetAppearance(look);
     bar.SetFollowTheme(true);
+    ApplyCoderBoxToolbarEdge(bar, UltraCanvasTheme::Current());
     // A click on a button leaves the keyboard where it was (the editor): on
     // a flat bar the focus ring is the only frame, and it stayed on the
     // last button clicked.
