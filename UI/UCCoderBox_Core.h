@@ -170,6 +170,8 @@ private:
     void PopulateMenuBar();
     void CreateToolbar();
     void CreateLayout();
+    void InstallMenuShortcuts();        // the menu's Ctrl+F, Ctrl+S, ... as keys
+    std::string pendingChord_;          // the first key of "Ctrl+K Ctrl+O", until the second
 #ifdef CODERBOX_DEBUGGER_ENABLED
     void WireDebugView();                                   // toolbar + frame-selection callbacks
     void InstallDebugHotkeys();         // window-global F7/F8/Shift+F8/F9/Shift+F9

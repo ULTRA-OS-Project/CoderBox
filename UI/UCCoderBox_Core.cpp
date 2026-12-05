@@ -32,6 +32,65 @@ namespace CoderBox {
 // (ApplyCoderBoxColors); the menus and toolbar icons are set again on a change.
 static bool darkIcons = false;
 
+// The keyboard shortcuts of the menu commands. The menus show these
+// (KeysFor) and InstallMenuShortcuts makes them keys, so what a menu shows is
+// what a key does. `focusedKeeps`: the focused text area or console handles
+// the key itself (copy from the output, undo in the editor), so the window
+// leaves it alone. Shift+F9 and, while debugging, F8 / Shift+F8 are taken
+// first by the debugger's keys (InstallDebugHotkeys).
+struct MenuShortcut {
+    CoderBoxCommand command;
+    const char* keys;
+    bool focusedKeeps;
+};
+
+static const MenuShortcut kMenuShortcuts[] = {
+    {CoderBoxCommand::FileNewFile,        "Ctrl+N",        false},
+    {CoderBoxCommand::FileNewProject,     "Ctrl+Shift+N",  false},
+    {CoderBoxCommand::FileOpen,           "Ctrl+O",        false},
+    {CoderBoxCommand::FileOpenProject,    "Ctrl+K Ctrl+O", false},
+    {CoderBoxCommand::FileSave,           "Ctrl+S",        false},
+    {CoderBoxCommand::FileSaveAs,         "Ctrl+Shift+S",  false},
+    {CoderBoxCommand::FileCloseFile,      "Ctrl+W",        false},
+    {CoderBoxCommand::FileExit,           "Ctrl+Q",        false},
+    {CoderBoxCommand::EditUndo,           "Ctrl+Z",        true},
+    {CoderBoxCommand::EditRedo,           "Ctrl+Y",        true},
+    {CoderBoxCommand::EditCut,            "Ctrl+X",        true},
+    {CoderBoxCommand::EditCopy,           "Ctrl+C",        true},
+    {CoderBoxCommand::EditPaste,          "Ctrl+V",        true},
+    {CoderBoxCommand::EditFind,           "Ctrl+F",        false},
+    {CoderBoxCommand::EditReplace,        "Ctrl+H",        false},
+    {CoderBoxCommand::EditGoToLine,       "Ctrl+G",        false},
+    {CoderBoxCommand::BuildBuild,         "Ctrl+B",        false},
+    {CoderBoxCommand::BuildRebuild,       "Ctrl+Shift+B",  false},
+    {CoderBoxCommand::BuildRun,           "Ctrl+F5",       false},
+    {CoderBoxCommand::BuildDebug,         "Shift+F9",      false},
+    {CoderBoxCommand::BuildStop,          "Shift+F5",      false},
+    {CoderBoxCommand::BuildNextError,     "F8",            false},
+    {CoderBoxCommand::BuildPreviousError, "Shift+F8",      false},
+};
+
+// The shortcut a menu shows for a command ("" for none).
+static const char* KeysFor(CoderBoxCommand command) {
+    for (const auto& s : kMenuShortcuts)
+        if (s.command == command) return s.keys;
+    return "";
+}
+
+// A key press spelt as the table spells it: "Ctrl+Shift+B", "F8"; "" for a
+// key no shortcut uses.
+static std::string KeysOf(const UCEvent& e) {
+    std::string key;
+    if (e.virtualKey >= UCKeys::A && e.virtualKey <= UCKeys::Z)
+        key = std::string(1, static_cast<char>('A' + (e.virtualKey - UCKeys::A)));
+    else if (e.virtualKey >= UCKeys::F1 && e.virtualKey <= UCKeys::F12)
+        key = "F" + std::to_string(1 + (e.virtualKey - UCKeys::F1));
+    else
+        return "";
+    if (e.alt || e.meta) return "";
+    return std::string(e.ctrl ? "Ctrl+" : "") + (e.shift ? "Shift+" : "") + key;
+}
+
 // Full path of an icon under Resources/media/icons.
 static std::string IconPath(const std::string& file) {
     if (darkIcons) {
@@ -124,6 +183,7 @@ void UCCoderBoxApplication::CreateMainWindow() {
 #ifdef CODERBOX_DEBUGGER_ENABLED
     InstallDebugHotkeys();
 #endif
+    InstallMenuShortcuts();
 }
 
 // ===== MENU BAR =====
@@ -147,46 +207,46 @@ void UCCoderBoxApplication::PopulateMenuBar() {
 
     // File
     menuBar->AddItem(MenuItemData::Submenu("File", {
-        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       IconPath("add-document.svg"),
+        MenuItemData::ActionWithShortcut("New File",        KeysFor(CoderBoxCommand::FileNewFile),       IconPath("add-document.svg"),
                                          cmd(CoderBoxCommand::FileNewFile)),
-        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", IconPath("new-project.svg"),
+        MenuItemData::ActionWithShortcut("New Project...",  KeysFor(CoderBoxCommand::FileNewProject), IconPath("new-project.svg"),
                                          cmd(CoderBoxCommand::FileNewProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       IconPath("folder-open.svg"),
+        MenuItemData::ActionWithShortcut("Open File...",    KeysFor(CoderBoxCommand::FileOpen),       IconPath("folder-open.svg"),
                                          cmd(CoderBoxCommand::FileOpen)),
-        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",IconPath("folder-open.svg"),
+        MenuItemData::ActionWithShortcut("Open Folder...",  KeysFor(CoderBoxCommand::FileOpenProject),IconPath("folder-open.svg"),
                                          cmd(CoderBoxCommand::FileOpenProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       IconPath("save.svg"),
+        MenuItemData::ActionWithShortcut("Save",            KeysFor(CoderBoxCommand::FileSave),       IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSave)),
-        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", IconPath("save.svg"),
+        MenuItemData::ActionWithShortcut("Save As...",      KeysFor(CoderBoxCommand::FileSaveAs), IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSaveAs)),
         MenuItemData::Action            ("Save All", IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSaveAll)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       IconPath("close_tab.svg"),
+        MenuItemData::ActionWithShortcut("Close File",      KeysFor(CoderBoxCommand::FileCloseFile),       IconPath("close_tab.svg"),
                                          cmd(CoderBoxCommand::FileCloseFile)),
         MenuItemData::Action            ("Close Project",  IconPath("close-folder.svg"), cmd(CoderBoxCommand::FileCloseProject)),
         MenuItemData::Separator(),
         MenuItemData::Action            ("Configuration...", IconPath("settings-sliders.svg"),
                                          cmd(CoderBoxCommand::FileConfiguration)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       IconPath("exit.svg"),
+        MenuItemData::ActionWithShortcut("Exit",            KeysFor(CoderBoxCommand::FileExit),       IconPath("exit.svg"),
                                          cmd(CoderBoxCommand::FileExit)),
     }));
 
     // Edit
     menuBar->AddItem(MenuItemData::Submenu("Edit", {
-        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       IconPath("undo.svg"), cmd(CoderBoxCommand::EditUndo)),
-        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       IconPath("redo.svg"), cmd(CoderBoxCommand::EditRedo)),
+        MenuItemData::ActionWithShortcut("Undo",  KeysFor(CoderBoxCommand::EditUndo),       IconPath("undo.svg"), cmd(CoderBoxCommand::EditUndo)),
+        MenuItemData::ActionWithShortcut("Redo",  KeysFor(CoderBoxCommand::EditRedo),       IconPath("redo.svg"), cmd(CoderBoxCommand::EditRedo)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)),
-        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       IconPath("copy.svg"), cmd(CoderBoxCommand::EditCopy)),
-        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)),
+        MenuItemData::ActionWithShortcut("Cut",   KeysFor(CoderBoxCommand::EditCut),       IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)),
+        MenuItemData::ActionWithShortcut("Copy",  KeysFor(CoderBoxCommand::EditCopy),       IconPath("copy.svg"), cmd(CoderBoxCommand::EditCopy)),
+        MenuItemData::ActionWithShortcut("Paste", KeysFor(CoderBoxCommand::EditPaste),       IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", IconPath("search.svg"), cmd(CoderBoxCommand::EditFind)),
-        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", IconPath("replace.svg"), cmd(CoderBoxCommand::EditReplace)),
-        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", IconPath("gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
+        MenuItemData::ActionWithShortcut("Find...",       KeysFor(CoderBoxCommand::EditFind), IconPath("search.svg"), cmd(CoderBoxCommand::EditFind)),
+        MenuItemData::ActionWithShortcut("Replace...",    KeysFor(CoderBoxCommand::EditReplace), IconPath("replace.svg"), cmd(CoderBoxCommand::EditReplace)),
+        MenuItemData::ActionWithShortcut("Go to Line...", KeysFor(CoderBoxCommand::EditGoToLine), IconPath("gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
     }));
 
     // View
@@ -208,25 +268,25 @@ void UCCoderBoxApplication::PopulateMenuBar() {
 
     // Build
     menuBar->AddItem(MenuItemData::Submenu("Build", {
-        MenuItemData::ActionWithShortcut("Build",         "Ctrl+B",       IconPath("build.svg"),
+        MenuItemData::ActionWithShortcut("Build",         KeysFor(CoderBoxCommand::BuildBuild),       IconPath("build.svg"),
                                          cmd(CoderBoxCommand::BuildBuild)),
-        MenuItemData::ActionWithShortcut("Rebuild",       "Ctrl+Shift+B", IconPath("rebuild.svg"),
+        MenuItemData::ActionWithShortcut("Rebuild",       KeysFor(CoderBoxCommand::BuildRebuild), IconPath("rebuild.svg"),
                                          cmd(CoderBoxCommand::BuildRebuild)),
         MenuItemData::Action            ("Clean",                         IconPath("clean.svg"),
                                          cmd(CoderBoxCommand::BuildClean)),
         MenuItemData::Separator(),
         MenuItemData::Action            ("Run",                           IconPath("run.svg"),
                                          cmd(CoderBoxCommand::BuildRunOnly)),
-        MenuItemData::ActionWithShortcut("Build & Run",   "Ctrl+F5",      IconPath("build-run.svg"),
+        MenuItemData::ActionWithShortcut("Build & Run",   KeysFor(CoderBoxCommand::BuildRun),      IconPath("build-run.svg"),
                                          cmd(CoderBoxCommand::BuildRun)),
-        MenuItemData::ActionWithShortcut("Debug",         "Shift+F9",     IconPath("debug.svg"),
+        MenuItemData::ActionWithShortcut("Debug",         KeysFor(CoderBoxCommand::BuildDebug),     IconPath("debug.svg"),
                                          cmd(CoderBoxCommand::BuildDebug)),
-        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     IconPath("stop.svg"),
+        MenuItemData::ActionWithShortcut("Stop",          KeysFor(CoderBoxCommand::BuildStop),     IconPath("stop.svg"),
                                          cmd(CoderBoxCommand::BuildStop)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Next Error",     "F8",          IconPath("error-next.svg"),
+        MenuItemData::ActionWithShortcut("Next Error",     KeysFor(CoderBoxCommand::BuildNextError),          IconPath("error-next.svg"),
                                          cmd(CoderBoxCommand::BuildNextError)),
-        MenuItemData::ActionWithShortcut("Previous Error", "Shift+F8",    IconPath("error-previous.svg"),
+        MenuItemData::ActionWithShortcut("Previous Error", KeysFor(CoderBoxCommand::BuildPreviousError),    IconPath("error-previous.svg"),
                                          cmd(CoderBoxCommand::BuildPreviousError)),
         MenuItemData::Separator(),
         MenuItemData::Action("CMake Configure", IconPath("cog.svg"),   cmd(CoderBoxCommand::BuildCMakeConfigure)),
@@ -285,24 +345,30 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddDropdownButton("config", "Debug", {"Debug", "Release"},
                            [this](const std::string& c) { ApplyBuildConfig(c, /*persist*/true); })
         .AddLabel("target_caption", "Target:")
-        .AddDropdownButton("target", "Target", {}, nullptr)
+        .AddDropdownButton("target", "", {}, nullptr)
         .AddStretch()
         .AddButton("find",   "", NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
-    for (const auto& [id, tip] : std::initializer_list<std::pair<const char*, const char*>>{
-             {"new",      "New File (Ctrl+N)"},
-             {"open",     "Open Folder (Ctrl+K Ctrl+O)"},
-             {"save",     "Save (Ctrl+S)"},
-             {"undo",     "Undo (Ctrl+Z)"},
-             {"redo",     "Redo (Ctrl+Y)"},
-             {"build",    "Build (Ctrl+B)"},
+    // A button's tooltip names it and, from the menu's table, its shortcut.
+    auto withKeys = [](const std::string& name, CoderBoxCommand command) {
+        const std::string keys = KeysFor(command);
+        return keys.empty() ? name : name + " (" + keys + ")";
+    };
+    const std::string targetTip = "The CMake target that Build, Run and Debug use";
+    for (const auto& [id, tip] : std::initializer_list<std::pair<const char*, std::string>>{
+             {"new",      withKeys("New File", CoderBoxCommand::FileNewFile)},
+             {"open",     withKeys("Open Folder", CoderBoxCommand::FileOpenProject)},
+             {"save",     withKeys("Save", CoderBoxCommand::FileSave)},
+             {"undo",     withKeys("Undo", CoderBoxCommand::EditUndo)},
+             {"redo",     withKeys("Redo", CoderBoxCommand::EditRedo)},
+             {"build",    withKeys("Build", CoderBoxCommand::BuildBuild)},
              {"run",      "Run"},
-             {"buildrun", "Build & Run (Ctrl+F5)"},
-             {"debug",    "Debug (Shift+F9)"},
+             {"buildrun", withKeys("Build & Run", CoderBoxCommand::BuildRun)},
+             {"debug",    withKeys("Debug", CoderBoxCommand::BuildDebug)},
              {"config",   "Build configuration"},
-             {"target_caption", "The CMake target that Build, Run and Debug use"},
-             {"target",   "The CMake target that Build, Run and Debug use"},
-             {"find",     "Find in File (Ctrl+F)"}}) {
+             {"target_caption", targetTip},
+             {"target",   targetTip},
+             {"find",     withKeys("Find in File", CoderBoxCommand::EditFind)}}) {
         if (auto w = toolbar->GetWidget(id)) w->SetTooltip(tip);
     }
     if (auto caption = std::dynamic_pointer_cast<UltraCanvasLabel>(toolbar->GetWidget("target_caption")))
@@ -325,6 +391,9 @@ void UCCoderBoxApplication::CreateToolbar() {
     // read the live item text, since the list is rebuilt per project).
     configDropdown_ = std::dynamic_pointer_cast<UltraCanvasDropdown>(toolbar->GetWidget("config"));
     targetDropdown_ = std::dynamic_pointer_cast<UltraCanvasDropdown>(toolbar->GetWidget("target"));
+    // Without a CMake project there is no target: the box reads "(none)", not
+    // a second "Target" after the "Target:" caption.
+    if (targetDropdown_) targetDropdown_->SetPlaceholderText("(none)");
     if (configDropdown_) configDropdown_->SetSelectedIndex(0, /*runNotifications*/false);  // show "Debug"
 
     mainWindow->AddChild(toolbar);
@@ -774,6 +843,39 @@ void UCCoderBoxApplication::SetActiveOutputTab(OutputTabType type) {
     if (outputConsole) outputConsole->SetActiveTab(static_cast<int>(type));
 }
 
+// The menu's shortcuts as keys, wherever the focus is (the editor, a tree, the
+// search bar's field): UltraCanvas menus only show a shortcut. Runs after the
+// debugger's keys, which take theirs first. A two-stroke shortcut
+// ("Ctrl+K Ctrl+O") waits for its second key; any other key ends the wait.
+void UCCoderBoxApplication::InstallMenuShortcuts() {
+    if (!mainWindow) return;
+    mainWindow->InstallEventFilter("coderbox_menu_shortcuts",
+        [this](const UCEvent& e) -> bool {
+            if (e.type != UCEventType::KeyDown) return false;
+            const std::string keys = KeysOf(e);
+            if (keys.empty()) return false;   // a modifier alone, a letter typed, ...
+            const std::string pressed = pendingChord_.empty() ? keys : pendingChord_ + " " + keys;
+            const bool waiting = !pendingChord_.empty();
+            pendingChord_.clear();
+            for (const auto& s : kMenuShortcuts) {
+                const std::string_view bound = s.keys;
+                if (bound == pressed) {
+                    if (s.focusedKeeps) return false;
+                    const CoderBoxCommand command = s.command;
+                    // After this key reaches no one: a command may open a dialog.
+                    PostToUIThread([this, command] { DispatchCommand(command); });
+                    return true;
+                }
+                if (!waiting && bound.size() > pressed.size() && bound.compare(0, pressed.size() + 1, pressed + " ") == 0) {
+                    pendingChord_ = keys;   // the first of two
+                    return true;
+                }
+            }
+            return waiting;   // the second key of no shortcut: swallowed with the first
+        },
+        { UCEventType::KeyDown });
+}
+
 #ifdef CODERBOX_DEBUGGER_ENABLED
 // ===== DEBUGGER INTEGRATION =====
 
@@ -1031,7 +1133,8 @@ void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
                               state == DebugSessionState::Stepping);
     debugSessionLive_ = sessionLive;
     if (debugButton_) {
-        debugButton_->SetTooltip(sessionLive ? "Stop Debugging" : "Debug (Shift+F9)");
+        debugButton_->SetTooltip(sessionLive ? "Stop Debugging"
+                                          : std::string("Debug (") + KeysFor(CoderBoxCommand::BuildDebug) + ")");
         debugButton_->SetIcon(IconPath(sessionLive ? "stop.svg" : "debug.svg"));
     }
 
@@ -1092,9 +1195,9 @@ void UCCoderBoxApplication::ShowEditorContextMenu(const std::shared_ptr<UCCoderB
 
     const bool selection = editor->HasSelection();
     auto item = [](MenuItemData d, bool enabled) { d.enabled = enabled; return d; };
-    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X", IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)), selection));
-    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C", IconPath("copy.svg"),     cmd(CoderBoxCommand::EditCopy)), selection));
-    editorMenu_->AddItem(MenuItemData::ActionWithShortcut("Paste", "Ctrl+V", IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)));
+    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Cut",   KeysFor(CoderBoxCommand::EditCut), IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)), selection));
+    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Copy",  KeysFor(CoderBoxCommand::EditCopy), IconPath("copy.svg"),     cmd(CoderBoxCommand::EditCopy)), selection));
+    editorMenu_->AddItem(MenuItemData::ActionWithShortcut("Paste", KeysFor(CoderBoxCommand::EditPaste), IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)));
 #ifdef CODERBOX_DEBUGGER_ENABLED
     const int line = click.line;
     const std::string expr = click.expression;
