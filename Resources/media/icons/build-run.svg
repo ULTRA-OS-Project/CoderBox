@@ -1,19 +1,15 @@
-<?xml version="1.0" standalone="no"?>
-<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<!--Generator: Xara Designer (www.xara.com), SVG filter version: 6.7.0.0-->
-<svg fill="none" fill-rule="evenodd" stroke="black" stroke-width="0.501" stroke-linejoin="bevel" stroke-miterlimit="10" font-family="Times New Roman" font-size="16" style="font-variant-ligatures:none" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" version="1.1" overflow="visible" width="141.733pt" height="141.733pt" viewBox="240.224 -786.951 132.212 132.212">
- <defs>
-	</defs>
- <g id="Layer 1" transform="scale(1 -1)">
-  <rect x="235.57" y="651.82" width="141.733" height="141.733" stroke="none" stroke-linecap="round" stroke-width="5.789" stroke-linejoin="miter"/>
-  <g id="Group" stroke-linejoin="miter" stroke-linecap="round" stroke-width="2">
-   <rect x="242.57" y="678.321" width="42.519" height="28.345"/>
-   <rect x="285.088" y="678.32" width="42.521" height="28.345"/>
-   <rect x="327.608" y="678.321" width="42.521" height="28.343"/>
-   <rect x="263.83" y="706.278" width="42.519" height="28.345"/>
-   <rect x="306.349" y="706.278" width="42.519" height="28.345"/>
-   <rect x="285.088" y="735.015" width="42.519" height="28.345"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <!-- Three rows of 7.5 x 5.5 bricks (3, 2, 1), each row offset by half a
+       brick; neighbouring bricks share their edges exactly. -->
+  <g stroke="#2b2b2b" stroke-width="1.5" stroke-linejoin="miter">
+    <rect x="0.75" y="14.75" width="7.5" height="5.5"/>
+    <rect x="8.25" y="14.75" width="7.5" height="5.5"/>
+    <rect x="15.75" y="14.75" width="7.5" height="5.5"/>
+    <rect x="4.5" y="9.25" width="7.5" height="5.5"/>
+    <rect x="12" y="9.25" width="7.5" height="5.5"/>
+    <rect x="8.25" y="3.75" width="7.5" height="5.5"/>
   </g>
-  <path d="M 295.239,751.607 L 295.239,690.071 L 336.263,720.839 L 295.239,751.607 Z" stroke-width="5.789" stroke="#186ff6" fill="#186ff6" stroke-linecap="round" stroke-linejoin="round" marker-start="none" marker-end="none"/>
- </g>
+  <!-- run triangle, with a white rim so it stands off the brick lines -->
+  <path d="M9.95 6.3V17.7L17.55 12Z" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M9.95 6.3V17.7L17.55 12Z" fill="#186ff6" stroke="#186ff6" stroke-width="1.1" stroke-linejoin="round"/>
 </svg>
