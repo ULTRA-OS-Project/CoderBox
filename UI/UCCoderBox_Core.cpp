@@ -286,6 +286,7 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddStretch()
         .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
+    ApplyCoderBoxToolbarLook(*toolbar);
 
     // The toolbar draws icons as one-colour silhouettes in the text colour;
     // the build/run/debug icons (and the red Stop the Debug button switches

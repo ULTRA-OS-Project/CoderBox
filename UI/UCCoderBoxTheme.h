@@ -15,6 +15,7 @@
 
 #include "UltraCanvasTheme.h"
 #include "UltraCanvasHostAppearance.h"
+#include "UltraCanvasToolbar.h"
 
 #include <string>
 
@@ -51,6 +52,22 @@ inline constexpr const char* DebugChanged     = "coderbox.debug.changed";    // 
 inline constexpr const char* DebugError       = "coderbox.debug.error";      // a watch that cannot be evaluated
 inline constexpr const char* SearchFound      = "coderbox.search.found";     // the search bar's match count
 } // namespace Roles
+
+// CoderBox's toolbars: flat - no frame around a button until the pointer is
+// over it - and following the theme (SetAppearance alone would stop that).
+// Call it once the bar's buttons are added.
+inline void ApplyCoderBoxToolbarLook(UltraCanvasToolbar& bar) {
+    ToolbarAppearance look = bar.GetAppearance();
+    look.style = ToolbarStyle::Flat;
+    bar.SetAppearance(look);
+    bar.SetFollowTheme(true);
+    // A click on a button leaves the keyboard where it was (the editor): on
+    // a flat bar the focus ring is the only frame, and it stayed on the
+    // last button clicked.
+    for (int i = 0; i < bar.GetItemCount(); ++i) {
+        if (auto b = std::dynamic_pointer_cast<UltraCanvasButton>(bar.GetWidgetAt(i))) b->SetAcceptsFocus(false);
+    }
+}
 
 // The theme for a look on a host: dark when the look says so, or follows a
 // dark desktop; high contrast when asked (--highcontrast) or the desktop asks.

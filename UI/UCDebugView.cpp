@@ -417,6 +417,7 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     btnStepOver_ = toolbar_->AddButton("dbg_step_over", "Step Over (F8)", icon("arrow-right-to-line.svg"), [this] { if (onStepOver) onStepOver(); });
     btnStepInto_ = toolbar_->AddButton("dbg_step_into", "Step Into (F7)", icon("arrow-down-from-line.svg"),  [this] { if (onStepInto) onStepInto(); });
     btnStepOut_  = toolbar_->AddButton("dbg_step_out",  "Step Out (Shift-F7)",  icon("arrow-up-to-line.svg"),    [this] { if (onStepOut)  onStepOut(); });
+    ApplyCoderBoxToolbarLook(*toolbar_);
     toolbar_->layoutItem.SetFlexGrow(0).SetFlexShrink(0).SetAlignSelf(AlignSelf::Stretch);
     AddChild(toolbar_);
 
