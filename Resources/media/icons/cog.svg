@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+  <!-- gear: Build > CMake Configure -->
+  <path d="M9.46 0.99 L14.54 0.99 L14.51 3.78 L17.64 5.51 L17.99 2.42 L21.58 6.01 L19.59 7.96 L20.58 11.40 L23.01 9.46 L23.01 14.54 L20.22 14.51 L18.49 17.64 L21.58 17.99 L17.99 21.58 L16.04 19.59 L12.60 20.58 L14.54 23.01 L9.46 23.01 L9.49 20.22 L6.36 18.49 L6.01 21.58 L2.42 17.99 L4.41 16.04 L3.42 12.60 L0.99 14.54 L0.99 9.46 L3.78 9.49 L5.51 6.36 L2.42 6.01 L6.01 2.42 L7.96 4.41 L11.40 3.42Z"/>
+  <circle cx="12" cy="12" r="3.4"/>
+</svg>

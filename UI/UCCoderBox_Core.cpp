@@ -123,62 +123,64 @@ void UCCoderBoxApplication::CreateMenuBar() {
 
     // File
     menuBar->AddItem(MenuItemData::Submenu("File", {
-        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"),
+        MenuItemData::ActionWithShortcut("New File",        "Ctrl+N",       IconPath("add-document.svg"),
                                          cmd(CoderBoxCommand::FileNewFile)),
-        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", NormalizePath(GetResourcesDir() + "media/icons/add-document.svg"),
+        MenuItemData::ActionWithShortcut("New Project...",  "Ctrl+Shift+N", IconPath("add-document.svg"),
                                          cmd(CoderBoxCommand::FileNewProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"),
+        MenuItemData::ActionWithShortcut("Open File...",    "Ctrl+O",       IconPath("folder-open.svg"),
                                          cmd(CoderBoxCommand::FileOpen)),
-        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",NormalizePath(GetResourcesDir() + "media/icons/folder-open.svg"),
+        MenuItemData::ActionWithShortcut("Open Folder...",  "Ctrl+K Ctrl+O",IconPath("folder-open.svg"),
                                          cmd(CoderBoxCommand::FileOpenProject)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+        MenuItemData::ActionWithShortcut("Save",            "Ctrl+S",       IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSave)),
-        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+        MenuItemData::ActionWithShortcut("Save As...",      "Ctrl+Shift+S", IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSaveAs)),
-        MenuItemData::Action            ("Save All", NormalizePath(GetResourcesDir() + "media/icons/save.svg"),
+        MenuItemData::Action            ("Save All", IconPath("save.svg"),
                                          cmd(CoderBoxCommand::FileSaveAll)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       NormalizePath(GetResourcesDir() + "media/icons/close_tab.svg"),
+        MenuItemData::ActionWithShortcut("Close File",      "Ctrl+W",       IconPath("close_tab.svg"),
                                          cmd(CoderBoxCommand::FileCloseFile)),
-        MenuItemData::Action            ("Close Project",                   cmd(CoderBoxCommand::FileCloseProject)),
+        MenuItemData::Action            ("Close Project",  IconPath("close-folder.svg"), cmd(CoderBoxCommand::FileCloseProject)),
         MenuItemData::Separator(),
-        MenuItemData::Action            ("Configuration...", NormalizePath(GetResourcesDir() + "media/icons/settings-sliders.svg"),
+        MenuItemData::Action            ("Configuration...", IconPath("settings-sliders.svg"),
                                          cmd(CoderBoxCommand::FileConfiguration)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       NormalizePath(GetResourcesDir() + "media/icons/exit.svg"),
+        MenuItemData::ActionWithShortcut("Exit",            "Ctrl+Q",       IconPath("exit.svg"),
                                          cmd(CoderBoxCommand::FileExit)),
     }));
 
     // Edit
     menuBar->AddItem(MenuItemData::Submenu("Edit", {
-        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo)),
-        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo)),
+        MenuItemData::ActionWithShortcut("Undo",  "Ctrl+Z",       IconPath("undo.svg"), cmd(CoderBoxCommand::EditUndo)),
+        MenuItemData::ActionWithShortcut("Redo",  "Ctrl+Y",       IconPath("redo.svg"), cmd(CoderBoxCommand::EditRedo)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       NormalizePath(GetResourcesDir() + "media/icons/scissors.svg"), cmd(CoderBoxCommand::EditCut)),
-        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       NormalizePath(GetResourcesDir() + "media/icons/copy.svg"), cmd(CoderBoxCommand::EditCopy)),
-        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       NormalizePath(GetResourcesDir() + "media/icons/paste.svg"), cmd(CoderBoxCommand::EditPaste)),
+        MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X",       IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)),
+        MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C",       IconPath("copy.svg"), cmd(CoderBoxCommand::EditCopy)),
+        MenuItemData::ActionWithShortcut("Paste", "Ctrl+V",       IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFind)),
-        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", NormalizePath(GetResourcesDir() + "media/icons/replace.svg"), cmd(CoderBoxCommand::EditReplace)),
-        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", NormalizePath(GetResourcesDir() + "media/icons/gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
+        MenuItemData::ActionWithShortcut("Find...",       "Ctrl+F", IconPath("search.svg"), cmd(CoderBoxCommand::EditFind)),
+        MenuItemData::ActionWithShortcut("Replace...",    "Ctrl+H", IconPath("replace.svg"), cmd(CoderBoxCommand::EditReplace)),
+        MenuItemData::ActionWithShortcut("Go to Line...", "Ctrl+G", IconPath("gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
     }));
 
     // View
     menuBar->AddItem(MenuItemData::Submenu("View", {
-        MenuItemData::Action("Project Tree",   cmd(CoderBoxCommand::ViewProjectTree)),
-        MenuItemData::Action("Output Console", cmd(CoderBoxCommand::ViewOutputConsole)),
-        MenuItemData::Action("Toolbar",        cmd(CoderBoxCommand::ViewToolbar)),
-        MenuItemData::Action("Status Bar",     cmd(CoderBoxCommand::ViewStatusBar)),
+        MenuItemData::Action("Project Tree",   IconPath("list-tree.svg"),  cmd(CoderBoxCommand::ViewProjectTree)),
+        MenuItemData::Action("Output Console", IconPath("console.svg"),    cmd(CoderBoxCommand::ViewOutputConsole)),
+        MenuItemData::Action("Toolbar",        IconPath("toolbar.svg"),    cmd(CoderBoxCommand::ViewToolbar)),
+        MenuItemData::Action("Status Bar",     IconPath("statusbar.svg"),  cmd(CoderBoxCommand::ViewStatusBar)),
     }));
 
     // Build
     menuBar->AddItem(MenuItemData::Submenu("Build", {
         MenuItemData::ActionWithShortcut("Build",         "Ctrl+B",       IconPath("build.svg"),
                                          cmd(CoderBoxCommand::BuildBuild)),
-        MenuItemData::ActionWithShortcut("Rebuild",       "Ctrl+Shift+B", cmd(CoderBoxCommand::BuildRebuild)),
-        MenuItemData::Action            ("Clean",                         cmd(CoderBoxCommand::BuildClean)),
+        MenuItemData::ActionWithShortcut("Rebuild",       "Ctrl+Shift+B", IconPath("rebuild.svg"),
+                                         cmd(CoderBoxCommand::BuildRebuild)),
+        MenuItemData::Action            ("Clean",                         IconPath("clean.svg"),
+                                         cmd(CoderBoxCommand::BuildClean)),
         MenuItemData::Separator(),
         MenuItemData::Action            ("Run",                           IconPath("run.svg"),
                                          cmd(CoderBoxCommand::BuildRunOnly)),
@@ -189,26 +191,28 @@ void UCCoderBoxApplication::CreateMenuBar() {
         MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     IconPath("square-filled.svg"),
                                          cmd(CoderBoxCommand::BuildStop)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Next Error",     "F8",          cmd(CoderBoxCommand::BuildNextError)),
-        MenuItemData::ActionWithShortcut("Previous Error", "Shift+F8",    cmd(CoderBoxCommand::BuildPreviousError)),
+        MenuItemData::ActionWithShortcut("Next Error",     "F8",          IconPath("error-next.svg"),
+                                         cmd(CoderBoxCommand::BuildNextError)),
+        MenuItemData::ActionWithShortcut("Previous Error", "Shift+F8",    IconPath("error-previous.svg"),
+                                         cmd(CoderBoxCommand::BuildPreviousError)),
         MenuItemData::Separator(),
-        MenuItemData::Action("CMake Configure", cmd(CoderBoxCommand::BuildCMakeConfigure)),
-        MenuItemData::Action("CMake Build",     cmd(CoderBoxCommand::BuildCMakeBuild)),
+        MenuItemData::Action("CMake Configure", IconPath("cog.svg"),   cmd(CoderBoxCommand::BuildCMakeConfigure)),
+        MenuItemData::Action("CMake Build",     IconPath("build.svg"), cmd(CoderBoxCommand::BuildCMakeBuild)),
     }));
 
     // Project
     menuBar->AddItem(MenuItemData::Submenu("Project", {
-        MenuItemData::Action("Add File...",   cmd(CoderBoxCommand::ProjectAddFile)),
-        MenuItemData::Action("Add Folder...", cmd(CoderBoxCommand::ProjectAddFolder)),
-        MenuItemData::Action("Remove File",   cmd(CoderBoxCommand::ProjectRemoveFile)),
+        MenuItemData::Action("Add File...",   IconPath("add-document.svg"),    cmd(CoderBoxCommand::ProjectAddFile)),
+        MenuItemData::Action("Add Folder...", IconPath("add-folder.svg"),      cmd(CoderBoxCommand::ProjectAddFolder)),
+        MenuItemData::Action("Remove File",   IconPath("remove-document.svg"), cmd(CoderBoxCommand::ProjectRemoveFile)),
         MenuItemData::Separator(),
-        MenuItemData::Action("Refresh", cmd(CoderBoxCommand::ProjectRefresh)),
-        MenuItemData::Action("Properties...", cmd(CoderBoxCommand::ProjectProperties)),
+        MenuItemData::Action("Refresh",       IconPath("refresh.svg"),         cmd(CoderBoxCommand::ProjectRefresh)),
+        MenuItemData::Action("Properties...", IconPath("properties.svg"),      cmd(CoderBoxCommand::ProjectProperties)),
     }));
 
     // Help
     menuBar->AddItem(MenuItemData::Submenu("Help", {
-        MenuItemData::Action("About CoderBox", cmd(CoderBoxCommand::HelpAbout)),
+        MenuItemData::Action("About CoderBox", IconPath("info.svg"), cmd(CoderBoxCommand::HelpAbout)),
     }));
 
     mainWindow->AddChild(menuBar);

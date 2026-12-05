@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+  <!-- terminal window: View > Output Console -->
+  <rect x="0.5" y="2.5" width="23" height="19" rx="3"/>
+  <path d="M5 8.5l3.5 3.5L5 15.5M11 15.5h7.5"/>
+</svg>
