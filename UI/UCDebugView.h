@@ -20,6 +20,37 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+// Colours of the debug view. Light() matches CoderBox's light theme (white
+// panels, dark text, the editor's blue for selection); Dark() is the original
+// dark look.
+struct UCDebugViewColors {
+    Color background;        // panel and both trees
+    Color text;              // frame names, variable names and values
+    Color typeText;          // Type column text
+    Color typeBackground;    // fill behind the Type cell (Transparent = none)
+    Color groupText;         // Current Line / Block / Function headings
+    Color selection;         // selected row
+    Color hover;             // row under the mouse
+    Color headerBackground;  // Name / Type / Value header band
+    Color headerText;
+    Color headerBorder;
+
+    static UCDebugViewColors Light() {
+        return { Color(255, 255, 255), Color(40, 40, 40),
+                 Color(38, 127, 153), Colors::Transparent,
+                 Color(0, 102, 170),
+                 Color(204, 232, 255), Color(229, 243, 255),
+                 Color(238, 238, 238), Color(40, 40, 40), Color(200, 200, 200) };
+    }
+    static UCDebugViewColors Dark() {
+        return { Color(37, 37, 38), Color(204, 204, 204),
+                 Color(40, 40, 40), Color(255, 190, 130),
+                 Color(255, 190, 130),
+                 Color(9, 71, 113), Color(55, 55, 58),
+                 Color(60, 60, 60), Color(220, 220, 220), Color(90, 90, 90) };
+    }
+};
+
 // Composite widget for an active debug session. The toolbar drives execution
 // control; the left tree shows the call stack (selectable frames) and the right
 // tree shows the selected frame's arguments + local variables.
@@ -30,7 +61,8 @@ public:
 
     // Build the toolbar + split + trees. iconsDir is the absolute path to the
     // Resources media/icons directory (with trailing separator); pass "" for none.
-    void Initialize(const std::string& iconsDir);
+    void Initialize(const std::string& iconsDir,
+                    const UCDebugViewColors& colors = UCDebugViewColors::Light());
 
     // ----- Data updates -----
     void SetCallStack(const std::vector<StackFrame>& frames);
@@ -130,6 +162,7 @@ private:
     std::shared_ptr<UltraCanvasColumnsTreeView>  variablesTree_;
 
     std::vector<StackFrame> frames_;
+    UCDebugViewColors colors_ = UCDebugViewColors::Light();
     DebugSessionState state_ = DebugSessionState::Inactive;
     bool suppressFrameCallback_ = false;  // guard programmatic selection
 

@@ -45,7 +45,8 @@ void ExtractIdentifiers(const std::string& text, std::set<std::string>& out) {
 UCDebugView::UCDebugView(const std::string& id)
     : UltraCanvasContainer(id) {}
 
-void UCDebugView::Initialize(const std::string& iconsDir) {
+void UCDebugView::Initialize(const std::string& iconsDir, const UCDebugViewColors& colors) {
+    colors_ = colors;
     BuildUI(iconsDir);
 }
 
@@ -53,7 +54,7 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     using namespace CSSLayout;
 
     layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
-    SetBackgroundColor(Color(37, 37, 38));
+    SetBackgroundColor(colors_.background);
 
     auto icon = [&](const char* file) -> std::string {
         return iconsDir.empty() ? std::string() : (iconsDir + file);
@@ -84,8 +85,10 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // Call stack tree
     callStackTree_ = std::make_shared<UltraCanvasTreeView>("callstack_tree");
-    callStackTree_->SetBackgroundColor(Color(37, 37, 38));
-    callStackTree_->SetTextColor(Color(204, 204, 204));
+    callStackTree_->SetBackgroundColor(colors_.background);
+    callStackTree_->SetTextColor(colors_.text);
+    callStackTree_->SetSelectionColor(colors_.selection);
+    callStackTree_->SetHoverColor(colors_.hover);
     callStackTree_->SetSelectionMode(TreeSelectionMode::Single);
     callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
     callStackTree_->onNodeSelected = [this](TreeNode* node) {
@@ -104,19 +107,26 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // Variables tree — columnar Name / Type / Value layout (Columns is the default).
     variablesTree_ = std::make_shared<UltraCanvasColumnsTreeView>("variables_tree");
-    variablesTree_->SetBackgroundColor(Color(37, 37, 38));
-    variablesTree_->SetTextColor(Color(204, 204, 204));
-    variablesTree_->SetSelectionColor(Color(32, 32, 32));
+    variablesTree_->SetBackgroundColor(colors_.background);
+    variablesTree_->SetTextColor(colors_.text);
+    variablesTree_->SetSelectionColor(colors_.selection);
+    variablesTree_->SetHoverColor(colors_.hover);
     variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
     // Name / Type / Value columns. Name (the tree column) and Value flex to fill;
-    // Type is fixed with the orange accent. Value text is lightened so it stays
-    // readable on the dark background. Users can drag the boundaries to resize.
+    // Type is fixed and set off by its own colour. Users can drag the boundaries
+    // to resize.
+    const int typePad = (colors_.typeBackground.a != 0) ? 4 : 0;
     variablesTree_->SetColumns({
-        { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, Color(204, 204, 204), Colors::Transparent, 0, /*isTreeColumn*/true  },
-        { "type",  "Type",  128, 0,  1.0f, TextAlignment::Left, Color(40, 40, 40),    Color(255, 190, 130), 4, false },
-        { "value", "Value", 0,   48, 1.0f, TextAlignment::Left, Color(204, 204, 204), Colors::Transparent, 0, false },
+        { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, colors_.text,     Colors::Transparent,     0,       /*isTreeColumn*/true  },
+        { "type",  "Type",  128, 0,  1.0f, TextAlignment::Left, colors_.typeText, colors_.typeBackground, typePad, false },
+        { "value", "Value", 0,   48, 1.0f, TextAlignment::Left, colors_.text,     Colors::Transparent,     0,       false },
     });
     variablesTree_->SetShowColumnHeader(true);
+    TreeColumnStyle colStyle = variablesTree_->GetColumnStyle();
+    colStyle.headerBackground  = colors_.headerBackground;
+    colStyle.headerTextColor   = colors_.headerText;
+    colStyle.headerBorderColor = colors_.headerBorder;
+    variablesTree_->SetColumnStyle(colStyle);
     // Expansion is strictly user-driven: don't auto-open the first child, or
     // expanding one struct would cascade a fetch into its first field.
     variablesTree_->SetShowFirstChildOnExpand(false);
@@ -269,7 +279,7 @@ bool UCDebugView::RenderGroupedFrame(std::vector<std::unique_ptr<VarNode>>& root
                         std::vector<VarNode*>& vars) {
         if (vars.empty()) return;   // hide empty sections to reduce clutter
         TreeNodeData g(id, title);
-        g.textColor = Color(255, 190, 130);   // orange accent, matches Type column
+        g.textColor = colors_.groupText;
         variablesTree_->AddNode("__vars__", g);
         for (VarNode* n : vars) AddVarNodeRecursive(id, n);
         if (auto* gn = variablesTree_->FindNode(id)) variablesTree_->ExpandNode(gn);

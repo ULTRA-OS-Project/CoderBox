@@ -411,7 +411,9 @@ void UCCoderBoxApplication::CreateLayout() {
     debugView = std::make_shared<UCDebugView>("debug_view");
     // Pass the icons dir with its trailing slash intact (NormalizePath would strip
     // it, yielding paths like ".../iconsplay.svg").
-    debugView->Initialize(GetResourcesDir() + "media/icons/");
+    debugView->Initialize(GetResourcesDir() + "media/icons/",
+                          configuration.darkTheme ? UCDebugViewColors::Dark()
+                                                  : UCDebugViewColors::Light());
     // Apply the persisted "Display variables" (Columns/Classic) setting.
     debugView->SetVariablesDisplayMode(
         static_cast<TreeDisplayMode>(GetCoderBox().GetConfig().debuggerVariablesDisplay));
