@@ -160,6 +160,9 @@ public:
     std::vector<Variable> GetGlobals();
     
     EvaluationResult Evaluate(const std::string& expression);
+    // A watch expression in the selected frame: value, type and expandable
+    // children (variablesReference), or the debugger's error message.
+    EvaluationResult EvaluateWatch(const std::string& expression);
     bool SetVariable(const std::string& name, const std::string& value);
     std::vector<Variable> ExpandVariable(int variablesReference);
     void ResetVariableObjects();

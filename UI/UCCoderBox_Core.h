@@ -246,6 +246,7 @@ private:
     std::string GetProjectSettingsPath() const;  // .../settings.json
     void SaveProjectSettings() const;
     bool LoadProjectSettings(std::string& config, std::string& target) const;
+    std::vector<std::string> LoadProjectWatches() const;   // "watches" in settings.json
 
     // ----- Find / Replace search bars -----
     // Build one overlay bar wired to a fixed TabbedContainer; its callbacks resolve
@@ -285,6 +286,7 @@ private:
     std::shared_ptr<UltraCanvasDropdown> targetDropdown_;  // CMake target
     std::string buildConfig_ = "Debug";   // current build configuration
     std::string activeTarget_;            // current CMake target name
+    std::vector<std::string> watchExpressions_;  // Watches tab, saved with the project
     std::shared_ptr<UltraCanvasSplitPane> mainVerticalSplit;    // outer: [tree|editor] over output
     std::shared_ptr<UltraCanvasSplitPane> mainHorizontalSplit;  // inner top: tree | editor
     std::shared_ptr<UltraCanvasTreeView> projectTree;

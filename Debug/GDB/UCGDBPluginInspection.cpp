@@ -307,11 +307,37 @@ std::vector<Variable> UCGDBPlugin::GetGlobals() {
 }
 
 EvaluationResult UCGDBPlugin::Evaluate(const std::string& expression) {
-    return Evaluate(expression, EvaluationContext::Watch);
+    // A plain value (hover, console, memory panel). The Watches tab asks for
+    // EvaluationContext::Watch explicitly, which also gives type and children.
+    return Evaluate(expression, EvaluationContext::Repl);
 }
 
 EvaluationResult UCGDBPlugin::Evaluate(const std::string& expression, EvaluationContext context) {
     EvaluationResult result;
+
+    // A watch is a variable object in the selected frame: value, type and
+    // (through variablesReference) expandable children, like a local.
+    if (context == EvaluationContext::Watch) {
+        result.variable.name = expression;
+        std::string error;
+        result.success = CreateVarObj(result.variable, expression, &error);
+        if (!result.success) {
+            // -var-create only says "unable to create variable object"; a plain
+            // evaluation gives the reason ("No symbol \"orders\" in current
+            // context.") - or a value, when only the varobj failed.
+            GDBMIRecord plain = SendCommand(GDBMICommandBuilder::DataEvaluateExpression(expression));
+            auto valueIt = plain.results.find("value");
+            if (plain.IsSuccess() && valueIt != plain.results.end()) {
+                result.success = true;
+                result.variable.value = valueIt->second.stringValue;
+            } else {
+                const std::string why = plain.GetError();
+                result.errorMessage = !why.empty() ? why : !error.empty() ? error : "cannot evaluate";
+            }
+        }
+        AssignCategory(result.variable);
+        return result;
+    }
     
     GDBMIRecord response = SendCommand(
         GDBMICommandBuilder::DataEvaluateExpression(expression));
@@ -535,46 +561,54 @@ Variable UCGDBPlugin::ParseVariableResult(const std::map<std::string, GDBMIValue
     auto typeIt = var.find("type");
     if (typeIt != var.end()) v.type = typeIt->second.stringValue;
 
-    if (!v.name.empty()) {
-        std::string varObjName = "var" + std::to_string(nextVariableRef_);
-        GDBMIRecord created = SendCommand(
-            GDBMICommandBuilder::VarCreate(varObjName, v.name));
-
-        if (created.IsSuccess()) {
-            // Authoritative type/value from the varobj (fills gaps left by
-            // -stack-list-locals, e.g. when it only returned a name).
-            auto ct = created.results.find("type");
-            if (ct != created.results.end() && !ct->second.stringValue.empty())
-                v.type = ct->second.stringValue;
-            auto cv = created.results.find("value");
-            if (cv != created.results.end() && v.value.empty())
-                v.value = cv->second.stringValue;
-
-            int numchild = 0;
-            auto nc = created.results.find("numchild");
-            if (nc != created.results.end() && !nc->second.stringValue.empty())
-                numchild = std::stoi(nc->second.stringValue);
-            bool hasMore = false;
-            auto hm = created.results.find("has_more");
-            if (hm != created.results.end())
-                hasMore = (hm->second.stringValue == "1");
-
-            v.numChildren = numchild;
-            v.hasChildren = (numchild > 0) || hasMore;
-
-            if (v.hasChildren) {
-                v.variablesReference = nextVariableRef_;
-                variableObjects_[nextVariableRef_] = varObjName;
-                nextVariableRef_++;
-            } else {
-                // Leaf: the varobj isn't needed for expansion.
-                SendCommand(GDBMICommandBuilder::VarDelete(varObjName));
-            }
-        }
-    }
+    if (!v.name.empty()) CreateVarObj(v, v.name, nullptr);
 
     AssignCategory(v);
     return v;
+}
+
+// Create a variable object for an expression in the selected frame and fill v
+// from it: type, value (kept if already set), and - when it has children - a
+// variablesReference for ExpandVariable. A leaf's varobj is deleted at once.
+// False (with GDB's message in *error) when the expression can't be evaluated.
+bool UCGDBPlugin::CreateVarObj(Variable& v, const std::string& expr, std::string* error) {
+    std::string varObjName = "var" + std::to_string(nextVariableRef_);
+    GDBMIRecord created = SendCommand(GDBMICommandBuilder::VarCreate(varObjName, expr));
+    if (!created.IsSuccess()) {
+        if (error) *error = created.GetError();
+        return false;
+    }
+
+    // Authoritative type/value from the varobj (fills gaps left by
+    // -stack-list-locals, e.g. when it only returned a name).
+    auto ct = created.results.find("type");
+    if (ct != created.results.end() && !ct->second.stringValue.empty())
+        v.type = ct->second.stringValue;
+    auto cv = created.results.find("value");
+    if (cv != created.results.end() && v.value.empty())
+        v.value = cv->second.stringValue;
+
+    int numchild = 0;
+    auto nc = created.results.find("numchild");
+    if (nc != created.results.end() && !nc->second.stringValue.empty())
+        numchild = std::stoi(nc->second.stringValue);
+    bool hasMore = false;
+    auto hm = created.results.find("has_more");
+    if (hm != created.results.end())
+        hasMore = (hm->second.stringValue == "1");
+
+    v.numChildren = numchild;
+    v.hasChildren = (numchild > 0) || hasMore;
+
+    if (v.hasChildren) {
+        v.variablesReference = nextVariableRef_;
+        variableObjects_[nextVariableRef_] = varObjName;
+        nextVariableRef_++;
+    } else {
+        // Leaf: the varobj isn't needed for expansion.
+        SendCommand(GDBMICommandBuilder::VarDelete(varObjName));
+    }
+    return true;
 }
 
 // A child returned by -var-list-children. The display name is the field's

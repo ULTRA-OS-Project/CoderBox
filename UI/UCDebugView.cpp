@@ -1,6 +1,9 @@
 // UI/UCDebugView.cpp
 #include "UCDebugView.h"
 #include "UCMarkupText.h"
+#include "UltraCanvasApplication.h"
+#include <regex>
+#include <algorithm>
 #include <set>
 #include <unordered_map>
 #include <cctype>
@@ -94,6 +97,58 @@ void ExtractIdentifiers(const std::string& text, std::set<std::string>& out) {
     }
     flush();
 }
+// Which group of the Registers tab a register belongs in: "grp_ptr"
+// (instruction, stack and frame pointers, flags), "grp_gen" (general
+// purpose), "grp_seg" (segment), or "" (not shown: vector, floating-point,
+// mask and other special registers).
+std::string RegisterGroup(const std::string& name) {
+    static const std::set<std::string> ptr = {
+        "rip", "eip", "pc", "rsp", "esp", "sp", "rbp", "ebp", "fp", "eflags", "cpsr" };
+    static const std::set<std::string> seg = {
+        "cs", "ss", "ds", "es", "fs", "gs", "fs_base", "gs_base" };
+    static const std::regex gen("^(r[abcd]x|r[sd]i|r[0-9]+|e[abcd]x|e[sd]i|x[0-9]+|lr)$");
+    if (ptr.count(name)) return "grp_ptr";
+    if (seg.count(name)) return "grp_seg";
+    if (std::regex_match(name, gen)) return "grp_gen";
+    return "";
+}
+
+// The order the pointers group lists its registers in.
+int PointerOrder(const std::string& name) {
+    static const char* order[] = { "rip", "eip", "pc", "rsp", "esp", "sp",
+                                   "rbp", "ebp", "fp", "eflags", "cpsr" };
+    for (int i = 0; i < (int)(sizeof(order) / sizeof(order[0])); ++i)
+        if (name == order[i]) return i;
+    return 99;
+}
+
+bool ParseRegisterValue(const std::string& text, unsigned long long& out) {
+    if (text.empty()) return false;
+    try {
+        size_t used = 0;
+        out = std::stoull(text, &used, 0);
+        return used == text.size();
+    } catch (...) { return false; }
+}
+
+// The flags set in an x86 eflags / ARM cpsr value: "PF IF", "N Z".
+std::string DecodeFlags(const std::string& name, unsigned long long v) {
+    std::string out;
+    auto add = [&](bool on, const char* flag) {
+        if (!on) return;
+        if (!out.empty()) out += ' ';
+        out += flag;
+    };
+    if (name == "cpsr") {
+        add(v & (1ull << 31), "N"); add(v & (1ull << 30), "Z");
+        add(v & (1ull << 29), "C"); add(v & (1ull << 28), "V");
+    } else {
+        add(v & 0x001, "CF"); add(v & 0x004, "PF"); add(v & 0x010, "AF");
+        add(v & 0x040, "ZF"); add(v & 0x080, "SF"); add(v & 0x100, "TF");
+        add(v & 0x200, "IF"); add(v & 0x400, "DF"); add(v & 0x800, "OF");
+    }
+    return out.empty() ? "none set" : out;
+}
 } // namespace
 
 // ===== UCVariablesTreeView =====
@@ -101,6 +156,13 @@ void ExtractIdentifiers(const std::string& text, std::set<std::string>& out) {
 void UCVariablesTreeView::Render(IRenderContext* ctx, const Rect2Df& dirtyRect) {
     FitColumns(ctx);
     UltraCanvasColumnsTreeView::Render(ctx, dirtyRect);
+}
+
+bool UCVariablesTreeView::OnEvent(const UCEvent& event) {
+    // A click takes the keyboard focus (widgets claim it themselves).
+    if (event.type == UCEventType::MouseDown && !IsFocused()) SetFocus(true);
+    if (event.type == UCEventType::KeyDown && onKeyDown && onKeyDown(event)) return true;
+    return UltraCanvasColumnsTreeView::OnEvent(event);
 }
 
 void UCVariablesTreeView::FitColumns(IRenderContext* ctx) {
@@ -350,12 +412,86 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     // Expansion is strictly user-driven: don't auto-open the first child, or
     // expanding one struct would cascade a fetch into its first field.
     variablesTree_->SetShowFirstChildOnExpand(false);
-    variablesTree_->onNodeExpanded  = [this](TreeNode* node) { OnVariableNodeExpanded(node); };
-    variablesTree_->onNodeCollapsed = [this](TreeNode* node) { OnVariableNodeCollapsed(node); };
+    variablesTree_->onNodeExpanded  = [this](TreeNode* node) { OnVariableNodeExpanded(varsTree_, node); };
+    variablesTree_->onNodeCollapsed = [this](TreeNode* node) { OnVariableNodeCollapsed(varsTree_, node); };
     variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+    varsTree_.view = variablesTree_;
+    varsTree_.idPrefix = "var#";
+
+    // The Watches and Registers trees look like Variables: same colours,
+    // header band and column fitting (the columns are always Name-, Type- and
+    // Value-like: the first fits its text, the second is capped, the third
+    // takes the rest).
+    auto makeTree = [&](const char* id, const char* c1, const char* c2, const char* c3,
+                        const Color& c2Color) {
+        auto t = std::make_shared<UCVariablesTreeView>(id);
+        t->SetBackgroundColor(colors_.background);
+        t->SetTextColor(colors_.text);
+        t->SetSelectionColor(colors_.selection);
+        t->SetHoverColor(colors_.hover);
+        t->SetSelectionMode(TreeSelectionMode::Single);
+        t->SetColumns({
+            { "name",  c1, 0,   0,  2.0f, TextAlignment::Left, colors_.text, Colors::Transparent, 0, true  },
+            { "type",  c2, 128, 0,  1.0f, TextAlignment::Left, c2Color,      Colors::Transparent, 0, false },
+            { "value", c3, 0,   48, 1.0f, TextAlignment::Left, colors_.text, Colors::Transparent, 0, false },
+        });
+        t->SetShowColumnHeader(true);
+        t->SetColumnStyle(colStyle);
+        t->SetShowFirstChildOnExpand(false);
+        return t;
+    };
+
+    // Watches: Expression | Type | Value. Click "+ Add expression…" to add,
+    // double-click a watch to edit it, Delete to remove it.
+    watchesTree_ = makeTree("watches_tree", "Expression", "Type", "Value", colors_.typeText);
+    watchesTree_->onNodeExpanded  = [this](TreeNode* node) { OnVariableNodeExpanded(watchTree_, node); };
+    watchesTree_->onNodeCollapsed = [this](TreeNode* node) { OnVariableNodeCollapsed(watchTree_, node); };
+    // The tree is rebuilt after an add / edit / remove, so act once the
+    // click that asked for it has been handled (its row is gone after).
+    auto later = [](std::function<void()> fn) {
+        if (auto* app = UltraCanvasApplicationBase::GetCurrent()) app->PostToUIThread(std::move(fn));
+        else fn();
+    };
+    watchesTree_->onNodeSelected = [this, later](TreeNode* node) {
+        if (node && node->data.nodeId == "__add_watch__") later([this] { AskAddWatch(); });
+    };
+    watchesTree_->onNodeDoubleClicked = [this, later](TreeNode* node) {
+        const int idx = WatchIndexOf(node);
+        if (idx >= 0) later([this, idx] { EditWatch(static_cast<size_t>(idx)); });
+    };
+    watchesTree_->onKeyDown = [this, later](const UCEvent& e) {
+        if (e.virtualKey != UCKeys::Delete && e.virtualKey != UCKeys::Backspace) return false;
+        const int idx = WatchIndexOf(watchesTree_->GetFirstSelectedNode());
+        if (idx < 0) return false;
+        later([this, idx] { RemoveWatch(static_cast<size_t>(idx)); });
+        return true;
+    };
+    watchTree_.view = watchesTree_;
+    watchTree_.idPrefix = "watch#";
+
+    // Registers: Register | Value | Details, in foldable groups.
+    registersTree_ = makeTree("registers_tree", "Register", "Value", "Details", colors_.text);
+    regGroupOpen_ = { {"grp_ptr", true}, {"grp_gen", true}, {"grp_seg", false} };
+    registersTree_->onNodeExpanded  = [this](TreeNode* n) { if (n) regGroupOpen_[n->data.nodeId] = true; };
+    registersTree_->onNodeCollapsed = [this](TreeNode* n) { if (n) regGroupOpen_[n->data.nodeId] = false; };
+
+    // Variables / Watches / Registers tabs fill the right-hand pane.
+    dataTabs_ = std::make_shared<UltraCanvasTabbedContainer>("debug_data_tabs");
+    dataTabs_->SetBackgroundColor(colors_.background);
+    dataTabs_->AddTab("Variables", variablesTree_);
+    watchesTab_    = dataTabs_->AddTab("Watches", watchesTree_);
+    registersTab_  = dataTabs_->AddTab("Registers", registersTree_);
+    dataTabs_->SetActiveTab(0);
+    dataTabs_->onTabSelect = [this](int index) {
+        if (index != registersTab_) return;
+        registersSeen_ = true;
+        if (registersStale_) RefreshRegisters();
+    };
     rightPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
-    variablesTree_->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
-    rightPane->AddChild(variablesTree_);
+    dataTabs_->layoutItem.SetFlexGrow(1).SetAlignSelf(AlignSelf::Stretch);
+    rightPane->AddChild(dataTabs_);
+    RenderWatches();
+    RefreshRegisters();
 
     AddChild(split_);
 
@@ -418,8 +554,9 @@ void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
     suppressFrameCallback_ = false;
 }
 
-std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNode* n) {
-    const std::string id = "var#" + std::to_string(varNodeSeq_++);
+std::string UCDebugView::AddVarNodeRecursive(VarTree& t, const std::string& parentId, VarNode* n,
+                                             const std::string& rowId) {
+    const std::string id = rowId.empty() ? t.idPrefix + std::to_string(t.seq++) : rowId;
     // Compose the row for the active display mode. Columns feeds the separate
     // Name / Type / Value columns; Classic has no columns, so fold the value into
     // the displayed name ("name = value").
@@ -427,8 +564,8 @@ std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNod
     std::string vValueText = n->var.value;
     std::string vNameText = n->var.name;
 
-    const bool classic = variablesTree_ &&
-        variablesTree_->GetDisplayMode() == TreeDisplayMode::Classic;
+    const bool classic = t.view &&
+        t.view->GetDisplayMode() == TreeDisplayMode::Classic;
 
     // Node text (and every column cell) is rendered as pango markup, so escape the
     // dynamic parts before embedding — otherwise a '&' (references), '<'/'>'
@@ -449,18 +586,18 @@ std::string UCDebugView::AddVarNodeRecursive(const std::string& parentId, VarNod
         d.SetCell("type",  typeE);
         d.SetCell("value", valE);
     }
-    variablesTree_->AddNode(parentId, d);
-    nodeToVar_[id] = n;
+    t.view->AddNode(parentId, d);
+    t.nodeToVar[id] = n;
 
     if (n->var.hasChildren) {
         if (n->expanded && n->loaded) {
             // Restore a previously-expanded subtree from cache (no GDB calls).
-            for (auto& c : n->children) AddVarNodeRecursive(id, c.get());
-            if (auto* tn = variablesTree_->FindNode(id)) variablesTree_->ExpandNode(tn);
+            for (auto& c : n->children) AddVarNodeRecursive(t, id, c.get());
+            if (auto* tn = t.view->FindNode(id)) t.view->ExpandNode(tn);
         } else {
             // Placeholder gives the collapsed node its disclosure triangle; it is
             // swapped for real children on first expand.
-            variablesTree_->AddNode(id, TreeNodeData(id + "::__loading__", "…"));
+            t.view->AddNode(id, TreeNodeData(id + "::__loading__", "…"));
         }
     }
     return id;
@@ -470,8 +607,7 @@ void UCDebugView::RenderCurrentFrame() {
     if (!variablesTree_) return;
 
     suppressVarCallback_ = true;   // ExpandNode() below must not re-trigger loads
-    nodeToVar_.clear();
-    varNodeSeq_ = 0;
+    varsTree_.Reset();
 
     variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
     auto& roots = frameVars_[currentFrame_];
@@ -481,7 +617,7 @@ void UCDebugView::RenderCurrentFrame() {
     bool grouped = (groupingMode_ == VariableGroupingMode::Groups) &&
                    RenderGroupedFrame(roots);
     if (!grouped) {
-        for (auto& n : roots) AddVarNodeRecursive("__vars__", n.get());
+        for (auto& n : roots) AddVarNodeRecursive(varsTree_, "__vars__", n.get());
     }
 
     // Initial one-level expansion: reveal the variable rows themselves.
@@ -538,7 +674,7 @@ bool UCDebugView::RenderGroupedFrame(std::vector<std::unique_ptr<VarNode>>& root
         TreeNodeData g(id, title);
         g.textColor = colors_.groupText;
         variablesTree_->AddNode("__vars__", g);
-        for (VarNode* n : vars) AddVarNodeRecursive(id, n);
+        for (VarNode* n : vars) AddVarNodeRecursive(varsTree_, id, n);
         if (auto* gn = variablesTree_->FindNode(id)) variablesTree_->ExpandNode(gn);
     };
 
@@ -565,6 +701,15 @@ void UCDebugView::ShowFrame(int frameLevel) {
         }
     }
     RenderCurrentFrame();
+
+    // Watches and registers belong to the selected frame too. Registers are
+    // fetched while their tab shows (else when it is next opened).
+    RefreshWatches();
+    registersStale_ = true;
+    // Once the tab has been opened, frame 0 is also read at every stop, so the
+    // next stop can mark what changed even if the tab was not showing.
+    if ((dataTabs_ && dataTabs_->GetActiveTab() == registersTab_) ||
+        (registersSeen_ && currentFrame_ == 0)) RefreshRegisters();
 }
 
 void UCDebugView::SetVariablesDisplayMode(TreeDisplayMode mode) {
@@ -590,19 +735,26 @@ void UCDebugView::SetVariablesGroupingMode(VariableGroupingMode mode) {
 
 void UCDebugView::ResetVariables() {
     frameVars_.clear();
-    nodeToVar_.clear();
-    varNodeSeq_ = 0;
+    varsTree_.Reset();
     currentFrame_ = 0;
     if (variablesTree_) variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+
+    // A new stop: what frame 0 showed at the last one is now "before".
+    for (auto& kv : watchNow_) watchBefore_[kv.first] = kv.second;
+    for (auto& kv : regsNow_)  regsBefore_[kv.first]  = kv.second;
+    watchNow_.clear();
+    regsNow_.clear();
+    registersStale_ = true;
 }
 
-void UCDebugView::OnVariableNodeExpanded(TreeNode* node) {
+void UCDebugView::OnVariableNodeExpanded(VarTree& t, TreeNode* node) {
     if (suppressVarCallback_ || !node) return;
-    auto it = nodeToVar_.find(node->data.nodeId);
-    if (it == nodeToVar_.end()) return;                // group root / not a var
+    auto it = t.nodeToVar.find(node->data.nodeId);
+    if (it == t.nodeToVar.end()) return;               // group root / not a var
     VarNode* n = it->second;
     if (!n->var.hasChildren) return;
     n->expanded = true;
+    if (&t == &watchTree_) expandedWatchPaths_.insert(n->path);
 
     const std::string id = node->data.nodeId;
     // If the placeholder is gone, the real children are already present (this is
@@ -617,6 +769,7 @@ void UCDebugView::OnVariableNodeExpanded(TreeNode* node) {
         for (const auto& k : kids) {
             auto c = std::make_unique<VarNode>();
             c->var = k;
+            c->path = n->path + "/" + k.name;
             n->children.push_back(std::move(c));
         }
         n->loaded = true;
@@ -626,25 +779,33 @@ void UCDebugView::OnVariableNodeExpanded(TreeNode* node) {
     // Expanded throughout (never momentarily childless). Programmatic adds are
     // suppressed so nested ExpandNode() calls don't re-enter this handler.
     suppressVarCallback_ = true;
-    for (auto& c : n->children) AddVarNodeRecursive(id, c.get());
+    for (auto& c : n->children) AddVarNodeRecursive(t, id, c.get());
     node->RemoveChild(id + "::__loading__");
     suppressVarCallback_ = false;
 }
 
-void UCDebugView::OnVariableNodeCollapsed(TreeNode* node) {
+void UCDebugView::OnVariableNodeCollapsed(VarTree& t, TreeNode* node) {
     if (suppressVarCallback_ || !node) return;
-    auto it = nodeToVar_.find(node->data.nodeId);
-    if (it != nodeToVar_.end()) it->second->expanded = false;
+    auto it = t.nodeToVar.find(node->data.nodeId);
+    if (it == t.nodeToVar.end()) return;
+    it->second->expanded = false;
+    if (&t == &watchTree_) expandedWatchPaths_.erase(it->second->path);
 }
 
 void UCDebugView::Clear() {
     frames_.clear();
     frameVars_.clear();
-    nodeToVar_.clear();
-    varNodeSeq_ = 0;
+    varsTree_.Reset();
     currentFrame_ = 0;
     if (callStackTree_) callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
     if (variablesTree_) variablesTree_->SetRootNode(TreeNodeData("__vars__", "Variables"));
+
+    // The session is over: watches keep their expressions but lose their
+    // values; nothing is "changed" at the start of the next session.
+    watchNow_.clear();  watchBefore_.clear();
+    regsNow_.clear();   regsBefore_.clear();
+    RefreshWatches();
+    RefreshRegisters();
 }
 
 void UCDebugView::SetState(DebugSessionState state) {
@@ -669,6 +830,208 @@ void UCDebugView::UpdateButtons() {
     enable(btnStepOver_, paused);
     enable(btnStepInto_, paused);
     enable(btnStepOut_,  paused);
+}
+
+// ===== Watches =====
+
+void UCDebugView::SetWatchExpressions(const std::vector<std::string>& expressions) {
+    watchExprs_ = expressions;
+    expandedWatchPaths_.clear();
+    RefreshWatches();
+}
+
+void UCDebugView::AddWatch(const std::string& expression) {
+    if (expression.empty()) return;
+    watchExprs_.push_back(expression);
+    WatchesChanged();
+}
+
+void UCDebugView::AskAddWatch() {
+    if (!onAskExpression) return;
+    const std::string expr = onAskExpression("Add Watch", "");
+    if (!expr.empty()) AddWatch(expr);
+    else RenderWatches();          // drop the selection on the "+ Add" row
+}
+
+void UCDebugView::EditWatch(size_t index) {
+    if (index >= watchExprs_.size() || !onAskExpression) return;
+    const std::string expr = onAskExpression("Edit Watch", watchExprs_[index]);
+    if (expr.empty() || expr == watchExprs_[index]) return;
+    watchExprs_[index] = expr;
+    WatchesChanged();
+}
+
+void UCDebugView::RemoveWatch(size_t index) {
+    if (index >= watchExprs_.size()) return;
+    watchExprs_.erase(watchExprs_.begin() + static_cast<long>(index));
+    WatchesChanged();
+}
+
+void UCDebugView::WatchesChanged() {
+    RefreshWatches();
+    if (onWatchesChanged) onWatchesChanged(watchExprs_);
+}
+
+int UCDebugView::WatchIndexOf(const TreeNode* node) const {
+    // Watch rows sit directly under the root; their ids are "watchrow_<i>".
+    if (!node) return -1;
+    const std::string& id = node->data.nodeId;
+    if (id.rfind("watchrow_", 0) != 0) return -1;
+    const int idx = std::atoi(id.c_str() + 9);
+    return (idx >= 0 && idx < (int)watchExprs_.size()) ? idx : -1;
+}
+
+void UCDebugView::RestoreWatchExpansion(VarNode* n) {
+    if (!n || !n->var.hasChildren || n->var.variablesReference <= 0 ||
+        !expandedWatchPaths_.count(n->path) || !onExpandVariable) return;
+    for (const auto& k : onExpandVariable(n->var.variablesReference)) {
+        auto c = std::make_unique<VarNode>();
+        c->var = k;
+        c->path = n->path + "/" + k.name;
+        RestoreWatchExpansion(c.get());
+        n->children.push_back(std::move(c));
+    }
+    n->loaded = n->expanded = true;
+}
+
+void UCDebugView::RefreshWatches() {
+    watchRoots_.clear();
+    watchErrors_.assign(watchExprs_.size(), "");
+    // Values exist only while the program is paused (a call stack is shown).
+    const bool live = !frames_.empty() && onEvaluateWatch;
+    for (size_t i = 0; i < watchExprs_.size(); ++i) {
+        const std::string& expr = watchExprs_[i];
+        auto n = std::make_unique<VarNode>();
+        n->var.name = expr;
+        n->path = expr;
+        if (live) {
+            EvaluationResult r = onEvaluateWatch(expr);
+            if (r.success) {
+                n->var = r.variable;
+                n->var.name = expr;
+                RestoreWatchExpansion(n.get());
+                if (currentFrame_ == 0) watchNow_[expr] = n->var.value;
+            } else {
+                watchErrors_[i] = r.errorMessage;
+            }
+        }
+        watchRoots_.push_back(std::move(n));
+    }
+    RenderWatches();
+}
+
+void UCDebugView::RenderWatches() {
+    if (!watchesTree_) return;
+    suppressVarCallback_ = true;
+    watchTree_.Reset();
+    watchesTree_->SetRootNode(TreeNodeData("__watches__", "Watches"));
+
+    for (size_t i = 0; i < watchRoots_.size() && i < watchExprs_.size(); ++i) {
+        VarNode* n = watchRoots_[i].get();
+        // A watch's own row has a fixed id, so Delete / double-click can find
+        // the expression behind it.
+        TreeNode* row = watchesTree_->FindNode(
+            AddVarNodeRecursive(watchTree_, "__watches__", n, "watchrow_" + std::to_string(i)));
+        if (!row) continue;
+
+        if (!watchErrors_[i].empty()) {
+            row->data.SetCell("value", EscapeMarkup(watchErrors_[i]), colors_.errorText);
+        } else if (currentFrame_ == 0) {
+            auto before = watchBefore_.find(watchExprs_[i]);
+            if (before != watchBefore_.end() && before->second != n->var.value)
+                row->data.SetCell("value", EscapeMarkup(n->var.value), colors_.changedText);
+        }
+    }
+
+    TreeNodeData add("__add_watch__", "+ Add expression…");
+    add.textColor = colors_.mutedText;
+    watchesTree_->AddNode("__watches__", add);
+    if (auto* root = watchesTree_->GetRootNode()) watchesTree_->ExpandNode(root);
+    suppressVarCallback_ = false;
+
+    if (dataTabs_ && watchesTab_ >= 0) {
+        dataTabs_->SetTabTitle(watchesTab_, watchExprs_.empty()
+            ? std::string("Watches")
+            : "Watches (" + std::to_string(watchExprs_.size()) + ")");
+    }
+}
+
+// ===== Registers =====
+
+void UCDebugView::RefreshRegisters() {
+    if (!registersTree_) return;
+    registersStale_ = false;
+    std::vector<Register> regs = (!frames_.empty() && onFetchRegisters)
+                                 ? onFetchRegisters() : std::vector<Register>{};
+
+    // On x86-64 GDB also lists the 32-bit halves (eax, esp, eip, ...) as
+    // registers of their own: leave them out, they repeat rax, rsp, rip.
+    const bool x86_64 = std::any_of(regs.begin(), regs.end(),
+                                    [](const Register& r) { return r.name == "rip"; });
+    static const std::regex low32("^e([abcd]x|[sd]i|[sb]p|ip)$");
+
+    std::vector<const Register*> ptr, gen, seg;
+    for (const Register& r : regs) {
+        if (x86_64 && std::regex_match(r.name, low32)) continue;
+        const std::string g = RegisterGroup(r.name);
+        if (g == "grp_ptr") ptr.push_back(&r);
+        else if (g == "grp_gen") gen.push_back(&r);
+        else if (g == "grp_seg") seg.push_back(&r);
+    }
+    std::stable_sort(ptr.begin(), ptr.end(), [](const Register* a, const Register* b) {
+        return PointerOrder(a->name) < PointerOrder(b->name);
+    });
+
+    const StackFrame* frame = FindFrame(currentFrame_);
+    auto details = [&](const Register& r, unsigned long long v, bool parsed,
+                       Color& color) -> std::string {
+        color = Colors::Transparent;
+        const std::string& n = r.name;
+        if (n == "rip" || n == "eip" || n == "pc") {
+            if (!frame) return "";
+            const std::string loc = FrameLocationText(*frame);
+            return FrameFunctionText(*frame) + (loc.empty() ? "" : " — " + loc);
+        }
+        if (n == "rsp" || n == "esp" || n == "sp") { color = colors_.mutedText; return "stack pointer"; }
+        if (n == "rbp" || n == "ebp" || n == "fp") { color = colors_.mutedText; return "frame pointer"; }
+        if (n == "eflags" || n == "cpsr") return parsed ? DecodeFlags(n, v) : "";
+        if (!parsed) return "";
+        // Small numbers read as numbers; big ones are usually addresses.
+        if (v > 0xFFFF) color = colors_.mutedText;
+        return std::to_string(v);
+    };
+
+    suppressVarCallback_ = true;
+    registersTree_->SetRootNode(TreeNodeData("__regs__", "Registers"));
+    auto addGroup = [&](const char* id, const char* title, const std::vector<const Register*>& list) {
+        if (list.empty()) return;
+        TreeNodeData g(id, EscapeMarkup(title));
+        g.textColor = colors_.groupText;
+        registersTree_->AddNode("__regs__", g);
+        for (const Register* r : list) {
+            unsigned long long v = 0;
+            const bool parsed = ParseRegisterValue(r->value, v);
+            Color dColor;
+            const std::string d = details(*r, v, parsed, dColor);
+            TreeNodeData row("reg_" + r->name, EscapeMarkup(r->name));
+            bool changed = false;
+            if (currentFrame_ == 0) {
+                regsNow_[r->name] = r->value;
+                auto before = regsBefore_.find(r->name);
+                changed = before != regsBefore_.end() && before->second != r->value;
+            }
+            row.SetCell("type", EscapeMarkup(r->value), changed ? colors_.changedText : Colors::Transparent);
+            row.SetCell("value", EscapeMarkup(d), dColor);
+            registersTree_->AddNode(id, row);
+        }
+        if (regGroupOpen_[id])
+            if (auto* gn = registersTree_->FindNode(id)) registersTree_->ExpandNode(gn);
+    };
+    addGroup("grp_ptr", "Pointers & flags", ptr);
+    addGroup("grp_gen", "General purpose", gen);
+    addGroup("grp_seg", "Segment", seg);
+    if (auto* root = registersTree_->GetRootNode()) registersTree_->ExpandNode(root);
+    suppressVarCallback_ = false;
 }
 
 } // namespace CoderBox

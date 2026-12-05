@@ -538,6 +538,9 @@ void UCCoderBoxApplication::CreateLayout() {
         StyleToolbarDark(*debugView->GetToolbar(), currentTheme);
         debugView->SetBackgroundColor(currentTheme.panelBackground);
     }
+    if (configuration.darkTheme && debugView->GetDataTabs()) {
+        StyleTabsDark(*debugView->GetDataTabs(), currentTheme, UCDebugViewColors::Dark().background);
+    }
     outputConsole->AddTab("Debug", debugView);
     WireDebugView();
 #else
@@ -888,6 +891,22 @@ void UCCoderBoxApplication::WireDebugView() {
         }
         return "";
     };
+    // Watches tab: evaluate in the selected frame, ask for expressions with a
+    // small dialog, and keep the list with the project.
+    debugView->onEvaluateWatch = [](const std::string& expr) {
+        return GetDebugManager().EvaluateWatch(expr);
+    };
+    debugView->onAskExpression = [this](const std::string& title, const std::string& initial) {
+        NativeInputResult r = UltraCanvasNativeDialogs::InputText(
+            "Expression to watch:", title, initial, mainWindow.get());
+        return r.IsOK() ? r.value : std::string();
+    };
+    debugView->onWatchesChanged = [this](const std::vector<std::string>& exprs) {
+        watchExpressions_ = exprs;
+        SaveProjectSettings();
+    };
+    // Registers tab.
+    debugView->onFetchRegisters = [] { return GetDebugManager().GetRegisters(); };
     debugView->onFetchFrameVariables = [](int /*level*/) {
         // Combined list (arguments first, then locals). Separate statements so
         // the two fetches run in a defined order (unlike function-argument eval).
@@ -1923,7 +1942,11 @@ void UCCoderBoxApplication::SaveProjectSettings() const {
 
     f << "{\n";
     f << "  \"buildConfig\": \"" << esc(buildConfig_) << "\",\n";
-    f << "  \"target\": \"" << esc(activeTarget_) << "\"\n";
+    f << "  \"target\": \"" << esc(activeTarget_) << "\",\n";
+    f << "  \"watches\": [";
+    for (size_t i = 0; i < watchExpressions_.size(); ++i)
+        f << (i ? ", " : "") << "\"" << esc(watchExpressions_[i]) << "\"";
+    f << "]\n";
     f << "}\n";
 }
 
@@ -1957,6 +1980,33 @@ bool UCCoderBoxApplication::LoadProjectSettings(std::string& config, std::string
     extract("buildConfig", config);
     extract("target", target);
     return true;
+}
+
+std::vector<std::string> UCCoderBoxApplication::LoadProjectWatches() const {
+    std::vector<std::string> watches;
+    const std::string path = GetProjectSettingsPath();
+    if (path.empty()) return watches;
+    std::ifstream f(path);
+    if (!f) return watches;
+    std::stringstream ss; ss << f.rdbuf();
+    const std::string blob = ss.str();
+
+    // "watches": ["expr", "expr", ...] (\" and \\ escapes, as written above).
+    size_t p = blob.find("\"watches\"");
+    if (p == std::string::npos) return watches;
+    p = blob.find('[', p);
+    if (p == std::string::npos) return watches;
+    for (size_t i = p + 1; i < blob.size() && blob[i] != ']'; ++i) {
+        if (blob[i] != '"') continue;
+        std::string val;
+        for (++i; i < blob.size(); ++i) {
+            if (blob[i] == '\\' && i + 1 < blob.size()) { val += blob[++i]; continue; }
+            if (blob[i] == '"') break;
+            val += blob[i];
+        }
+        if (!val.empty()) watches.push_back(val);
+    }
+    return watches;
 }
 
 void UCCoderBoxApplication::ApplyBuildConfig(const std::string& config, bool persist) {
@@ -2023,6 +2073,12 @@ void UCCoderBoxApplication::PopulateTargetDropdown(const std::vector<std::string
 
 void UCCoderBoxApplication::RefreshBuildConfigUI() {
     auto project = GetCoderBox().GetActiveProject();
+
+    // The project's watch expressions (any project, CMake or not).
+    watchExpressions_ = LoadProjectWatches();
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    if (debugView) debugView->SetWatchExpressions(watchExpressions_);
+#endif
 
     // No CMake project -> nothing to build with these selectors; clear targets.
     if (!project || !project->cmake.enabled) {
