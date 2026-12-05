@@ -51,6 +51,26 @@ struct UCDebugViewColors {
     }
 };
 
+// The variables tree. Before painting it fits its columns to the rows that are
+// showing: Name as wide as the widest (indented) name and Type as wide as the
+// widest type, so Value gets all the remaining width. Name is cut short only
+// when showing it in full would squeeze Value below a third of the row (Type
+// is capped at a quarter). Once the user drags a column boundary their widths
+// are kept.
+class UCVariablesTreeView : public UltraCanvasColumnsTreeView {
+public:
+    using UltraCanvasColumnsTreeView::UltraCanvasColumnsTreeView;
+    void Render(IRenderContext* ctx, const Rect2Df& dirtyRect) override;
+
+private:
+    void FitColumns(IRenderContext* ctx);
+
+    size_t fitSignature_ = 0;    // visible names/types + row width at the last fit
+    int    fittedName_ = 0;      // widths the last fit set (0 = none yet)
+    int    fittedType_ = 0;
+    bool   userSized_ = false;   // the user resized a column: stop fitting
+};
+
 // Composite widget for an active debug session. The toolbar drives execution
 // control; the left tree shows the call stack (selectable frames) and the right
 // tree shows the selected frame's arguments + local variables.
@@ -162,7 +182,7 @@ private:
 
     std::shared_ptr<UltraCanvasSplitPane>        split_;
     std::shared_ptr<UltraCanvasTreeView>         callStackTree_;
-    std::shared_ptr<UltraCanvasColumnsTreeView>  variablesTree_;
+    std::shared_ptr<UCVariablesTreeView>  variablesTree_;
 
     std::vector<StackFrame> frames_;
     UCDebugViewColors colors_ = UCDebugViewColors::Light();

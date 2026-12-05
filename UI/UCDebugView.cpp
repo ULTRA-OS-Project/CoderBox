@@ -42,6 +42,93 @@ void ExtractIdentifiers(const std::string& text, std::set<std::string>& out) {
 }
 } // namespace
 
+// ===== UCVariablesTreeView =====
+
+void UCVariablesTreeView::Render(IRenderContext* ctx, const Rect2Df& dirtyRect) {
+    FitColumns(ctx);
+    UltraCanvasColumnsTreeView::Render(ctx, dirtyRect);
+}
+
+void UCVariablesTreeView::FitColumns(IRenderContext* ctx) {
+    if (!ctx || GetDisplayMode() != TreeDisplayMode::Columns || !GetRootNode()) return;
+
+    std::vector<TreeViewColumn> cols = GetColumns();
+    int nameIdx = -1, typeIdx = -1, valueIdx = -1;
+    for (int i = 0; i < (int)cols.size(); ++i) {
+        if (cols[i].id == "name")  nameIdx = i;
+        if (cols[i].id == "type")  typeIdx = i;
+        if (cols[i].id == "value") valueIdx = i;
+    }
+    if (nameIdx < 0 || typeIdx < 0 || valueIdx < 0) return;
+
+    // A boundary drag changes a width this view set: from then on the user's
+    // widths stand.
+    if (fittedName_ > 0 &&
+        (cols[nameIdx].width != fittedName_ || cols[typeIdx].width != fittedType_)) {
+        userSized_ = true;
+    }
+    if (userSized_) return;
+
+    const Rect2Di cr = GetLocalContentRect();
+    const int rowWidth = cr.width - GetVerticalScrollbarWidth() - 2;
+    if (rowWidth <= 0) return;
+
+    // The rows that are showing, in the order the tree draws them, with the
+    // offset of each name from the row's left edge (indent, expander, padding).
+    struct Row { const TreeNode* node; int offset; };
+    std::vector<Row> rows;
+    std::function<void(const TreeNode*, int)> walk = [&](const TreeNode* n, int level) {
+        if (!n || !n->data.visible) return;
+        const int offset = level * GetIndentSize()
+                         + ((GetShowExpandButtons() && n->HasChildren()) ? 16 : 0)
+                         + GetTextPadding();
+        rows.push_back({n, offset});
+        if (n->IsExpanded())
+            for (const auto& c : n->children) walk(c.get(), level + 1);
+    };
+    walk(GetRootNode(), 0);
+
+    // Re-measure only when the names, types or width have changed.
+    size_t sig = std::hash<int>{}(rowWidth);
+    for (const Row& r : rows) {
+        const TreeCellData* type = r.node->data.GetCell("type");
+        sig = sig * 31 + std::hash<std::string>{}(r.node->data.text) + r.offset;
+        if (type) sig = sig * 31 + std::hash<std::string>{}(type->text);
+    }
+    if (sig == fitSignature_) return;
+    fitSignature_ = sig;
+
+    ctx->PushState();
+    ctx->SetFontSize(12);                     // the size the columns are drawn in
+    const int pad = 10;                       // room after the text
+    int nameNeed = ctx->GetTextLineWidth(cols[nameIdx].title) + GetTextPadding() + pad;
+    int typeNeed = ctx->GetTextLineWidth(cols[typeIdx].title) + pad;
+    for (const Row& r : rows) {
+        nameNeed = std::max(nameNeed, r.offset + ctx->GetTextLineWidth(r.node->data.text) + pad);
+        if (const TreeCellData* type = r.node->data.GetCell("type"))
+            typeNeed = std::max(typeNeed, ctx->GetTextLineWidth(type->text) + pad);
+    }
+    ctx->PopState();
+
+    // Value keeps at least a third of the row; Type at most a quarter; Name
+    // shows in full unless that would eat into Value's third.
+    const int gaps     = 2 * GetColumnStyle().columnGap;
+    const int avail    = std::max(0, rowWidth - GetTextPadding() - gaps);
+    const int valueMin = avail / 3;
+    const int typeW    = std::max(24, std::min(typeNeed, avail / 4));
+    const int nameW    = std::max(24, std::min(nameNeed, avail - typeW - valueMin));
+
+    cols[nameIdx].width  = nameW;
+    cols[typeIdx].width  = typeW;
+    cols[valueIdx].width = 0;                 // flexible: everything that is left
+    cols[valueIdx].flexWeight = 1.0f;
+    fittedName_ = nameW;
+    fittedType_ = typeW;
+    SetColumns(std::move(cols));
+}
+
+// ===== UCDebugView =====
+
 UCDebugView::UCDebugView(const std::string& id)
     : UltraCanvasContainer(id) {}
 
@@ -106,15 +193,15 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     leftPane->AddChild(callStackTree_);
 
     // Variables tree — columnar Name / Type / Value layout (Columns is the default).
-    variablesTree_ = std::make_shared<UltraCanvasColumnsTreeView>("variables_tree");
+    variablesTree_ = std::make_shared<UCVariablesTreeView>("variables_tree");
     variablesTree_->SetBackgroundColor(colors_.background);
     variablesTree_->SetTextColor(colors_.text);
     variablesTree_->SetSelectionColor(colors_.selection);
     variablesTree_->SetHoverColor(colors_.hover);
     variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
-    // Name / Type / Value columns. Name (the tree column) and Value flex to fill;
-    // Type is fixed and set off by its own colour. Users can drag the boundaries
-    // to resize.
+    // Name / Type / Value columns. UCVariablesTreeView fits Name and Type to
+    // their contents before painting and gives Value the rest; these are the
+    // starting widths. Users can drag the boundaries to resize.
     const int typePad = (colors_.typeBackground.a != 0) ? 4 : 0;
     variablesTree_->SetColumns({
         { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, colors_.text,     Colors::Transparent,     0,       /*isTreeColumn*/true  },
