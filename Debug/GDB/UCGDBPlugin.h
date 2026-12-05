@@ -212,6 +212,7 @@ private:
     // Parsing helpers
     Breakpoint ParseBreakpointResult(const GDBMIRecord& record);
     StackFrame ParseFrameResult(const std::map<std::string, GDBMIValue>& frame);
+    static std::string SummarizeFrameArgs(const GDBMIValue& argsList);
     Variable ParseVariableResult(const std::map<std::string, GDBMIValue>& var);
     Variable ParseVarObjChild(const std::map<std::string, GDBMIValue>& child);
     // List a varobj's children, flattening GDB's synthetic public/protected/

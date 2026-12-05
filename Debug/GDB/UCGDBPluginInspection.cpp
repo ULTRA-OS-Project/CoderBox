@@ -124,8 +124,62 @@ std::vector<StackFrame> UCGDBPlugin::GetCallStack(int threadId, int maxFrames) {
             }
         }
     }
-    
+
+    // -stack-list-frames carries no arguments: fetch them for the same frames in
+    // one call (a single-frame query, GetCurrentFrame, does without).
+    if (frames.size() > 1) {
+        GDBMIRecord argsResult = SendCommand(
+            "-stack-list-arguments --simple-values 0 " + std::to_string(frames.back().level));
+        auto stackArgsIt = argsResult.results.find("stack-args");
+        if (argsResult.IsSuccess() && stackArgsIt != argsResult.results.end() &&
+            stackArgsIt->second.IsList()) {
+            std::map<int, std::string> byLevel;
+            for (const auto& frameVal : stackArgsIt->second.listValue) {
+                if (!frameVal.IsTuple()) continue;
+                const GDBMITuple* t = &frameVal.tupleValue;
+                auto inner = t->find("frame");
+                if (inner != t->end() && inner->second.IsTuple()) t = &inner->second.tupleValue;
+                auto levelIt = t->find("level");
+                auto argsIt = t->find("args");
+                if (levelIt == t->end() || argsIt == t->end()) continue;
+                byLevel[std::atoi(levelIt->second.stringValue.c_str())] =
+                    SummarizeFrameArgs(argsIt->second);
+            }
+            for (auto& f : frames) {
+                auto it = byLevel.find(f.level);
+                if (it != byLevel.end()) f.args = it->second;
+            }
+        }
+    }
+
     return frames;
+}
+
+// One-line summary of a frame's arguments for the call stack: "a, b, count=3".
+// A value is shown only when it is short and plain (numbers, enums, chars,
+// bools); pointers, references, strings and structs show just the name. The
+// closure argument GDB passes to a lambda is left out.
+std::string UCGDBPlugin::SummarizeFrameArgs(const GDBMIValue& argsList) {
+    if (!argsList.IsList()) return "";
+    std::string out;
+    for (const auto& arg : argsList.listValue) {
+        std::string name, value;
+        if (arg.IsTuple()) {
+            auto nameIt = arg.tupleValue.find("name");
+            auto valueIt = arg.tupleValue.find("value");
+            if (nameIt != arg.tupleValue.end()) name = nameIt->second.stringValue;
+            if (valueIt != arg.tupleValue.end()) value = valueIt->second.stringValue;
+        } else {
+            name = arg.stringValue;   // print-values 0: a bare name
+        }
+        if (name.empty() || name == "__closure") continue;
+        const bool plain = !value.empty() && value.size() <= 16 &&
+                           value.rfind("0x", 0) != 0 && value.find('"') == std::string::npos &&
+                           value[0] != '@' && value[0] != '{' && value[0] != '<';
+        if (!out.empty()) out += ", ";
+        out += plain ? (name + "=" + value) : name;
+    }
+    return out;
 }
 
 bool UCGDBPlugin::SwitchFrame(int frameLevel) {
@@ -153,7 +207,12 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto fileIt = frame.find("fullname");
     if (fileIt == frame.end()) fileIt = frame.find("file");
-    if (fileIt != frame.end()) sf.location.filePath = fileIt->second.stringValue;
+    if (fileIt != frame.end()) {
+        sf.location.filePath = fileIt->second.stringValue;
+        const size_t slash = sf.location.filePath.find_last_of("/\\");
+        sf.location.fileName = (slash == std::string::npos)
+            ? sf.location.filePath : sf.location.filePath.substr(slash + 1);
+    }
     
     auto lineIt = frame.find("line");
     if (lineIt != frame.end()) sf.location.line = std::stoi(lineIt->second.stringValue);
@@ -165,25 +224,13 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto argsIt = frame.find("args");
     if (argsIt != frame.end() && argsIt->second.IsList()) {
-        std::ostringstream args;
-        bool first = true;
-        for (const auto& arg : argsIt->second.listValue) {
-            if (!first) args << ", ";
-            first = false;
-            if (arg.IsTuple()) {
-                auto nameIt = arg.tupleValue.find("name");
-                auto valueIt = arg.tupleValue.find("value");
-                if (nameIt != arg.tupleValue.end()) {
-                    args << nameIt->second.stringValue;
-                    if (valueIt != arg.tupleValue.end()) {
-                        args << "=" << valueIt->second.stringValue;
-                    }
-                }
-            }
-        }
-        sf.args = args.str();
+        sf.args = SummarizeFrameArgs(argsIt->second);
     }
-    
+
+    // Frames without debug info carry the library they are in ("from").
+    auto fromIt = frame.find("from");
+    if (fromIt != frame.end()) sf.moduleName = fromIt->second.stringValue;
+
     sf.hasDebugInfo = !sf.location.filePath.empty();
     sf.threadId = currentThreadId_;
     
@@ -219,7 +266,10 @@ std::vector<Variable> UCGDBPlugin::GetLocals() {
 std::vector<Variable> UCGDBPlugin::GetArguments() {
     std::vector<Variable> vars;
     
-    GDBMIRecord result = SendCommand(GDBMICommandBuilder::StackListArguments(2));
+    // Only the selected frame: without a range GDB lists every frame from 0, so
+    // a frame picked in the call stack would show frame 0's arguments.
+    const std::string level = std::to_string(currentFrameLevel_);
+    GDBMIRecord result = SendCommand("-stack-list-arguments 2 " + level + " " + level);
     if (!result.IsSuccess()) return vars;
     
     auto stackArgsIt = result.results.find("stack-args");
@@ -244,7 +294,7 @@ std::vector<Variable> UCGDBPlugin::GetArguments() {
                 vars.push_back(ParseVariableResult(argVal.tupleValue));
             }
         }
-        break; // Only current frame (it lists all frames; first is current)
+        break; // the range above holds just the selected frame
     }
 
     return vars;

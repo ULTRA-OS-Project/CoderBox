@@ -34,20 +34,23 @@ struct UCDebugViewColors {
     Color headerBackground;  // Name / Type / Value header band
     Color headerText;
     Color headerBorder;
+    Color mutedText;         // library / system frames in the call stack
 
     static UCDebugViewColors Light() {
         return { Color(255, 255, 255), Color(40, 40, 40),
                  Color(38, 127, 153), Colors::Transparent,
                  Color(0, 102, 170),
                  Color(204, 232, 255), Color(229, 243, 255),
-                 Color(238, 238, 238), Color(40, 40, 40), Color(200, 200, 200) };
+                 Color(238, 238, 238), Color(40, 40, 40), Color(200, 200, 200),
+                 Color(150, 150, 150) };
     }
     static UCDebugViewColors Dark() {
         return { Color(37, 37, 38), Color(204, 204, 204),
                  Color(78, 201, 176), Colors::Transparent,
                  Color(255, 190, 130),
                  Color(9, 71, 113), Color(55, 55, 58),
-                 Color(60, 60, 60), Color(220, 220, 220), Color(90, 90, 90) };
+                 Color(60, 60, 60), Color(220, 220, 220), Color(90, 90, 90),
+                 Color(125, 125, 125) };
     }
 };
 
@@ -71,6 +74,24 @@ private:
     bool   userSized_ = false;   // the user resized a column: stop fitting
 };
 
+// The call stack tree: Function on the left, Location (file:line) on the
+// right. Before painting it sizes Location to the widest location showing,
+// at most 35% of the row - but the user's own frames' locations always fit,
+// up to 45% - and gives Function the rest. A column drag by the user stops
+// the fitting.
+class UCFramesTreeView : public UltraCanvasColumnsTreeView {
+public:
+    using UltraCanvasColumnsTreeView::UltraCanvasColumnsTreeView;
+    void Render(IRenderContext* ctx, const Rect2Df& dirtyRect) override;
+
+private:
+    void FitColumns(IRenderContext* ctx);
+
+    size_t fitSignature_ = 0;
+    int    fittedLocation_ = 0;
+    bool   userSized_ = false;
+};
+
 // Composite widget for an active debug session. The toolbar drives execution
 // control; the left tree shows the call stack (selectable frames) and the right
 // tree shows the selected frame's arguments + local variables.
@@ -88,7 +109,14 @@ public:
     std::shared_ptr<UltraCanvasToolbar> GetToolbar() const { return toolbar_; }
 
     // ----- Data updates -----
+    // Show a stop's call stack. Your own code is listed in full; a run of two
+    // or more library / system frames between them is folded into one grey
+    // row (named after the frame your code called) that expands to the frames.
+    // Frame 0 is selected (its group opened) without calling onFrameSelected.
     void SetCallStack(const std::vector<StackFrame>& frames);
+    // The frame with the given level (StackFrame::level) of the last
+    // SetCallStack, or null.
+    const StackFrame* FindFrame(int level) const;
 
     // Drop the whole per-frame variables cache. Call once per stop, before the
     // first ShowFrame(), so a new stop regenerates variables from scratch.
@@ -126,6 +154,10 @@ public:
     std::function<void()> onStepInto;
     std::function<void()> onStepOut;
     std::function<void(int frameLevel)> onFrameSelected;
+    // Is this frame the user's own code (shown in full) rather than a library
+    // or system frame (greyed, runs folded)? Wired by the app to "the source
+    // file exists and is in the project". Unset: any frame with source.
+    std::function<bool(const StackFrame&)> isUserFrame;
 
     // Fetch a frame's top-level variables (combined arguments + locals) for the
     // currently selected frame. Wired by the app to UCDebugManager.
@@ -163,8 +195,6 @@ private:
     // Function group sections. Returns false if scope info is unavailable, so the
     // caller falls back to the flat layout. Assumes the tree root is already set.
     bool RenderGroupedFrame(std::vector<std::unique_ptr<VarNode>>& roots);
-    // Locate the cached frame with the given level (StackFrame::level), or null.
-    const StackFrame* FindFrame(int level) const;
     // Recursively add a VarNode (and, if expanded+loaded, its children) to the
     // tree under parentId; collapsed-but-expandable nodes get a placeholder.
     std::string AddVarNodeRecursive(const std::string& parentId, VarNode* n);
@@ -181,7 +211,7 @@ private:
     std::shared_ptr<UltraCanvasButton>    btnStepOut_;
 
     std::shared_ptr<UltraCanvasSplitPane>        split_;
-    std::shared_ptr<UltraCanvasTreeView>         callStackTree_;
+    std::shared_ptr<UCFramesTreeView>            callStackTree_;
     std::shared_ptr<UCVariablesTreeView>  variablesTree_;
 
     std::vector<StackFrame> frames_;

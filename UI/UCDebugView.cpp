@@ -1,5 +1,6 @@
 // UI/UCDebugView.cpp
 #include "UCDebugView.h"
+#include "UCMarkupText.h"
 #include <set>
 #include <unordered_map>
 #include <cctype>
@@ -8,22 +9,75 @@ namespace UltraCanvas {
 namespace CoderBox {
 
 namespace {
-// Escape pango-markup metacharacters so variable text (types like "ACls&",
-// "std::vector<int>", values with "<...>") renders literally instead of breaking
-// the markup parse. All tree node text is drawn with isMarkup=true, so any raw
-// '&'/'<'/'>' aborts the layout and blanks the row.
-std::string EscapeMarkup(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;";  break;
-            case '>': out += "&gt;";  break;
-            default:  out += c;       break;
+// Function name for the call stack, short enough to read at a glance:
+//   - template arguments collapse to "<…>" ("std::sort<…>"),
+//   - a lambda reads "lambda" (or "sortOrders::lambda" when GDB names the
+//     enclosing function),
+//   - glibc's internal "__GI_" alias prefix is dropped ("__GI_raise" -> "raise").
+// The full name stays available in the status bar when the frame is selected.
+std::string ShortFunctionName(const std::string& full) {
+    if (full.empty()) return "??";
+    std::string name = full;
+    if (name.rfind("__GI_", 0) == 0) name = name.substr(5);
+    if (name == "operator()") return "lambda";
+
+    // "outer(int)::{lambda(int)#1}::operator()" / "outer(int)::<lambda(int)>"
+    for (const char* marker : {"::{lambda(", "::<lambda("}) {
+        const size_t at = name.find(marker);
+        if (at == std::string::npos) continue;
+        std::string outer = name.substr(0, at);
+        if (!outer.empty() && outer.back() == ')') {      // drop its parameter list
+            int depth = 0;
+            for (size_t i = outer.size(); i-- > 0;) {
+                if (outer[i] == ')') ++depth;
+                else if (outer[i] == '(' && --depth == 0) { outer.erase(i); break; }
+            }
         }
+        name = outer + "::lambda";
+        break;
+    }
+
+    // Collapse every outermost <...> to "<…>"; the '<' / '>' of an operator
+    // name (operator<, operator<<, operator->) are part of the name.
+    std::string out;
+    int depth = 0;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (depth == 0 && name.compare(i, 8, "operator") == 0) {
+            out += "operator";
+            i += 8;
+            if (name.compare(i, 2, "()") == 0 || name.compare(i, 2, "[]") == 0) {
+                out += name.substr(i, 2);
+                i += 1;
+                continue;
+            }
+            while (i < name.size() && std::string("<>=!+-*/%&|^~").find(name[i]) != std::string::npos)
+                out += name[i++];
+            --i;
+            continue;
+        }
+        const char c = name[i];
+        if (c == '<') { if (depth++ == 0) out += "<…>"; continue; }
+        if (c == '>' && depth > 0) { --depth; continue; }
+        if (depth == 0) out += c;
     }
     return out;
+}
+
+// "cheaper(a, b)" - the short name with the argument summary GDB gave.
+std::string FrameFunctionText(const StackFrame& f) {
+    std::string args = f.args;
+    if (args.size() > 40) args = args.substr(0, 39) + "…";
+    return ShortFunctionName(f.functionName) + "(" + args + ")";
+}
+
+// "main.cpp:12"; the library ("libc.so.6") for a frame without source.
+std::string FrameLocationText(const StackFrame& f) {
+    if (f.location.IsValid()) return f.location.ToShortString();
+    if (!f.moduleName.empty()) {
+        const size_t slash = f.moduleName.find_last_of("/\\");
+        return slash == std::string::npos ? f.moduleName : f.moduleName.substr(slash + 1);
+    }
+    return "";
 }
 
 // Collect C-identifier tokens from a source line (skip numbers). Used to detect
@@ -104,9 +158,9 @@ void UCVariablesTreeView::FitColumns(IRenderContext* ctx) {
     int nameNeed = ctx->GetTextLineWidth(cols[nameIdx].title) + GetTextPadding() + pad;
     int typeNeed = ctx->GetTextLineWidth(cols[typeIdx].title) + pad;
     for (const Row& r : rows) {
-        nameNeed = std::max(nameNeed, r.offset + ctx->GetTextLineWidth(r.node->data.text) + pad);
+        nameNeed = std::max(nameNeed, r.offset + ctx->GetTextLineWidth(UnescapeMarkup(r.node->data.text)) + pad);
         if (const TreeCellData* type = r.node->data.GetCell("type"))
-            typeNeed = std::max(typeNeed, ctx->GetTextLineWidth(type->text) + pad);
+            typeNeed = std::max(typeNeed, ctx->GetTextLineWidth(UnescapeMarkup(type->text)) + pad);
     }
     ctx->PopState();
 
@@ -124,6 +178,68 @@ void UCVariablesTreeView::FitColumns(IRenderContext* ctx) {
     cols[valueIdx].flexWeight = 1.0f;
     fittedName_ = nameW;
     fittedType_ = typeW;
+    SetColumns(std::move(cols));
+}
+
+// ===== UCFramesTreeView =====
+
+void UCFramesTreeView::Render(IRenderContext* ctx, const Rect2Df& dirtyRect) {
+    FitColumns(ctx);
+    UltraCanvasColumnsTreeView::Render(ctx, dirtyRect);
+}
+
+void UCFramesTreeView::FitColumns(IRenderContext* ctx) {
+    if (!ctx || !GetRootNode()) return;
+    std::vector<TreeViewColumn> cols = GetColumns();
+    int locIdx = -1;
+    for (int i = 0; i < (int)cols.size(); ++i)
+        if (cols[i].id == "location") locIdx = i;
+    if (locIdx < 0) return;
+
+    if (fittedLocation_ > 0 && cols[locIdx].width != fittedLocation_) userSized_ = true;
+    if (userSized_) return;
+
+    const Rect2Di cr = GetLocalContentRect();
+    const int rowWidth = cr.width - GetVerticalScrollbarWidth() - 2;
+    if (rowWidth <= 0) return;
+
+    std::vector<const TreeNode*> rows;
+    std::function<void(const TreeNode*)> walk = [&](const TreeNode* n) {
+        if (!n || !n->data.visible) return;
+        rows.push_back(n);
+        if (n->IsExpanded())
+            for (const auto& c : n->children) walk(c.get());
+    };
+    walk(GetRootNode());
+
+    size_t sig = std::hash<int>{}(rowWidth);
+    for (const TreeNode* n : rows)
+        if (const TreeCellData* loc = n->data.GetCell("location"))
+            sig = sig * 31 + std::hash<std::string>{}(loc->text);
+    if (sig == fitSignature_) return;
+    fitSignature_ = sig;
+
+    ctx->PushState();
+    ctx->SetFontSize(12);
+    const int pad = 10;
+    // Locations of the user's own frames (default colour) always fit, up to
+    // 45% of the row; library locations (greyed) may be cut short past 35%.
+    int need = ctx->GetTextLineWidth(cols[locIdx].title) + pad;
+    int needUser = need;
+    for (const TreeNode* n : rows)
+        if (const TreeCellData* loc = n->data.GetCell("location")) {
+            const int w = ctx->GetTextLineWidth(UnescapeMarkup(loc->text)) + pad;
+            need = std::max(need, w);
+            if (loc->textColor == Colors::Transparent) needUser = std::max(needUser, w);
+        }
+    ctx->PopState();
+
+    const int avail = std::max(0, rowWidth - GetTextPadding() - GetColumnStyle().columnGap);
+    const int locW  = std::max({40, std::min(need, avail * 35 / 100),
+                                    std::min(needUser, avail * 45 / 100)});
+    for (auto& c : cols) { if (c.width <= 0) c.flexWeight = 1.0f; }
+    cols[locIdx].width = locW;
+    fittedLocation_ = locW;
     SetColumns(std::move(cols));
 }
 
@@ -170,22 +286,39 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     split_->SetPaneMinSize(0, 120);
     split_->SetPaneMinSize(1, 150);
 
-    // Call stack tree
-    callStackTree_ = std::make_shared<UltraCanvasTreeView>("callstack_tree");
+    // Call stack tree - Function | Location columns.
+    callStackTree_ = std::make_shared<UCFramesTreeView>("callstack_tree");
     callStackTree_->SetBackgroundColor(colors_.background);
     callStackTree_->SetTextColor(colors_.text);
     callStackTree_->SetSelectionColor(colors_.selection);
     callStackTree_->SetHoverColor(colors_.hover);
     callStackTree_->SetSelectionMode(TreeSelectionMode::Single);
+    callStackTree_->SetColumns({
+        { "function", "Function", 0,  0, 1.0f, TextAlignment::Left, colors_.text,     Colors::Transparent, 0, /*isTreeColumn*/true  },
+        { "location", "Location", 96, 0, 1.0f, TextAlignment::Left, colors_.typeText, Colors::Transparent, 0, false },
+    });
+    callStackTree_->SetShowColumnHeader(true);
+    {
+        TreeColumnStyle fs = callStackTree_->GetColumnStyle();
+        fs.headerBackground  = colors_.headerBackground;
+        fs.headerTextColor   = colors_.headerText;
+        fs.headerBorderColor = colors_.headerBorder;
+        callStackTree_->SetColumnStyle(fs);
+    }
+    callStackTree_->SetShowFirstChildOnExpand(false);
     callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
     callStackTree_->onNodeSelected = [this](TreeNode* node) {
         if (suppressFrameCallback_ || !node) return;
+        // "frame_<i>" is a frame; "group_<i>" a folded run of library frames,
+        // which stands for frame i (the one the user's code called).
         const std::string& id = node->data.nodeId;
-        if (id.rfind("frame_", 0) == 0) {
-            int idx = std::stoi(id.substr(6));
-            if (idx >= 0 && idx < (int)frames_.size() && onFrameSelected) {
-                onFrameSelected(frames_[idx].level);
-            }
+        size_t prefix = 0;
+        if (id.rfind("frame_", 0) == 0) prefix = 6;
+        else if (id.rfind("group_", 0) == 0) prefix = 6;
+        if (prefix == 0) return;
+        int idx = std::atoi(id.c_str() + prefix);
+        if (idx >= 0 && idx < (int)frames_.size() && onFrameSelected) {
+            onFrameSelected(frames_[idx].level);
         }
     };
     leftPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
@@ -235,13 +368,50 @@ void UCDebugView::SetCallStack(const std::vector<StackFrame>& frames) {
 
     suppressFrameCallback_ = true;
     callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
-    for (size_t i = 0; i < frames_.size(); i++) {
-        callStackTree_->AddNode("__stack__",
-            TreeNodeData("frame_" + std::to_string(i), frames_[i].GetDisplayText()));
+
+    const int n = (int)frames_.size();
+    std::vector<bool> user(n);
+    bool anyUser = false;
+    for (int i = 0; i < n; ++i) {
+        user[i] = isUserFrame ? isUserFrame(frames_[i]) : frames_[i].HasSource();
+        anyUser = anyUser || user[i];
     }
-    if (auto* root = callStackTree_->GetRootNode()) {
-        callStackTree_->ExpandNode(root);
+
+    auto frameRow = [&](int i) {
+        TreeNodeData d("frame_" + std::to_string(i), EscapeMarkup(FrameFunctionText(frames_[i])));
+        const Color muted = colors_.mutedText;
+        if (!user[i]) d.textColor = muted;
+        d.SetCell("location", EscapeMarkup(FrameLocationText(frames_[i])),
+                  user[i] ? Colors::Transparent : muted);
+        return d;
+    };
+
+    std::string groupOfFrame0;
+    for (int i = 0; i < n;) {
+        // A run of library frames is folded when there are two or more of them
+        // and some of the stack is the user's code (else nothing would be left).
+        int end = i;
+        if (!user[i]) while (end + 1 < n && !user[end + 1]) ++end;
+        if (anyUser && end > i) {
+            // Named after its outermost frame: the call the user's code made.
+            const std::string gid = "group_" + std::to_string(end);
+            TreeNodeData g(gid, EscapeMarkup(ShortFunctionName(frames_[end].functionName)));
+            g.textColor = colors_.mutedText;
+            g.SetCell("location", std::to_string(end - i + 1) + " library frames", colors_.mutedText);
+            callStackTree_->AddNode("__stack__", g);
+            for (int k = i; k <= end; ++k) callStackTree_->AddNode(gid, frameRow(k));
+            if (i == 0) groupOfFrame0 = gid;
+            i = end + 1;
+        } else {
+            callStackTree_->AddNode("__stack__", frameRow(i));
+            ++i;
+        }
     }
+
+    if (auto* root = callStackTree_->GetRootNode()) callStackTree_->ExpandNode(root);
+    // Frame 0 is the selected frame: open its group so the row shows.
+    if (!groupOfFrame0.empty())
+        if (auto* g = callStackTree_->FindNode(groupOfFrame0)) callStackTree_->ExpandNode(g);
     if (auto* first = callStackTree_->FindNode("frame_0")) {
         callStackTree_->SelectNode(first, false);
     }

@@ -188,6 +188,7 @@ private:
     void RefreshEditorBreakpoints(const std::string& filePath);      // sync dots from manager
     void SetExecutionLineOn(const std::shared_ptr<UCCoderBoxTextArea>& ed, int line);  // current-line marker
     void ClearExecutionLine();
+    void ShowFrameSource(const StackFrame& f);  // editor marker + status for a frame
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);

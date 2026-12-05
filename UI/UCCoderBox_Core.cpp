@@ -3,6 +3,7 @@
 #include "UCCoderBox_Core.h"
 #include "UCCoderBoxTextArea.h"
 #include "UCConfigDialog.h"
+#include "UCMarkupText.h"
 #include "UltraCanvasEvent.h"   // UCEvent, UCKeys, UCEventType (for debug hotkeys)
 #include "UltraCanvasNativeDialogs.h"
 #include "../Project/UCCoderBoxProject.h"
@@ -662,9 +663,10 @@ void UCCoderBoxApplication::OpenProject(const std::string& projectPath) {
 void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& folderPath) {
     if (!projectTree) return;
 
-    projectTree->SetRootNode(TreeNodeData("__root__", fs::path(folderPath).filename().string()));
-    TreeNode* root = projectTree->SetRootNode(
-        TreeNodeData("__root__", fs::path(folderPath).filename().string()));
+    // Tree rows are drawn as markup: escape names ("R&D", "a<b>.txt").
+    const std::string rootName = EscapeMarkup(fs::path(folderPath).filename().string());
+    projectTree->SetRootNode(TreeNodeData("__root__", rootName));
+    TreeNode* root = projectTree->SetRootNode(TreeNodeData("__root__", rootName));
     if (!root) return;
 
     std::function<void(TreeNode*, const fs::path&)> walk =
@@ -683,7 +685,7 @@ void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& fol
                 if (!name.empty() && name[0] == '.') continue;  // skip hidden
                 if (name == "build" || name == "cmake-build-debug" || name == "cmake-build-release") continue;
 
-                TreeNodeData d(entry.path().string(), name);
+                TreeNodeData d(entry.path().string(), EscapeMarkup(name));
                 d.userData = new std::string(entry.path().string());  // leaked: tied to tree lifetime
                 TreeNode* child = parent->AddChild(d);
                 if (entry.is_directory(ec) && child) walk(child, entry.path());
@@ -899,12 +901,22 @@ void UCCoderBoxApplication::WireDebugView() {
         auto& dbg = GetDebugManager();
         dbg.SwitchFrame(level);
         if (debugView) debugView->ShowFrame(level);
-        // Move the execution-line marker to the selected frame's location.
-        StackFrame f = dbg.GetCurrentFrame();
-        if (f.location.IsValid()) {
-            auto ed = NavigateToLocation(f.location.filePath, f.location.line, f.location.column);
-            if (ed) SetExecutionLineOn(ed, f.location.line);
-        }
+        // Move the execution-line marker to the selected frame's location (the
+        // frame as listed: GDB's "current frame" query always answers frame 0).
+        if (const StackFrame* f = debugView ? debugView->FindFrame(level) : nullptr)
+            ShowFrameSource(*f);
+    };
+    // The user's own code: a source file that exists inside the project (with
+    // no project open, any existing file outside the system's /usr tree).
+    debugView->isUserFrame = [this](const StackFrame& f) {
+        if (!f.location.IsValid()) return false;
+        const std::string path = ResolveSourcePath(f.location.filePath);
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec)) return false;
+        if (projectRootPath.empty()) return path.rfind("/usr/", 0) != 0;
+        const std::string root = ResolveSourcePath(projectRootPath);
+        return path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
+               (path[root.size()] == '/' || path[root.size()] == '\\');
     };
 }
 
@@ -1030,16 +1042,42 @@ void UCCoderBoxApplication::OnDebugStopped(StopReason reason, const SourceLocati
     }
     if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
 
-    if (where) {
-        auto ed = NavigateToLocation(where->filePath, where->line, where->column);
-        if (ed) SetExecutionLineOn(ed, where->line);
-    }
-
     // Bring the IDE to the foreground on every pause so the user can act on it —
     // the debugged program or its terminal may otherwise be holding focus.
     if (mainWindow) mainWindow->RaiseAndFocus();
 
-    SetStatus("Paused");
+    if (!frames.empty()) {
+        ShowFrameSource(frames[0]);
+    } else if (where) {
+        auto ed = NavigateToLocation(where->filePath, where->line, where->column);
+        if (ed) SetExecutionLineOn(ed, where->line);
+        SetStatus("Paused");
+    } else {
+        ClearExecutionLine();
+        SetStatus("Paused");
+    }
+}
+
+// Show where a frame is: its line in the editor with the execution marker, and
+// its full name and location in the status bar (the call stack shortens both).
+// A frame whose source is not on disk (a system library) clears the marker - a
+// stale one would point at the wrong code - and says the source is missing.
+void UCCoderBoxApplication::ShowFrameSource(const StackFrame& f) {
+    const std::string name = f.functionName.empty() ? std::string("??") : f.functionName;
+    std::error_code ec;
+    const bool haveSource = f.location.IsValid() &&
+        fs::is_regular_file(ResolveSourcePath(f.location.filePath), ec);
+    if (haveSource) {
+        auto ed = NavigateToLocation(f.location.filePath, f.location.line, f.location.column);
+        if (ed) SetExecutionLineOn(ed, f.location.line);
+        else    ClearExecutionLine();
+        SetStatus("Paused in " + name + " at " + f.location.ToShortString());
+        return;
+    }
+    ClearExecutionLine();
+    std::string where = f.location.IsValid() ? f.location.ToShortString() : f.moduleName;
+    SetStatus("Paused in " + name + " — source not available" +
+              (where.empty() ? std::string() : " (" + where + ")"));
 }
 
 void UCCoderBoxApplication::OnDebugContinued() {
