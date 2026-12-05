@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#d4d4d4">
+  <!-- breakpoint marker, as the editor's gutter draws it: editor right-click > Add Breakpoint -->
+  <circle cx="12" cy="12" r="7" fill="#dc4646" stroke="#961e1e" stroke-width="1"/>
+</svg>

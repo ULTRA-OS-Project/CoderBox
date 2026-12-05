@@ -29,9 +29,14 @@ public:
     // Fired when the user clicks the gutter; argument is the 1-based line.
     std::function<void(int line)> onGutterClicked;
 
-    // Fired on a right-click in the text: the expression there (see
-    // ExpressionAt) and the click's position in the window, for a menu.
-    std::function<void(const std::string& expression, const Point2Di& windowPos)> onContextMenu;
+    // What a right-click in the text points at, for the editor's menu.
+    struct ContextClick {
+        std::string expression;        // see ExpressionAt; "" for none
+        int  line = 0;                 // 1-based line clicked
+        bool multiLineSelection = false;  // a selection spanning lines (not used as the expression)
+        Point2Di windowPos;            // the click, in window coordinates
+    };
+    std::function<void(const ContextClick&)> onContextMenu;
 
     // The expression a right-click at a local point refers to: the selection
     // when there is a one-line selection, else the name under the point with

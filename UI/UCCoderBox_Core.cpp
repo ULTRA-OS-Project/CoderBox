@@ -757,10 +757,10 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
         ToggleBreakpointAt(filePath, line);
     };
 #endif
-    // Right-click in the text: Cut / Copy / Paste and Add to Watches.
+    // Right-click in the text: Cut / Copy / Paste and the debugger's actions.
     std::weak_ptr<UCCoderBoxTextArea> weakEditor = editor;
-    editor->onContextMenu = [this, weakEditor](const std::string& expr, const Point2Di& pos) {
-        if (auto ed = weakEditor.lock()) ShowEditorContextMenu(ed, expr, pos);
+    editor->onContextMenu = [this, weakEditor, filePath](const UCCoderBoxTextArea::ContextClick& click) {
+        if (auto ed = weakEditor.lock()) ShowEditorContextMenu(ed, filePath, click);
     };
 
     if (editorTabs) {
@@ -1170,11 +1170,12 @@ void UCCoderBoxApplication::ClearExecutionLine() {
 
 // ===== EDITOR CONTEXT MENU =====
 void UCCoderBoxApplication::ShowEditorContextMenu(const std::shared_ptr<UCCoderBoxTextArea>& editor,
-                                                  const std::string& expr, const Point2Di& windowPos) {
+                                                  const std::string& filePath,
+                                                  const UCCoderBoxTextArea::ContextClick& click) {
     if (!editor || !mainWindow) return;
     auto cmd = [this](CoderBoxCommand c) { return [this, c] { DispatchCommand(c); }; };
 
-    editorMenu_ = std::make_shared<UltraCanvasMenu>("editor_context_menu", 0, 0, 220, 0);
+    editorMenu_ = std::make_shared<UltraCanvasMenu>("editor_context_menu", 0, 0, 240, 0);
     editorMenu_->SetMenuType(MenuType::PopupMenu);
     if (menuBar) editorMenu_->SetStyle(menuBar->GetStyle());   // same look, dark theme included
 
@@ -1184,17 +1185,35 @@ void UCCoderBoxApplication::ShowEditorContextMenu(const std::shared_ptr<UCCoderB
     editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C", IconPath("copy.svg"),     cmd(CoderBoxCommand::EditCopy)), selection));
     editorMenu_->AddItem(MenuItemData::ActionWithShortcut("Paste", "Ctrl+V", IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)));
 #ifdef CODERBOX_DEBUGGER_ENABLED
+    const int line = click.line;
+    const std::string expr = click.expression;
+    if (line > 0) {
+        editorMenu_->AddItem(MenuItemData::Separator());
+        // "Add" or "Remove", from the marker the gutter shows on that line.
+        const bool hasBp = GetDebugManager().GetBreakpointLines(ResolveSourcePath(filePath)).count(line) > 0;
+        editorMenu_->AddItem(MenuItemData::Action(
+            (hasBp ? "Remove Breakpoint on Line " : "Add Breakpoint on Line ") + std::to_string(line),
+            IconPath("breakpoint.svg"), [this, filePath, line] { ToggleBreakpointAt(filePath, line); }));
+        // Only a paused program can be run on to a line.
+        const bool paused = GetDebugManager().GetSessionState() == DebugSessionState::Paused;
+        editorMenu_->AddItem(item(MenuItemData::Action("Run to Line " + std::to_string(line),
+            IconPath("run-to-cursor.svg"), [this, filePath, line] { RunToLine(filePath, line); }), paused));
+    }
     editorMenu_->AddItem(MenuItemData::Separator());
     // Name the expression, shortened if long: "Add “a.price” to Watches".
     std::string shown = expr.size() > 32 ? expr.substr(0, 31) + "…" : expr;
-    const std::string label = expr.empty() ? std::string("Add to Watches")
-                                           : "Add “" + shown + "” to Watches";
+    const std::string label = !expr.empty()            ? "Add “" + shown + "” to Watches"
+                            : click.multiLineSelection ? std::string("Add to Watches (select one line)")
+                                                       : std::string("Add to Watches");
     editorMenu_->AddItem(item(MenuItemData::Action(label, IconPath("add-watch.svg"),
         [this, expr] { AddWatchFromEditor(expr); }), !expr.empty()));
+    // A selection over several lines is not an expression: say what is used instead.
+    if (click.multiLineSelection && !expr.empty())
+        SetStatus("The selection spans lines, so Add to Watches uses the name under the pointer: " + expr);
 #endif
 
     PopupElementSettings settings;
-    editorMenu_->OpenMenu(windowPos, *mainWindow, settings);
+    editorMenu_->OpenMenu(click.windowPos, *mainWindow, settings);
 }
 
 #ifdef CODERBOX_DEBUGGER_ENABLED
@@ -1208,6 +1227,17 @@ void UCCoderBoxApplication::AddWatchFromEditor(const std::string& expr) {
     if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
     debugView->ShowWatchesTab();
     SetStatus(known ? expr + " is already in Watches" : "Added " + expr + " to Watches");
+}
+
+// Run the paused program on to a line (a one-shot breakpoint there). It can
+// stop earlier, at a breakpoint on the way.
+void UCCoderBoxApplication::RunToLine(const std::string& filePath, int line) {
+    auto& dbg = GetDebugManager();
+    if (dbg.GetSessionState() != DebugSessionState::Paused) return;
+    const std::string path = ResolveSourcePath(filePath);
+    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+    if (dbg.RunToCursor(path, line)) SetStatus("Running to " + name + ":" + std::to_string(line) + "…");
+    else                             SetStatus("Cannot run to " + name + ":" + std::to_string(line));
 }
 #endif
 

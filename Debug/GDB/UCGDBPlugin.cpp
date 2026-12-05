@@ -9,6 +9,7 @@
 #include <sstream>
 #include <chrono>
 #include <algorithm>
+#include <cstdlib>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -400,7 +401,7 @@ bool UCGDBPlugin::IsSessionActive() const {
 
 bool UCGDBPlugin::Continue() {
     if (state_ != DebugSessionState::Paused) return false;
-    
+    DropRunToCursorBreakpoint();
     GDBMIRecord result = SendCommand("-exec-continue");
     if (result.IsSuccess() || result.resultClass == GDBMIResultClass::Running) {
         SetState(DebugSessionState::Running);
@@ -419,7 +420,7 @@ bool UCGDBPlugin::Pause() {
 
 bool UCGDBPlugin::StepOver() {
     if (state_ != DebugSessionState::Paused) return false;
-    
+    DropRunToCursorBreakpoint();
     SetState(DebugSessionState::Stepping);
     GDBMIRecord result = SendCommand("-exec-next");
     return result.IsSuccess() || result.resultClass == GDBMIResultClass::Running;
@@ -427,7 +428,7 @@ bool UCGDBPlugin::StepOver() {
 
 bool UCGDBPlugin::StepInto() {
     if (state_ != DebugSessionState::Paused) return false;
-    
+    DropRunToCursorBreakpoint();
     SetState(DebugSessionState::Stepping);
     GDBMIRecord result = SendCommand("-exec-step");
     return result.IsSuccess() || result.resultClass == GDBMIResultClass::Running;
@@ -435,7 +436,7 @@ bool UCGDBPlugin::StepInto() {
 
 bool UCGDBPlugin::StepOut() {
     if (state_ != DebugSessionState::Paused) return false;
-    
+    DropRunToCursorBreakpoint();
     SetState(DebugSessionState::Stepping);
     GDBMIRecord result = SendCommand("-exec-finish");
     return result.IsSuccess() || result.resultClass == GDBMIResultClass::Running;
@@ -447,15 +448,33 @@ bool UCGDBPlugin::StepTo(const std::string& file, int line) {
 
 bool UCGDBPlugin::RunToCursor(const std::string& file, int line) {
     if (state_ != DebugSessionState::Paused) return false;
-    
-    // Set temporary breakpoint
-    std::string location = "\"" + UCGDBMIParser::Escape(file) + ":" + 
-                           std::to_string(line) + "\"";
+    DropRunToCursorBreakpoint();
+
+    // A one-shot breakpoint, by basename like AddBreakpoint (a full path may
+    // not match the one in the debug info), then continue.
+    size_t slash = file.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? file : file.substr(slash + 1);
+    if (base.empty()) base = file;
+    std::string location = "\"" + UCGDBMIParser::Escape(base + ":" + std::to_string(line)) + "\"";
     GDBMIRecord bpResult = SendCommand("-break-insert -t " + location);
     if (bpResult.IsError()) return false;
-    
-    // Continue
+    auto bkpt = bpResult.results.find("bkpt");
+    if (bkpt != bpResult.results.end() && bkpt->second.IsTuple()) {
+        auto num = bkpt->second.tupleValue.find("number");
+        if (num != bkpt->second.tupleValue.end()) runToCursorBp_ = std::atoi(num->second.stringValue.c_str());
+    }
+    stoppedSinceRunToCursor_ = false;
+
     return Continue();
+}
+
+void UCGDBPlugin::DropRunToCursorBreakpoint() {
+    // Only once the program has stopped since: until then it is the target of
+    // a Run to Cursor in flight (RunToCursor's own Continue comes through here).
+    if (runToCursorBp_ < 0 || !stoppedSinceRunToCursor_) return;
+    // GDB has deleted it already if it was hit; then this is a harmless error.
+    SendCommand(GDBMICommandBuilder::BreakDelete(runToCursorBp_));
+    runToCursorBp_ = -1;
 }
 
 bool UCGDBPlugin::SetNextStatement(const std::string& file, int line) {
@@ -469,7 +488,7 @@ bool UCGDBPlugin::SetNextStatement(const std::string& file, int line) {
 
 bool UCGDBPlugin::StepInstruction() {
     if (state_ != DebugSessionState::Paused) return false;
-    
+    DropRunToCursorBreakpoint();
     SetState(DebugSessionState::Stepping);
     GDBMIRecord result = SendCommand("-exec-step-instruction");
     return result.IsSuccess() || result.resultClass == GDBMIResultClass::Running;

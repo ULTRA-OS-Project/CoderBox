@@ -7,23 +7,6 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
-bool UCCoderBoxTextArea::OnEvent(const UCEvent& event) {
-    // Right-click in the text (not the gutter): offer the editor's menu. The
-    // selection is kept, so "Copy" and "Add to Watches" act on it.
-    if (event.type == UCEventType::MouseDown && event.button == UCMouseButton::Right &&
-        onContextMenu && Contains(event.pointer)) {
-        const auto lb = GetLocalBounds();
-        if (event.pointer.x >= lb.x + lastGutterWidth_) {
-            SetFocus(true);
-            const std::string expr = ExpressionAt({event.pointer.x, event.pointer.y});
-            onContextMenu(expr, Point2Di(static_cast<int>(GetXInWindow()) + event.pointer.x,
-                                         static_cast<int>(GetYInWindow()) + event.pointer.y));
-            return true;
-        }
-    }
-    return UltraCanvasTextArea::OnEvent(event);
-}
-
 namespace {
 bool IsIdentChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
@@ -46,6 +29,31 @@ size_t ByteOffsetOfCodepoint(const std::string& s, int n) {
     return std::min(i, s.size());
 }
 } // namespace
+
+bool UCCoderBoxTextArea::OnEvent(const UCEvent& event) {
+    // Right-click in the text (not the gutter): offer the editor's menu. The
+    // selection is kept, so "Copy" and "Add to Watches" act on it.
+    if (event.type == UCEventType::MouseDown && event.button == UCMouseButton::Right &&
+        onContextMenu && Contains(event.pointer)) {
+        const auto lb = GetLocalBounds();
+        if (event.pointer.x >= lb.x + lastGutterWidth_) {
+            SetFocus(true);
+            const Point2Di local(event.pointer.x, event.pointer.y);
+            ContextClick click;
+            click.expression = ExpressionAt(local);
+            const LineColumnIndex at = PosToLineColumn(local);
+            click.line = at.IsValid() ? at.lineIndex + 1 : 0;
+            click.multiLineSelection = HasSelection() &&
+                                       Trim(GetSelectedText()).find('\n') != std::string::npos;
+            click.windowPos = Point2Di(static_cast<int>(GetXInWindow()) + event.pointer.x,
+                                       static_cast<int>(GetYInWindow()) + event.pointer.y);
+            onContextMenu(click);
+            return true;
+        }
+    }
+    return UltraCanvasTextArea::OnEvent(event);
+}
+
 
 std::string UCCoderBoxTextArea::ExpressionAt(const Point2Di& localPoint) {
     if (HasSelection()) {

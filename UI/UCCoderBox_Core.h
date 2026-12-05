@@ -14,6 +14,7 @@
 #include "UltraCanvasButton.h"
 #include "UltraCanvasCommonTypes.h"
 #include "UltraCanvasSearchBar.h"  // SearchBarMode + UltraCanvasSearchBar
+#include "UCCoderBoxTextArea.h"     // UCCoderBoxTextArea::ContextClick
 #include "../Build/IUCCompilerPlugin.h"  // OutputTabType, CompilerMessage
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "../Debug/Types/UCDebugStructs.h"  // DebugSessionState, StopReason, SourceLocation
@@ -139,9 +140,11 @@ public:
 
     // Status bar
     void SetStatus(const std::string& message);
-    // Right-click menu of an editor: Cut / Copy / Paste, Add to Watches.
+    // Right-click menu of an editor: Cut / Copy / Paste, Toggle Breakpoint,
+    // Run to Cursor, Add to Watches.
     void ShowEditorContextMenu(const std::shared_ptr<UCCoderBoxTextArea>& editor,
-                               const std::string& expr, const Point2Di& windowPos);
+                               const std::string& filePath,
+                               const UCCoderBoxTextArea::ContextClick& click);
     void SetCursorPosition(int line, int column);
     void SetErrorCounts(int errors, int warnings);
 
@@ -193,6 +196,7 @@ private:
     void ClearExecutionLine();
     void ShowFrameSource(const StackFrame& f);  // editor marker + status for a frame
     void AddWatchFromEditor(const std::string& expr);  // editor menu > Add to Watches
+    void RunToLine(const std::string& filePath, int line);  // editor menu > Run to Cursor
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);

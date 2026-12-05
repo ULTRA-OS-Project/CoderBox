@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d4d4d4" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+  <!-- arrow running up to a text cursor: editor right-click > Run to Line -->
+  <path d="M1.5 12h13"/>
+  <path d="M10.5 7.5l4.5 4.5-4.5 4.5" stroke="#186ff6" stroke-width="1.6"/>
+  <path d="M1.5 12h13" stroke="#186ff6" stroke-width="1.6"/>
+  <path d="M19.5 4v16M17 4h5M17 20h5"/>
+</svg>
