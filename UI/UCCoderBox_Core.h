@@ -15,6 +15,7 @@
 #include "UltraCanvasCommonTypes.h"
 #include "UltraCanvasSearchBar.h"  // SearchBarMode + UltraCanvasSearchBar
 #include "UCCoderBoxTextArea.h"     // UCCoderBoxTextArea::ContextClick
+#include "UCCoderBoxTheme.h"        // CoderBoxLook, the theme
 #include "../Build/IUCCompilerPlugin.h"  // OutputTabType, CompilerMessage
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "../Debug/Types/UCDebugStructs.h"  // DebugSessionState, StopReason, SourceLocation
@@ -67,35 +68,15 @@ enum class CoderBoxCommand {
     HelpAbout
 };
 
-// ===== IDE THEME =====
-struct CoderBoxTheme {
-    Color windowBackground   = Color(30, 30, 30);
-    Color panelBackground    = Color(37, 37, 38);
-    Color editorBackground   = Color(30, 30, 30);
-    Color menuBarBackground  = Color(60, 60, 60);
-    Color toolbarBackground  = Color(60, 60, 60);
-    Color statusBarBackground = Color(0, 122, 204);
-    Color tabBarBackground   = Color(45, 45, 45);
-    Color textColor          = Color(204, 204, 204);
-    Color activeTextColor    = Color(255, 255, 255);
-    Color accentColor        = Color(0, 122, 204);
-    Color hoverColor         = Color(80, 80, 80);
-    Color selectedColor      = Color(9, 71, 113);
-    Color errorColor         = Color(229, 20, 0);
-    Color warningColor       = Color(240, 173, 78);
-    Color successColor       = Color(78, 201, 176);
-    Color dividerColor       = Color(60, 60, 60);
-
-    static CoderBoxTheme Dark();
-    static CoderBoxTheme Light();
-};
-
 // ===== IDE CONFIGURATION =====
 struct CoderBoxConfiguration {
     int windowWidth = 1220;
     int windowHeight = 720;
     std::string windowTitle = "CoderBox";
-    bool darkTheme = false;
+    // The look for this run from the command line (--light, --dark), over
+    // the saved View > Theme choice; empty: the saved choice.
+    std::string lookOverride;
+    bool highContrast = false;   // --highcontrast: the high-contrast look (dark unless --light)
 };
 
 // OutputTabType is defined in Build/IUCCompilerPlugin.h
@@ -148,8 +129,10 @@ public:
     void SetCursorPosition(int line, int column);
     void SetErrorCounts(int errors, int warnings);
 
-    // Theme
-    void ApplyTheme(const CoderBoxTheme& theme);
+    // Theme: the look (View > Theme), saved in the settings; the theme is
+    // rebuilt and every element re-styles.
+    void SetLook(CoderBoxLook look);
+    CoderBoxLook GetLook() const { return look_; }
 
     // Schedule `task` to run on the UI thread. Safe to call from any thread.
     // Wakes the event loop so the task is processed promptly.
@@ -184,6 +167,7 @@ public:
 private:
     void CreateMainWindow();
     void CreateMenuBar();
+    void PopulateMenuBar();
     void CreateToolbar();
     void CreateLayout();
 #ifdef CODERBOX_DEBUGGER_ENABLED
@@ -283,7 +267,13 @@ private:
     std::vector<std::function<void()>> uiTaskQueue;
 
     CoderBoxConfiguration configuration;
-    CoderBoxTheme currentTheme;
+    CoderBoxLook look_ = CoderBoxLook::System;
+    bool highContrast_ = false;
+    int themeHandlerId_ = 0;
+    // CoderBox's colours that are not an element's own: the status bar, the
+    // output panes' caret line, the toolbar's icons. At start and on every
+    // theme change.
+    void ApplyCoderBoxColors(const UltraCanvasTheme& theme);
 
     UltraCanvasApplication app;
     std::shared_ptr<UltraCanvasWindow> mainWindow;

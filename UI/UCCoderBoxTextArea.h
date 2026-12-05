@@ -13,9 +13,15 @@ namespace CoderBox {
 
 class UCCoderBoxTextArea : public UltraCanvasTextArea {
 public:
+    // Follows the theme from the start (the base's constructor themes only its
+    // own part).
     UCCoderBoxTextArea(const std::string& id, float x, float y, float width, float height)
-        : UltraCanvasTextArea(id, x, y, width, height) {}
+        : UltraCanvasTextArea(id, x, y, width, height) { ApplyThemeIfFollowing(); }
     ~UCCoderBoxTextArea() override = default;
+
+    // The theme (syntax colours, ground, gutter), then the caret line's wash
+    // (coderbox.current-line: a faint yellow on light, a faint white on dark).
+    void ApplyTheme(const UltraCanvasTheme& theme) override;
 
     // ----- Breakpoints (1-based line numbers) -----
     void SetBreakpointLines(const std::set<int>& lines) { breakpointLines_ = lines; RequestRedraw(); }

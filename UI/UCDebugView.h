@@ -10,6 +10,7 @@
 #include "UltraCanvasTreeView.h"
 #include "UltraCanvasColumnsTreeView.h"
 #include "UltraCanvasTabbedContainer.h"
+#include "UltraCanvasTheme.h"
 #include "../Debug/Types/UCDebugStructs.h"   // StackFrame, Variable, DebugSessionState
 
 #include <memory>
@@ -23,17 +24,16 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
-// Colours of the debug view. Light() matches CoderBox's light theme (white
-// panels, dark text, the editor's blue for selection); Dark() matches the
-// dark theme.
+// The debug view's own colours over the theme. The trees take the theme like
+// every element (their ground, ink, hover and selection - "tree.selection" -
+// follow it); these are what CoderBox adds: the Type / Location column, the
+// header band, the group headings, library frames, and the values that
+// changed or failed. Each is a CoderBox element role (UCCoderBoxTheme.h), with
+// a fallback from the theme's roles for a theme that does not name it.
 struct UCDebugViewColors {
-    Color background;        // panel and both trees
-    Color text;              // frame names, variable names and values
     Color typeText;          // Type column text
     Color typeBackground;    // fill behind the Type cell (Transparent = none)
     Color groupText;         // Current Line / Block / Function headings
-    Color selection;         // selected row
-    Color hover;             // row under the mouse
     Color headerBackground;  // Name / Type / Value header band
     Color headerText;
     Color headerBorder;
@@ -41,22 +41,7 @@ struct UCDebugViewColors {
     Color changedText;       // a watch or register value that changed in the last step
     Color errorText;         // a watch that cannot be evaluated
 
-    static UCDebugViewColors Light() {
-        return { Color(255, 255, 255), Color(40, 40, 40),
-                 Color(38, 127, 153), Colors::Transparent,
-                 Color(0, 102, 170),
-                 Color(204, 232, 255), Color(229, 243, 255),
-                 Color(238, 238, 238), Color(40, 40, 40), Color(200, 200, 200),
-                 Color(150, 150, 150), Color(194, 65, 12), Color(185, 28, 28) };
-    }
-    static UCDebugViewColors Dark() {
-        return { Color(37, 37, 38), Color(204, 204, 204),
-                 Color(78, 201, 176), Colors::Transparent,
-                 Color(255, 190, 130),
-                 Color(9, 71, 113), Color(55, 55, 58),
-                 Color(60, 60, 60), Color(220, 220, 220), Color(90, 90, 90),
-                 Color(125, 125, 125), Color(255, 166, 87), Color(244, 135, 113) };
-    }
+    static UCDebugViewColors FromTheme(const UltraCanvasTheme& theme);
 };
 
 // The variables tree. Before painting it fits its columns to the rows that are
@@ -70,6 +55,9 @@ public:
     using UltraCanvasColumnsTreeView::UltraCanvasColumnsTreeView;
     void Render(IRenderContext* ctx, const Rect2Df& dirtyRect) override;
     bool OnEvent(const UCEvent& event) override;
+    // The theme, then the debug view's colours over it (afterTheme).
+    void ApplyTheme(const UltraCanvasTheme& theme) override;
+    std::function<void(UltraCanvasColumnsTreeView&)> afterTheme;
 
     // A key pressed while the tree has focus; return true to consume it
     // (the Watches tab removes the selected watch on Delete). The tree's own
@@ -95,6 +83,9 @@ class UCFramesTreeView : public UltraCanvasColumnsTreeView {
 public:
     using UltraCanvasColumnsTreeView::UltraCanvasColumnsTreeView;
     void Render(IRenderContext* ctx, const Rect2Df& dirtyRect) override;
+    // The theme, then the debug view's colours over it (afterTheme).
+    void ApplyTheme(const UltraCanvasTheme& theme) override;
+    std::function<void(UltraCanvasColumnsTreeView&)> afterTheme;
 
 private:
     void FitColumns(IRenderContext* ctx);
@@ -114,13 +105,14 @@ public:
 
     // Build the toolbar + split + trees. iconsDir is the absolute path to the
     // Resources media/icons directory (with trailing separator); pass "" for none.
-    void Initialize(const std::string& iconsDir,
-                    const UCDebugViewColors& colors = UCDebugViewColors::Light());
-
-    // The Stop / Continue / Step toolbar, for the host to theme.
+    // The view follows the theme (UltraCanvasTheme::Current()).
+    void Initialize(const std::string& iconsDir);
+    // The Stop / Continue / Step toolbar.
     std::shared_ptr<UltraCanvasToolbar> GetToolbar() const { return toolbar_; }
-    // The Variables / Watches / Registers tabs, for the host to theme.
-    std::shared_ptr<UltraCanvasTabbedContainer> GetDataTabs() const { return dataTabs_; }
+
+    // The theme changed: the trees take it, then the debug view's colours,
+    // and the rows already shown are recoloured.
+    void OnThemeChanged(const UltraCanvasTheme& theme) override;
 
     // ----- Watches -----
     // The watch expressions, in the order shown. Setting them (e.g. from the
@@ -211,6 +203,12 @@ public:
 private:
     void BuildUI(const std::string& iconsDir);
     void UpdateButtons();
+    // The debug view's colours on a tree: its header band and its columns'
+    // text (afterTheme of every tree).
+    void ApplyColorsTo(UltraCanvasColumnsTreeView& tree);
+    // The rows' colours that came from `before` (muted frames, headings,
+    // changed and failed values) in the current colours.
+    void RecolourRows(const UCDebugViewColors& before);
 
     // One entry in the per-frame variable tree cache. Owns its children so the
     // raw VarNode* stored in nodeToVar_ stays valid as children are appended.
@@ -278,7 +276,7 @@ private:
     int watchesTab_ = -1, registersTab_ = -1;
 
     std::vector<StackFrame> frames_;
-    UCDebugViewColors colors_ = UCDebugViewColors::Light();
+    UCDebugViewColors colors_ = UCDebugViewColors::FromTheme(UltraCanvasTheme::Current());
     DebugSessionState state_ = DebugSessionState::Inactive;
     bool suppressFrameCallback_ = false;  // guard programmatic selection
 

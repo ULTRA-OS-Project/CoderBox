@@ -125,6 +125,10 @@ struct CoderBoxConfig {
     // 1 = Variable Groups (partition into Current Line / Block / Function).
     int debuggerVariablesGrouping = 0;  // default: Flat
 
+    // Appearance: the look View > Theme chose - "system" (follow the
+    // desktop's light or dark), "light" or "dark".
+    std::string uiTheme = "system";
+
     /**
      * @brief Get default configuration
      */

@@ -1,5 +1,6 @@
 // UI/UCCoderBoxTextArea.cpp
 #include "UCCoderBoxTextArea.h"
+#include "UCCoderBoxTheme.h"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -152,6 +153,19 @@ bool UCCoderBoxTextArea::OnGutterClicked(int logicalLine) {
         return true;
     }
     return false;
+}
+
+void UCCoderBoxTextArea::ApplyTheme(const UltraCanvasTheme& theme) {
+    UltraCanvasTextArea::ApplyTheme(theme);
+    TextAreaStyle& s = GetStyle();
+    s.currentLineHighlightColor =
+        theme.Role(Roles::CurrentLine, theme.roles.ink.WithAlpha(theme.dark ? 14 : 10));
+    // Punctuation in the ink, assembly as keywords and registers as constants:
+    // an UltraCanvasTextArea before 3.24.0 left them black, and ',' ';' '?'
+    // ':' vanished on the dark ground.
+    s.tokenStyles.punctuationStyle.color = theme.roles.ink;
+    s.tokenStyles.assemblyStyle.color = s.tokenStyles.keywordStyle.color;
+    s.tokenStyles.registerStyle.color = s.tokenStyles.constantStyle.color;
 }
 
 } // namespace CoderBox

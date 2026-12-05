@@ -26,10 +26,11 @@ void PrintUsage(const char* programName) {
     std::cout << "Options:\n";
     std::cout << "  --help, -h       Show this help message\n";
     std::cout << "  --version, -v    Show version information\n";
-    std::cout << "  --light          Use light theme\n";
-    std::cout << "  --dark           Use dark theme (default)\n";
-    std::cout << "  --highcontrast   Use high contrast theme\n";
-    std::cout << "  --width <n>      Set window width (default: 1280)\n";
+    std::cout << "  --light          Use the light theme for this run\n";
+    std::cout << "  --dark           Use the dark theme for this run\n";
+    std::cout << "  --highcontrast   Use the high-contrast theme for this run (dark unless --light)\n";
+    std::cout << "                   Without these: the View > Theme choice (default: follow the desktop)\n";
+    std::cout << "  --width <n>      Set window width (default: 1220)\n";
     std::cout << "  --height <n>     Set window height (default: 720)\n";
     std::cout << std::endl;
 }
@@ -62,14 +63,13 @@ CoderBoxConfiguration ParseArguments(int argc, char* argv[], std::string& projec
             exit(0);
         }
         else if (arg == "--light") {
-            config.darkTheme = false;
+            config.lookOverride = "light";
         }
         else if (arg == "--dark") {
-            config.darkTheme = true;
+            config.lookOverride = "dark";
         }
         else if (arg == "--highcontrast") {
-            // High contrast is typically dark-based
-            config.darkTheme = true;
+            config.highContrast = true;
         }
         else if (arg == "--width" && i + 1 < argc) {
             config.windowWidth = std::stoi(argv[++i]);

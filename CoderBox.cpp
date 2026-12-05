@@ -100,6 +100,9 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesGrouping") {
             try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
         }
+        else if (key == "theme") {
+            if (value == "system" || value == "light" || value == "dark") uiTheme = value;
+        }
     }
 
     return true;
@@ -133,7 +136,10 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
 
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
-    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n";
+    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n\n";
+
+    file << "[Appearance]\n";
+    file << "theme=" << uiTheme << "\n";
 
     return true;
 }

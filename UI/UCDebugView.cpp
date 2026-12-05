@@ -1,6 +1,7 @@
 // UI/UCDebugView.cpp
 #include "UCDebugView.h"
 #include "UCMarkupText.h"
+#include "UCCoderBoxTheme.h"
 #include "UltraCanvasApplication.h"
 #include <regex>
 #include <algorithm>
@@ -304,21 +305,101 @@ void UCFramesTreeView::FitColumns(IRenderContext* ctx) {
     SetColumns(std::move(cols));
 }
 
+void UCVariablesTreeView::ApplyTheme(const UltraCanvasTheme& theme) {
+    UltraCanvasColumnsTreeView::ApplyTheme(theme);
+    if (afterTheme) afterTheme(*this);
+}
+
+void UCFramesTreeView::ApplyTheme(const UltraCanvasTheme& theme) {
+    UltraCanvasColumnsTreeView::ApplyTheme(theme);
+    if (afterTheme) afterTheme(*this);
+}
+
+// ===== UCDebugViewColors =====
+
+UCDebugViewColors UCDebugViewColors::FromTheme(const UltraCanvasTheme& theme) {
+    const ThemeRoles& r = theme.roles;
+    UCDebugViewColors c;
+    c.typeText         = theme.Role(Roles::DebugType, r.inkMuted);
+    c.typeBackground   = Colors::Transparent;
+    c.groupText        = theme.Role(Roles::DebugGroup, r.accent);
+    c.headerBackground = theme.Role(Roles::DebugHeader, r.raised);
+    c.headerText       = r.ink;
+    c.headerBorder     = r.line;
+    c.mutedText        = theme.Role(Roles::DebugMuted, r.inkFaint);
+    c.changedText      = theme.Role(Roles::DebugChanged,
+                                    theme.dark ? Color(255, 166, 87) : Color(194, 65, 12));
+    c.errorText        = theme.Role(Roles::DebugError, r.danger);
+    return c;
+}
+
 // ===== UCDebugView =====
 
 UCDebugView::UCDebugView(const std::string& id)
     : UltraCanvasContainer(id) {}
 
-void UCDebugView::Initialize(const std::string& iconsDir, const UCDebugViewColors& colors) {
-    colors_ = colors;
+void UCDebugView::Initialize(const std::string& iconsDir) {
+    colors_ = UCDebugViewColors::FromTheme(UltraCanvasTheme::Current());
     BuildUI(iconsDir);
+}
+
+void UCDebugView::ApplyColorsTo(UltraCanvasColumnsTreeView& tree) {
+    TreeColumnStyle style = tree.GetColumnStyle();
+    style.headerBackground  = colors_.headerBackground;
+    style.headerTextColor   = colors_.headerText;
+    style.headerBorderColor = colors_.headerBorder;
+    tree.SetColumnStyle(style);   // from ApplyTheme: the tree keeps following
+    // Type and Location in their colour; a column in the tree's own text
+    // colour (Transparent: the Registers tree's Value) stays so.
+    std::vector<TreeViewColumn> columns = tree.GetColumns();
+    bool changed = false;
+    for (auto& column : columns) {
+        if (column.isTreeColumn || column.textColor == Colors::Transparent) continue;
+        if (column.textColor != colors_.typeText) { column.textColor = colors_.typeText; changed = true; }
+    }
+    if (changed) tree.SetColumns(std::move(columns));
+}
+
+void UCDebugView::OnThemeChanged(const UltraCanvasTheme& theme) {
+    const UCDebugViewColors before = colors_;
+    colors_ = UCDebugViewColors::FromTheme(theme);
+    UltraCanvasContainer::OnThemeChanged(theme);   // the trees: the theme, then ApplyColorsTo
+    RecolourRows(before);
+    RequestRedraw();
+}
+
+void UCDebugView::RecolourRows(const UCDebugViewColors& before) {
+    const std::pair<Color, Color> swaps[] = {
+        { before.mutedText,   colors_.mutedText },
+        { before.groupText,   colors_.groupText },
+        { before.changedText, colors_.changedText },
+        { before.errorText,   colors_.errorText },
+        { before.typeText,    colors_.typeText },
+    };
+    auto recolour = [&](Color& c) {
+        if (c == Colors::Transparent) return;
+        for (const auto& [from, to] : swaps) {
+            if (c == from) { c = to; return; }
+        }
+    };
+    std::function<void(TreeNode*)> walk = [&](TreeNode* node) {
+        if (!node) return;
+        recolour(node->data.textColor);
+        for (auto& [id, cell] : node->data.cells) recolour(cell.textColor);
+        for (auto& child : node->children) walk(child.get());
+    };
+    for (UltraCanvasTreeView* tree : { static_cast<UltraCanvasTreeView*>(callStackTree_.get()),
+                                       static_cast<UltraCanvasTreeView*>(variablesTree_.get()),
+                                       static_cast<UltraCanvasTreeView*>(watchesTree_.get()),
+                                       static_cast<UltraCanvasTreeView*>(registersTree_.get()) }) {
+        if (tree) { walk(tree->GetRootNode()); tree->RequestRedraw(); }
+    }
 }
 
 void UCDebugView::BuildUI(const std::string& iconsDir) {
     using namespace CSSLayout;
 
     layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
-    SetBackgroundColor(colors_.background);
 
     auto icon = [&](const char* file) -> std::string {
         return iconsDir.empty() ? std::string() : (iconsDir + file);
@@ -349,24 +430,15 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // Call stack tree - Function | Location columns.
     callStackTree_ = std::make_shared<UCFramesTreeView>("callstack_tree");
-    callStackTree_->SetBackgroundColor(colors_.background);
-    callStackTree_->SetTextColor(colors_.text);
-    callStackTree_->SetSelectionColor(colors_.selection);
-    callStackTree_->SetHoverColor(colors_.hover);
     ApplyCoderBoxTreeLook(*callStackTree_);
     callStackTree_->SetSelectionMode(TreeSelectionMode::Single);
     callStackTree_->SetColumns({
-        { "function", "Function", 0,  0, 1.0f, TextAlignment::Left, colors_.text,     Colors::Transparent, 0, /*isTreeColumn*/true  },
+        { "function", "Function", 0,  0, 1.0f, TextAlignment::Left, Colors::Transparent, Colors::Transparent, 0, /*isTreeColumn*/true  },
         { "location", "Location", 96, 0, 1.0f, TextAlignment::Left, colors_.typeText, Colors::Transparent, 0, false },
     });
     callStackTree_->SetShowColumnHeader(true);
-    {
-        TreeColumnStyle fs = callStackTree_->GetColumnStyle();
-        fs.headerBackground  = colors_.headerBackground;
-        fs.headerTextColor   = colors_.headerText;
-        fs.headerBorderColor = colors_.headerBorder;
-        callStackTree_->SetColumnStyle(fs);
-    }
+    callStackTree_->afterTheme = [this](UltraCanvasColumnsTreeView& t) { ApplyColorsTo(t); };
+    callStackTree_->SetFollowTheme(true);
     callStackTree_->SetShowFirstChildOnExpand(false);
     callStackTree_->SetRootNode(TreeNodeData("__stack__", "Frames"));
     callStackTree_->onNodeSelected = [this](TreeNode* node) {
@@ -389,10 +461,6 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
 
     // Variables tree — columnar Name / Type / Value layout (Columns is the default).
     variablesTree_ = std::make_shared<UCVariablesTreeView>("variables_tree");
-    variablesTree_->SetBackgroundColor(colors_.background);
-    variablesTree_->SetTextColor(colors_.text);
-    variablesTree_->SetSelectionColor(colors_.selection);
-    variablesTree_->SetHoverColor(colors_.hover);
     ApplyCoderBoxTreeLook(*variablesTree_);
     variablesTree_->SetSelectionMode(TreeSelectionMode::Single);
     // Name / Type / Value columns. UCVariablesTreeView fits Name and Type to
@@ -400,16 +468,13 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     // starting widths. Users can drag the boundaries to resize.
     const int typePad = (colors_.typeBackground.a != 0) ? 4 : 0;
     variablesTree_->SetColumns({
-        { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, colors_.text,     Colors::Transparent,     0,       /*isTreeColumn*/true  },
+        { "name",  "Name",  0,   0,  2.0f, TextAlignment::Left, Colors::Transparent, Colors::Transparent,  0,       /*isTreeColumn*/true  },
         { "type",  "Type",  128, 0,  1.0f, TextAlignment::Left, colors_.typeText, colors_.typeBackground, typePad, false },
-        { "value", "Value", 0,   48, 1.0f, TextAlignment::Left, colors_.text,     Colors::Transparent,     0,       false },
+        { "value", "Value", 0,   48, 1.0f, TextAlignment::Left, Colors::Transparent, Colors::Transparent,  0,       false },
     });
     variablesTree_->SetShowColumnHeader(true);
-    TreeColumnStyle colStyle = variablesTree_->GetColumnStyle();
-    colStyle.headerBackground  = colors_.headerBackground;
-    colStyle.headerTextColor   = colors_.headerText;
-    colStyle.headerBorderColor = colors_.headerBorder;
-    variablesTree_->SetColumnStyle(colStyle);
+    variablesTree_->afterTheme = [this](UltraCanvasColumnsTreeView& t) { ApplyColorsTo(t); };
+    variablesTree_->SetFollowTheme(true);
     // Expansion is strictly user-driven: don't auto-open the first child, or
     // expanding one struct would cascade a fetch into its first field.
     variablesTree_->SetShowFirstChildOnExpand(false);
@@ -426,19 +491,16 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     auto makeTree = [&](const char* id, const char* c1, const char* c2, const char* c3,
                         const Color& c2Color) {
         auto t = std::make_shared<UCVariablesTreeView>(id);
-        t->SetBackgroundColor(colors_.background);
-        t->SetTextColor(colors_.text);
-        t->SetSelectionColor(colors_.selection);
-        t->SetHoverColor(colors_.hover);
         ApplyCoderBoxTreeLook(*t);
         t->SetSelectionMode(TreeSelectionMode::Single);
         t->SetColumns({
-            { "name",  c1, 0,   0,  2.0f, TextAlignment::Left, colors_.text, Colors::Transparent, 0, true  },
+            { "name",  c1, 0,   0,  2.0f, TextAlignment::Left, Colors::Transparent, Colors::Transparent, 0, true  },
             { "type",  c2, 128, 0,  1.0f, TextAlignment::Left, c2Color,      Colors::Transparent, 0, false },
-            { "value", c3, 0,   48, 1.0f, TextAlignment::Left, colors_.text, Colors::Transparent, 0, false },
+            { "value", c3, 0,   48, 1.0f, TextAlignment::Left, Colors::Transparent, Colors::Transparent, 0, false },
         });
         t->SetShowColumnHeader(true);
-        t->SetColumnStyle(colStyle);
+        t->afterTheme = [this](UltraCanvasColumnsTreeView& tree) { ApplyColorsTo(tree); };
+        t->SetFollowTheme(true);
         t->SetShowFirstChildOnExpand(false);
         return t;
     };
@@ -472,14 +534,13 @@ void UCDebugView::BuildUI(const std::string& iconsDir) {
     watchTree_.idPrefix = "watch#";
 
     // Registers: Register | Value | Details, in foldable groups.
-    registersTree_ = makeTree("registers_tree", "Register", "Value", "Details", colors_.text);
+    registersTree_ = makeTree("registers_tree", "Register", "Value", "Details", Colors::Transparent);
     regGroupOpen_ = { {"grp_ptr", true}, {"grp_gen", true}, {"grp_seg", false} };
     registersTree_->onNodeExpanded  = [this](TreeNode* n) { if (n) regGroupOpen_[n->data.nodeId] = true; };
     registersTree_->onNodeCollapsed = [this](TreeNode* n) { if (n) regGroupOpen_[n->data.nodeId] = false; };
 
     // Variables / Watches / Registers tabs fill the right-hand pane.
     dataTabs_ = std::make_shared<UltraCanvasTabbedContainer>("debug_data_tabs");
-    dataTabs_->SetBackgroundColor(colors_.background);
     dataTabs_->AddTab("Variables", variablesTree_);
     watchesTab_    = dataTabs_->AddTab("Watches", watchesTree_);
     registersTab_  = dataTabs_->AddTab("Registers", registersTree_);

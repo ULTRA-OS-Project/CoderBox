@@ -70,12 +70,10 @@ inline std::string ShownTreeText(const std::string& s) {
     else return UnescapeMarkup(s);
 }
 
-// CoderBox's look on a tree: no connector lines, and a selected row's text in
-// whichever of black and white reads on the selection (black on the
-// debugger's light one) - the theme's fixed white does not.
+// CoderBox's look on a tree: no connector lines. Its colours are the
+// theme's (UCCoderBoxTheme.h names the selection and the text on it).
 inline void ApplyCoderBoxTreeLook(UltraCanvasTreeView& tree) {
     tree.SetLineStyle(TreeLineStyle::NoLine);
-    tree.SetSelectionTextColor(Colors::Transparent);
 }
 
 } // namespace CoderBox

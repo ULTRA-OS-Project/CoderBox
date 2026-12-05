@@ -169,6 +169,7 @@ set(CODERBOX_CORE_HEADERS
     UI/UCCoderBox_Core.h
     UI/UltraCanvasSearchBar.h
     UI/UCCoderBoxTextArea.h
+    UI/UCCoderBoxTheme.h
     UI/UCConfigDialog.h
 )
 
