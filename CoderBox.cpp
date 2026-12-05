@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <thread>
+#include <filesystem>
 
 // Platform-specific
 #ifdef _WIN32
@@ -484,6 +485,16 @@ void CoderBox::Run() {
         // Config-aware fallback shared with the debug launcher: for CMake
         // projects this resolves under cmake-build-debug / cmake-build-release.
         outputPath = activeProject->ResolveExecutablePath();
+    }
+
+    // Run (without Build) can be pressed before anything was built.
+    std::error_code ec;
+    const std::filesystem::path binFile(std::u8string(outputPath.begin(), outputPath.end()));
+    if (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec)) {
+        if (onError) onError("There is no built program to run yet" +
+                             (outputPath.empty() ? std::string(".") : ":\n" + outputPath) +
+                             "\n\nUse Build & Run to build it first.");
+        return;
     }
 
     std::cout << "[CoderBox] Running: " << outputPath << std::endl;

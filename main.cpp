@@ -250,6 +250,10 @@ int main(int argc, char* argv[]) {
                 ui->ClearOutput();
                 GetCoderBox().BuildAndRun();   // build (if needed) then run
                 break;
+            case CoderBoxCommand::BuildRunOnly:
+                // Run what was built last; build output stays visible.
+                GetCoderBox().Run();
+                break;
             case CoderBoxCommand::BuildStop:
                 GetCoderBox().CancelBuild();
                 GetCoderBox().Stop();

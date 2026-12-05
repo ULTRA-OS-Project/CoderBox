@@ -25,6 +25,11 @@ namespace fs = std::filesystem;
 namespace UltraCanvas {
 namespace CoderBox {
 
+// Full path of an icon under Resources/media/icons.
+static std::string IconPath(const std::string& file) {
+    return NormalizePath(GetResourcesDir() + "media/icons/" + file);
+}
+
 // ===== THEME =====
 CoderBoxTheme CoderBoxTheme::Dark() {
     return CoderBoxTheme{};
@@ -170,12 +175,19 @@ void UCCoderBoxApplication::CreateMenuBar() {
 
     // Build
     menuBar->AddItem(MenuItemData::Submenu("Build", {
-        MenuItemData::ActionWithShortcut("Build",         "Ctrl+B",       cmd(CoderBoxCommand::BuildBuild)),
+        MenuItemData::ActionWithShortcut("Build",         "Ctrl+B",       IconPath("build.svg"),
+                                         cmd(CoderBoxCommand::BuildBuild)),
         MenuItemData::ActionWithShortcut("Rebuild",       "Ctrl+Shift+B", cmd(CoderBoxCommand::BuildRebuild)),
         MenuItemData::Action            ("Clean",                         cmd(CoderBoxCommand::BuildClean)),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Run",           "Ctrl+F5",      cmd(CoderBoxCommand::BuildRun)),
-        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     cmd(CoderBoxCommand::BuildStop)),
+        MenuItemData::Action            ("Run",                           IconPath("run.svg"),
+                                         cmd(CoderBoxCommand::BuildRunOnly)),
+        MenuItemData::ActionWithShortcut("Build & Run",   "Ctrl+F5",      IconPath("build-run.svg"),
+                                         cmd(CoderBoxCommand::BuildRun)),
+        MenuItemData::ActionWithShortcut("Debug",         "Shift+F9",     IconPath("debug.svg"),
+                                         cmd(CoderBoxCommand::BuildDebug)),
+        MenuItemData::ActionWithShortcut("Stop",          "Shift+F5",     IconPath("square-filled.svg"),
+                                         cmd(CoderBoxCommand::BuildStop)),
         MenuItemData::Separator(),
         MenuItemData::ActionWithShortcut("Next Error",     "F8",          cmd(CoderBoxCommand::BuildNextError)),
         MenuItemData::ActionWithShortcut("Previous Error", "Shift+F8",    cmd(CoderBoxCommand::BuildPreviousError)),
@@ -221,12 +233,13 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddButton("undo",   "Undo",        NormalizePath(GetResourcesDir() + "media/icons/undo.svg"), cmd(CoderBoxCommand::EditUndo))
         .AddButton("redo",   "Redo",        NormalizePath(GetResourcesDir() + "media/icons/redo.svg"), cmd(CoderBoxCommand::EditRedo))
         .AddSeparator()
-        .AddButton("build", "Build", NormalizePath(GetResourcesDir() + "media/icons/hammer.svg"), cmd(CoderBoxCommand::BuildBuild))
-        .AddButton("buildrun", "Build & Run", NormalizePath(GetResourcesDir() + "media/icons/play.svg"), cmd(CoderBoxCommand::BuildRun))
+        .AddButton("build",    "Build",       IconPath("build.svg"),     cmd(CoderBoxCommand::BuildBuild))
+        .AddButton("run",      "Run",         IconPath("run.svg"),       cmd(CoderBoxCommand::BuildRunOnly))
+        .AddButton("buildrun", "Build & Run", IconPath("build-run.svg"), cmd(CoderBoxCommand::BuildRun))
         // No standalone Stop button: the Debug button doubles as start/stop for a
         // debug session (label toggles Debug<->Stop). Build/run cancel stays on
         // the Run ▸ Stop menu item (Shift+F5).
-        .AddButton("debug",  "Debug",       NormalizePath(GetResourcesDir() + "media/icons/bug.svg"), cmd(CoderBoxCommand::BuildDebug))
+        .AddButton("debug",    "Debug",       IconPath("debug.svg"),     cmd(CoderBoxCommand::BuildDebug))
         .AddSeparator()
         // Config: static Debug/Release choice — items never change, so the
         // builder's string mapping is safe here. Target items are populated
@@ -237,6 +250,13 @@ void UCCoderBoxApplication::CreateToolbar() {
         .AddStretch()
         .AddButton("find",   "Find",        NormalizePath(GetResourcesDir() + "media/icons/search.svg"), cmd(CoderBoxCommand::EditFindInEditor))
         .Build();
+
+    // The toolbar draws icons as one-colour silhouettes in the text colour;
+    // the build/run/debug icons are drawn in colour, so show them as they are.
+    for (const char* id : {"build", "run", "buildrun", "debug"}) {
+        if (auto b = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget(id)))
+            b->SetUseIconAsMask(false);
+    }
 
     // Keep a handle to the Debug button so its label can toggle Debug<->Stop.
     debugButton_ = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget("debug"));
@@ -908,7 +928,8 @@ void UCCoderBoxApplication::OnDebugStateChanged(DebugSessionState state) {
                               state == DebugSessionState::Stepping);
     if (debugButton_) {
         debugButton_->SetText(sessionLive ? "Stop" : "Debug");
-        debugButton_->SetIcon(sessionLive ? NormalizePath(GetResourcesDir() + "media/icons/square-filled.svg") : NormalizePath(GetResourcesDir() + "media/icons/bug.svg"));
+        debugButton_->SetIcon(IconPath(sessionLive ? "square-filled.svg" : "debug.svg"));
+        debugButton_->SetUseIconAsMask(sessionLive);   // the Stop square follows the text colour
     }
 
     if (state == DebugSessionState::Terminated ||

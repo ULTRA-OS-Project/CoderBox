@@ -52,7 +52,9 @@ enum class CoderBoxCommand {
 
     // Build
     BuildBuild, BuildRebuild, BuildClean, BuildBuildFile,
-    BuildRun, BuildDebug, BuildStop,
+    BuildRun,        // build (if needed), then run
+    BuildRunOnly,    // run the last built program without building
+    BuildDebug, BuildStop,
     BuildNextError, BuildPreviousError,
     BuildCMakeConfigure, BuildCMakeBuild,
 
