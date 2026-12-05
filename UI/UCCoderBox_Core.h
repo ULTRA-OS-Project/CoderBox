@@ -139,6 +139,9 @@ public:
 
     // Status bar
     void SetStatus(const std::string& message);
+    // Right-click menu of an editor: Cut / Copy / Paste, Add to Watches.
+    void ShowEditorContextMenu(const std::shared_ptr<UCCoderBoxTextArea>& editor,
+                               const std::string& expr, const Point2Di& windowPos);
     void SetCursorPosition(int line, int column);
     void SetErrorCounts(int errors, int warnings);
 
@@ -189,6 +192,7 @@ private:
     void SetExecutionLineOn(const std::shared_ptr<UCCoderBoxTextArea>& ed, int line);  // current-line marker
     void ClearExecutionLine();
     void ShowFrameSource(const StackFrame& f);  // editor marker + status for a frame
+    void AddWatchFromEditor(const std::string& expr);  // editor menu > Add to Watches
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);
@@ -280,6 +284,7 @@ private:
     UltraCanvasApplication app;
     std::shared_ptr<UltraCanvasWindow> mainWindow;
     std::shared_ptr<UltraCanvasMenu> menuBar;
+    std::shared_ptr<UltraCanvasMenu> editorMenu_;   // right-click menu of the editor
     std::shared_ptr<UltraCanvasToolbar> toolbar;
     std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles label Debug<->Stop
     std::shared_ptr<UltraCanvasDropdown> configDropdown_;  // Debug / Release

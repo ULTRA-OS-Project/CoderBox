@@ -5,6 +5,7 @@
 
 #include "UltraCanvasTextArea.h"
 #include <set>
+#include <string>
 #include <functional>
 
 namespace UltraCanvas {
@@ -28,6 +29,18 @@ public:
     // Fired when the user clicks the gutter; argument is the 1-based line.
     std::function<void(int line)> onGutterClicked;
 
+    // Fired on a right-click in the text: the expression there (see
+    // ExpressionAt) and the click's position in the window, for a menu.
+    std::function<void(const std::string& expression, const Point2Di& windowPos)> onContextMenu;
+
+    // The expression a right-click at a local point refers to: the selection
+    // when there is a one-line selection, else the name under the point with
+    // what qualifies it on the left ("a.price", "p->next", "std::cout").
+    // "" for a keyword, a number or nothing.
+    std::string ExpressionAt(const Point2Di& localPoint);
+
+    bool OnEvent(const UCEvent& event) override;
+
 protected:
     int  GetGutterWidth(IRenderContext* ctx) override;
     void DrawGutterDecorations(IRenderContext* ctx, int logicalLine,
@@ -40,6 +53,7 @@ private:
 
     std::set<int> breakpointLines_;
     int execLine_ = -1;
+    int lastGutterWidth_ = 0;   // px, as last laid out (right-clicks left of it are the gutter)
 };
 
 } // namespace CoderBox

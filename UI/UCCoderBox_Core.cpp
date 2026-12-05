@@ -757,6 +757,11 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
         ToggleBreakpointAt(filePath, line);
     };
 #endif
+    // Right-click in the text: Cut / Copy / Paste and Add to Watches.
+    std::weak_ptr<UCCoderBoxTextArea> weakEditor = editor;
+    editor->onContextMenu = [this, weakEditor](const std::string& expr, const Point2Di& pos) {
+        if (auto ed = weakEditor.lock()) ShowEditorContextMenu(ed, expr, pos);
+    };
 
     if (editorTabs) {
         editorTabs->AddTab(p.filename().string(), editor);
@@ -1162,6 +1167,49 @@ void UCCoderBoxApplication::ClearExecutionLine() {
     execMarkerEditor_.reset();
 }
 #endif // CODERBOX_DEBUGGER_ENABLED
+
+// ===== EDITOR CONTEXT MENU =====
+void UCCoderBoxApplication::ShowEditorContextMenu(const std::shared_ptr<UCCoderBoxTextArea>& editor,
+                                                  const std::string& expr, const Point2Di& windowPos) {
+    if (!editor || !mainWindow) return;
+    auto cmd = [this](CoderBoxCommand c) { return [this, c] { DispatchCommand(c); }; };
+
+    editorMenu_ = std::make_shared<UltraCanvasMenu>("editor_context_menu", 0, 0, 220, 0);
+    editorMenu_->SetMenuType(MenuType::PopupMenu);
+    if (menuBar) editorMenu_->SetStyle(menuBar->GetStyle());   // same look, dark theme included
+
+    const bool selection = editor->HasSelection();
+    auto item = [](MenuItemData d, bool enabled) { d.enabled = enabled; return d; };
+    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Cut",   "Ctrl+X", IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)), selection));
+    editorMenu_->AddItem(item(MenuItemData::ActionWithShortcut("Copy",  "Ctrl+C", IconPath("copy.svg"),     cmd(CoderBoxCommand::EditCopy)), selection));
+    editorMenu_->AddItem(MenuItemData::ActionWithShortcut("Paste", "Ctrl+V", IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)));
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    editorMenu_->AddItem(MenuItemData::Separator());
+    // Name the expression, shortened if long: "Add “a.price” to Watches".
+    std::string shown = expr.size() > 32 ? expr.substr(0, 31) + "…" : expr;
+    const std::string label = expr.empty() ? std::string("Add to Watches")
+                                           : "Add “" + shown + "” to Watches";
+    editorMenu_->AddItem(item(MenuItemData::Action(label, IconPath("add-watch.svg"),
+        [this, expr] { AddWatchFromEditor(expr); }), !expr.empty()));
+#endif
+
+    PopupElementSettings settings;
+    editorMenu_->OpenMenu(windowPos, *mainWindow, settings);
+}
+
+#ifdef CODERBOX_DEBUGGER_ENABLED
+// Add an expression to the Watches tab and show it there. The value appears
+// at once when the program is paused, else at the next stop.
+void UCCoderBoxApplication::AddWatchFromEditor(const std::string& expr) {
+    if (expr.empty() || !debugView) return;
+    const auto& existing = debugView->GetWatchExpressions();
+    const bool known = std::find(existing.begin(), existing.end(), expr) != existing.end();
+    if (!known) debugView->AddWatch(expr);
+    if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
+    debugView->ShowWatchesTab();
+    SetStatus(known ? expr + " is already in Watches" : "Added " + expr + " to Watches");
+}
+#endif
 
 // ===== STATUS BAR =====
 void UCCoderBoxApplication::SetStatus(const std::string& message) {

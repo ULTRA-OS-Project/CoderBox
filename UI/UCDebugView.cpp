@@ -846,6 +846,10 @@ void UCDebugView::AddWatch(const std::string& expression) {
     WatchesChanged();
 }
 
+void UCDebugView::ShowWatchesTab() {
+    if (dataTabs_ && watchesTab_ >= 0) dataTabs_->SetActiveTab(watchesTab_);
+}
+
 void UCDebugView::AskAddWatch() {
     if (!onAskExpression) return;
     const std::string expr = onAskExpression("Add Watch", "");

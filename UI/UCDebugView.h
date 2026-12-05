@@ -129,6 +129,7 @@ public:
     void SetWatchExpressions(const std::vector<std::string>& expressions);
     const std::vector<std::string>& GetWatchExpressions() const { return watchExprs_; }
     void AddWatch(const std::string& expression);
+    void ShowWatchesTab();
 
     // ----- Data updates -----
     // Show a stop's call stack. Your own code is listed in full; a run of two
