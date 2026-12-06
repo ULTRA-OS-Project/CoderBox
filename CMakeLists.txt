@@ -136,6 +136,15 @@ FetchContent_MakeAvailable(fmt)
 # Point at the inner library CMakeLists, not the outer demo-app project root.
 # Custom binary dir is required because the source path is a symlink outside
 # CoderBox's tree (CoderBox/UltraCanvas -> /home/slenz/projects/UltraCanvas).
+#
+# UltraCanvas's top-level CMakeLists decides which platform backends the
+# library compiles (ULTRACANVAS_HAS_NATIVE_*) before it adds this directory;
+# adding the inner directory directly skips that, so the switches CoderBox
+# relies on are set here with UltraCanvas's own conditions. The trash: Project
+# > Remove File moves the file there (UltraCanvasTrash).
+if(NOT IOS AND (WIN32 OR APPLE OR (UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)))
+    set(ULTRACANVAS_HAS_NATIVE_TRASH ON)
+endif()
 if(NOT TARGET UltraCanvas)
     add_subdirectory(
         ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/UltraCanvas
@@ -157,6 +166,7 @@ endif()
 # Core IDE sources
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
+    UI/UCCoderBox_Commands.cpp
     UI/UltraCanvasSearchBar.cpp
     UI/UCCoderBoxTextArea.cpp
     UI/UCConfigDialog.cpp

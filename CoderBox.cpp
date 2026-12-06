@@ -100,6 +100,10 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesGrouping") {
             try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
         }
+        else if (key == "showProjectTree")   showProjectTree   = (value == "true" || value == "1");
+        else if (key == "showOutputConsole") showOutputConsole = (value == "true" || value == "1");
+        else if (key == "showToolbar")       showToolbar       = (value == "true" || value == "1");
+        else if (key == "showStatusBar")     showStatusBar     = (value == "true" || value == "1");
         else if (key == "theme") {
             if (value == "system" || value == "light" || value == "dark") uiTheme = value;
         }
@@ -137,6 +141,12 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
     file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n\n";
+
+    file << "[View]\n";
+    file << "showProjectTree=" << (showProjectTree ? "true" : "false") << "\n";
+    file << "showOutputConsole=" << (showOutputConsole ? "true" : "false") << "\n";
+    file << "showToolbar=" << (showToolbar ? "true" : "false") << "\n";
+    file << "showStatusBar=" << (showStatusBar ? "true" : "false") << "\n\n";
 
     file << "[Appearance]\n";
     file << "theme=" << uiTheme << "\n";
@@ -461,6 +471,26 @@ void CoderBox::Clean() {
     }
     
     UCBuildManager::Instance().CleanProject(activeProject);
+}
+
+bool CoderBox::CMakeConfigure() {
+    if (!activeProject || !activeProject->cmake.enabled) {
+        if (onError) onError("CMake Configure needs a CMake project: open a folder with a CMakeLists.txt.");
+        return false;
+    }
+    SetState(CoderBoxState::Building);
+    UCBuildManager::Instance().QueueCMakeConfigure(activeProject);
+    return true;
+}
+
+bool CoderBox::CMakeBuildAll() {
+    if (!activeProject || !activeProject->cmake.enabled) {
+        if (onError) onError("CMake Build needs a CMake project: open a folder with a CMakeLists.txt.");
+        return false;
+    }
+    SetState(CoderBoxState::Building);
+    UCBuildManager::Instance().QueueCMakeBuildAll(activeProject);
+    return true;
 }
 
 void CoderBox::BuildAndRun() {

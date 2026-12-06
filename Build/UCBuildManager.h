@@ -107,6 +107,11 @@ struct BuildEvent {
  * @brief Extended build job with additional metadata
  */
 struct BuildQueueItem {
+    // What the worker does with the project: build it (CMake: the active
+    // target), or for a CMake project only configure it, or build every
+    // target (Build > CMake Configure / CMake Build).
+    enum class Action { Build, CMakeConfigure, CMakeBuildAll };
+    Action action = Action::Build;
     BuildJob job;
     std::shared_ptr<UCCoderBoxProject> project;
     int priority = 0;                       // Higher = more priority
@@ -186,9 +191,21 @@ public:
     /**
      * @brief Build CMake target
      * @param project Project with CMake configuration
-     * @param target Target name (empty = all)
+     * @param target Target name (empty = the project's active target)
+     * @param allTargets Build every target (cmake --build without --target)
      */
-    void CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target = "");
+    void CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target = "",
+                    bool allTargets = false);
+
+    /**
+     * @brief Queue a CMake configure (on the build worker, not the caller's thread)
+     */
+    void QueueCMakeConfigure(std::shared_ptr<UCCoderBoxProject> project);
+
+    /**
+     * @brief Queue a build of every CMake target (configuring first if needed)
+     */
+    void QueueCMakeBuildAll(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Clean CMake build

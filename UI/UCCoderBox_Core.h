@@ -53,7 +53,7 @@ enum class CoderBoxCommand {
     ViewProjectTree, ViewOutputConsole, ViewToolbar, ViewStatusBar,
 
     // Build
-    BuildBuild, BuildRebuild, BuildClean, BuildBuildFile,
+    BuildBuild, BuildRebuild, BuildClean,
     BuildRun,        // build (if needed), then run
     BuildRunOnly,    // run the last built program without building
     BuildDebug, BuildStop,
@@ -108,8 +108,10 @@ public:
     // Opens (or activates if already open) the file and returns its editor, or
     // nullptr if it can't be opened.
     std::shared_ptr<UCCoderBoxTextArea> OpenFile(const std::string& filePath);
-    void SaveCurrentFile();
-    void SaveAllFiles();
+    void SaveCurrentFile();                         // Save As for an untitled buffer
+    // Every open file with a name; with `includeUntitled`, Save As for each
+    // untitled buffer too (File > Save All; a build leaves them).
+    void SaveAllFiles(bool includeUntitled = false);
 
     // Output console
     void WriteBuildOutput(const std::string& text);
@@ -186,6 +188,42 @@ private:
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);
+
+    // ----- The menu commands (UCCoderBox_Commands.cpp) -----
+    // An editor tab for `key` (a file's path, or "Untitled-N"); its handlers
+    // find the editor's key when they run, so Save As can rename it.
+    std::shared_ptr<UCCoderBoxTextArea> AddEditorTab(const std::string& key, const std::string& title,
+                                                     const std::string& content);
+    std::string KeyOfEditor(const UltraCanvasUIElement* editor) const;   // "" when not an open editor
+    std::shared_ptr<UCCoderBoxTextArea> ActiveEditor() const;
+    void NewUntitledFile();
+    bool SaveFileAs(const std::string& key);   // false: cancelled, or it could not be written
+    bool CloseEditor(const std::string& key);  // false: the person kept it open
+    bool CloseAllEditors();
+    bool ConfirmUntitledBeforeExit();          // false: the person cancelled
+    bool OnEditorTabClose(int index);          // editorTabs->onTabClose
+    void NewProject();
+    void CloseProject();
+    void RunEditCommand(CoderBoxCommand cmd);  // Undo ... Paste on the focused text
+    void GoToLine();
+    bool IsShown(CoderBoxCommand viewCommand) const;
+    void SetShown(CoderBoxCommand viewCommand, bool show);
+    void ApplyViewSettings();                  // the saved View choices, at start
+    void GoToError(int step);                  // Next (+1) / Previous (-1) Error
+    std::string SelectedTreePath() const;      // the project tree's selection, "" for none
+    void AddToProject(bool folder);
+    void RemoveFromProject();
+    void RefreshProjectTree();                 // reread the folder, keeping what was expanded
+    void ShowProjectProperties();
+    void ShowAbout();
+    int untitledCount_ = 0;
+    bool exitConfirmed_ = false;    // ConfirmUntitledBeforeExit said yes: quitting
+    int errorLine_ = -1;            // the Errors tab line Next / Previous Error stand on
+    bool navigatingError_ = false;  // Next / Previous Error is moving the Errors caret
+    double treePaneWeight_ = 0.25;  // the tree's share while it is hidden
+    double outputPaneWeight_ = 0.30;
+    CSSLayout::DisplayType toolbarDisplay_ = CSSLayout::DisplayType::Flex;   // while shown
+    CSSLayout::DisplayType statusBarDisplay_ = CSSLayout::DisplayType::Flex;
 
     // ----- Configuration dialog + settings application -----
     // ShowConfigDialog builds/shows the modal Configuration dialog and, on

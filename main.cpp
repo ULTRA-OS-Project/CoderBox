@@ -127,6 +127,11 @@ int main(int argc, char* argv[]) {
     // and the main event loop is already awake to repaint).
     auto* ui = app.get();
 
+    // What the build worker is doing, for the status line when it finishes:
+    // "Build succeeded", "CMake configure failed", ... Set on the UI thread
+    // before each job and read back there.
+    static std::string jobName = "Build";
+
     GetCoderBox().onBuildOutput = [ui](const std::string& line) {
         ui->PostToUIThread([ui, line] {
             ui->WriteBuildOutput(line + "\n");
@@ -146,7 +151,8 @@ int main(int argc, char* argv[]) {
     GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
         ui->PostToUIThread([ui, result] {
             ui->SetErrorCounts(result.errorCount, result.warningCount);
-            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+            ui->SetStatus(jobName + (result.success ? " succeeded" : " failed"));
+            jobName = "Build";
         });
     };
 
@@ -220,7 +226,8 @@ int main(int argc, char* argv[]) {
     GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
         ui->PostToUIThread([ui, result] {
             ui->SetErrorCounts(result.errorCount, result.warningCount);
-            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+            ui->SetStatus(jobName + (result.success ? " succeeded" : " failed"));
+            jobName = "Build";
             if (debugRequested) {
                 debugRequested = false;
                 if (result.success) ui->StartDebugSession();
@@ -232,6 +239,17 @@ int main(int argc, char* argv[]) {
     // Connect UI commands to business logic
     app->onCommand = [ui](CoderBoxCommand cmd) {
         switch (cmd) {
+            case CoderBoxCommand::BuildCMakeConfigure:
+                ui->ClearOutput();
+                ui->SetActiveOutputTab(OutputTabType::Build);
+                if (GetCoderBox().CMakeConfigure()) jobName = "CMake configure";
+                break;
+            case CoderBoxCommand::BuildCMakeBuild:
+                ui->SaveAllFiles();
+                ui->ClearOutput();
+                ui->SetActiveOutputTab(OutputTabType::Build);
+                if (GetCoderBox().CMakeBuildAll()) jobName = "Build of all targets";
+                break;
             case CoderBoxCommand::BuildBuild:
                 ui->SaveAllFiles();
                 ui->ClearOutput();

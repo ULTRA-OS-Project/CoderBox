@@ -143,9 +143,15 @@ bool UCCoderBoxApplication::Initialize(const CoderBoxConfiguration& config) {
         return false;
     }
 
+    // Quitting - File > Exit, the window's close box, a signal - asks first
+    // about untitled buffers with text, which would otherwise be lost.
+    app.onApplicationExitRequest = [this] { return ConfirmUntitledBeforeExit(); };
+    mainWindow->onWindowClosing = [this] { return ConfirmUntitledBeforeExit(); };
+
     CreateMenuBar();
     CreateToolbar();
     CreateLayout();
+    ApplyViewSettings();
 
     // After the application's own handler, which re-styles every element.
     ApplyCoderBoxColors(UltraCanvasTheme::Current());
@@ -203,7 +209,16 @@ void UCCoderBoxApplication::PopulateMenuBar() {
     if (!menuBar) return;
     menuBar->Clear();
 
-    auto cmd = [this](CoderBoxCommand c) { return [this, c]() { DispatchCommand(c); }; };
+    // Run once the menu has closed: a command that opens a dialog would
+    // otherwise show it over the still-open menu.
+    auto cmd = [this](CoderBoxCommand c) { return [this, c]() { PostToUIThread([this, c] { DispatchCommand(c); }); }; };
+    // A part of the window that View shows or hides, ticked while it shows.
+    auto viewToggle = [this](const char* label, const char* icon, CoderBoxCommand c) {
+        MenuItemData d = MenuItemData::Checkbox(label, IsShown(c), [this, c](bool on) { SetShown(c, on); });
+        d.iconPath = IconPath(icon);
+        d.closesMenu = true;
+        return d;
+    };
 
     // File
     menuBar->AddItem(MenuItemData::Submenu("File", {
@@ -251,10 +266,10 @@ void UCCoderBoxApplication::PopulateMenuBar() {
 
     // View
     menuBar->AddItem(MenuItemData::Submenu("View", {
-        MenuItemData::Action("Project Tree",   IconPath("list-tree.svg"),  cmd(CoderBoxCommand::ViewProjectTree)),
-        MenuItemData::Action("Output Console", IconPath("console.svg"),    cmd(CoderBoxCommand::ViewOutputConsole)),
-        MenuItemData::Action("Toolbar",        IconPath("toolbar.svg"),    cmd(CoderBoxCommand::ViewToolbar)),
-        MenuItemData::Action("Status Bar",     IconPath("statusbar.svg"),  cmd(CoderBoxCommand::ViewStatusBar)),
+        viewToggle("Project Tree",   "list-tree.svg", CoderBoxCommand::ViewProjectTree),
+        viewToggle("Output Console", "console.svg",   CoderBoxCommand::ViewOutputConsole),
+        viewToggle("Toolbar",        "toolbar.svg",   CoderBoxCommand::ViewToolbar),
+        viewToggle("Status Bar",     "statusbar.svg", CoderBoxCommand::ViewStatusBar),
         MenuItemData::Separator(),
         MenuItemData::Submenu("Theme", {
             MenuItemData::Radio("Follow System", 1, look_ == CoderBoxLook::System,
@@ -472,30 +487,9 @@ void UCCoderBoxApplication::CreateLayout() {
         activeFilePath = tabFilePaths[newIdx];
         SaveSession();
     };
-    // Auto-save the file before removing its tab, then clean our parallel
-    // tabFilePaths / openEditors structures. Return true so the container
-    // removes the tab from its own state.
-    editorTabs->onTabClose = [this](int idx) -> bool {
-        if (idx < 0 || idx >= (int)tabFilePaths.size()) return true;
-        const std::string path = tabFilePaths[idx];
-
-        auto it = openEditors.find(path);
-        if (it != openEditors.end() && it->second.editor) {
-            std::ofstream out(path);
-            if (out) {
-                out << it->second.editor->GetText();
-                SetStatus("Saved & closed: " + path);
-            } else {
-                SetStatus("Closed (save failed): " + path);
-            }
-        }
-
-        openEditors.erase(path);
-        tabFilePaths.erase(tabFilePaths.begin() + idx);
-        if (activeFilePath == path) activeFilePath.clear();
-        SaveSession();
-        return true;
-    };
+    // Closing a tab saves its file first (an untitled buffer asks), then
+    // forgets it; false keeps the tab (OnEditorTabClose).
+    editorTabs->onTabClose = [this](int idx) -> bool { return OnEditorTabClose(idx); };
     rightPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
 
     // Host = flex column [ searchBar (order 0, hidden) | editorTabs (order 1, grows) ].
@@ -555,7 +549,9 @@ void UCCoderBoxApplication::CreateLayout() {
         std::weak_ptr<UltraCanvasTextArea> wk = area;
         area->SetOnCursorPositionChanged([this, wk](const LineColumnIndex& pos) {
             auto sp = wk.lock();
-            if (!sp || pos.lineIndex < 0) return;
+            if (!sp || pos.lineIndex < 0 || navigatingError_) return;
+            // Next / Previous Error go on from the error clicked.
+            if (sp == errorsOutput) errorLine_ = pos.lineIndex;
             std::string line = sp->GetLine(pos.lineIndex);
             std::string file; int ln = 0, col = 0;
             if (ParseErrorLocation(line, file, ln, col)) {
@@ -706,57 +702,7 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
     std::stringstream ss; ss << in.rdbuf();
     const std::string content = ss.str();
 
-    auto editor = std::make_shared<UCCoderBoxTextArea>("editor_" + p.filename().string(),
-                                                       0, 0, 600, 400);
-    editor->SetText(content);   // ground, gutter and syntax colours: the theme's
-    editor->SetHighlightCurrentLine(true);
-    editor->SetShowLineNumbers(true);
-    // Syntax highlighting is always on for the code editor; the tokenizer
-    // auto-detects the language by filename and falls back to plain text
-    // when the extension is unknown.
-    editor->SetProgrammingLanguageByFilename(p.filename().string());
-    editor->SetHighlightSyntax(true);
-    // Apply the configured editor font (size + family).
-    {
-        const auto& cfg = GetCoderBox().GetConfig();
-        editor->SetFont(cfg.editorFontFamily, cfg.editorFontSize);
-    }
-    // Mirror caret position into the status bar (1-based for display).
-    editor->SetOnCursorPositionChanged([this](const LineColumnIndex& pos) {
-        SetCursorPosition(pos.lineIndex + 1, pos.columnIndex + 1);
-    });
-    // Detect user edits — flip the tab marker to "modified" (red). Installed
-    // *after* SetText above so the initial load doesn't trip it.
-    editor->SetOnTextChanged([this, filePath](const std::string&) {
-        MarkFileModified(filePath);
-    });
-#ifdef CODERBOX_DEBUGGER_ENABLED
-    // Clicking the line-number gutter toggles a breakpoint on that line.
-    editor->onGutterClicked = [this, filePath](int line) {
-        ToggleBreakpointAt(filePath, line);
-    };
-#endif
-    // Right-click in the text: Cut / Copy / Paste and the debugger's actions.
-    std::weak_ptr<UCCoderBoxTextArea> weakEditor = editor;
-    editor->onContextMenu = [this, weakEditor, filePath](const UCCoderBoxTextArea::ContextClick& click) {
-        if (auto ed = weakEditor.lock()) ShowEditorContextMenu(ed, filePath, click);
-    };
-
-    if (editorTabs) {
-        editorTabs->AddTab(p.filename().string(), editor);
-        tabFilePaths.push_back(filePath);
-        editorTabs->SetActiveTab(editorTabs->GetTabCount() - 1);
-    }
-
-    EditorTabInfo info;
-    info.filePath = filePath;
-    info.fileName = p.filename().string();
-    info.editor   = editor;
-    openEditors[filePath] = info;
-    activeFilePath = filePath;
-
-    // Initial visuals: green Saved dot + full-path tooltip.
-    RefreshTabVisuals(filePath);
+    auto editor = AddEditorTab(filePath, p.filename().string(), content);
 
 #ifdef CODERBOX_DEBUGGER_ENABLED
     // Show any breakpoints already set for this file (e.g. set before it was open).
@@ -768,40 +714,54 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
     return editor;
 }
 
-static void SaveEditorToDisk(const std::string& path,
-                             UltraCanvasTextArea* editor) {
-    if (!editor || path.empty()) return;
-    std::ofstream out(path);
+// Writes the editor's text to `path`; false when the file could not be
+// written (the status bar says so).
+static bool SaveEditorToDisk(const std::string& path, UltraCanvasTextArea* editor) {
+    if (!editor || path.empty()) return false;
+    std::ofstream out(path, std::ios::binary);
     out << editor->GetText();
+    return static_cast<bool>(out);
 }
 
 void UCCoderBoxApplication::SaveCurrentFile() {
     if (activeFilePath.empty()) return;
     auto it = openEditors.find(activeFilePath);
     if (it == openEditors.end() || !it->second.editor) return;
-    SaveEditorToDisk(activeFilePath, it->second.editor.get());
+    if (it->second.isNew) { SaveFileAs(activeFilePath); return; }
+    if (!SaveEditorToDisk(activeFilePath, it->second.editor.get())) {
+        SetStatus("Could not save " + activeFilePath);
+        return;
+    }
     MarkFileSaved(activeFilePath);
     SetStatus("Saved: " + activeFilePath);
 }
 
-void UCCoderBoxApplication::SaveAllFiles() {
-    int saved = 0;
-    // Snapshot the paths first — MarkFileSaved mutates entries while
-    // refreshing visuals, and ranged-for over a std::map mutated by
-    // value-edits is fine, but we want stable iteration regardless.
-    std::vector<std::string> paths;
-    paths.reserve(openEditors.size());
-    for (const auto& [path, info] : openEditors) {
-        if (info.editor) paths.push_back(path);
+void UCCoderBoxApplication::SaveAllFiles(bool includeUntitled) {
+    int saved = 0, failed = 0, untitled = 0;
+    // Snapshot the keys first: Save As renames an untitled buffer's entry.
+    std::vector<std::string> keys;
+    keys.reserve(openEditors.size());
+    for (const auto& [key, info] : openEditors) {
+        if (info.editor) keys.push_back(key);
     }
-    for (const auto& path : paths) {
-        auto it = openEditors.find(path);
+    for (const auto& key : keys) {
+        auto it = openEditors.find(key);
         if (it == openEditors.end() || !it->second.editor) continue;
-        SaveEditorToDisk(path, it->second.editor.get());
-        MarkFileSaved(path);
-        ++saved;
+        if (it->second.isNew) {
+            if (includeUntitled && SaveFileAs(key)) ++saved; else ++untitled;
+            continue;
+        }
+        if (SaveEditorToDisk(key, it->second.editor.get())) {
+            MarkFileSaved(key);
+            ++saved;
+        } else {
+            ++failed;
+        }
     }
-    SetStatus("Saved " + std::to_string(saved) + " file(s)");
+    std::string status = "Saved " + std::to_string(saved) + " file(s)";
+    if (failed)   status += ", " + std::to_string(failed) + " could not be written";
+    if (untitled) status += ", " + std::to_string(untitled) + " untitled not saved";
+    SetStatus(status);
 }
 
 // ===== OUTPUT CONSOLE =====
@@ -837,6 +797,7 @@ void UCCoderBoxApplication::ClearOutput() {
     if (messagesOutput) messagesOutput->Clear();
     if (applicationOutput) applicationOutput->Clear();
     if (debugTabOutput) debugTabOutput->Clear();
+    errorLine_ = -1;
 }
 
 void UCCoderBoxApplication::SetActiveOutputTab(OutputTabType type) {
@@ -1028,6 +989,8 @@ void UCCoderBoxApplication::StartDebugSession() {
     if (!cfg.IsValid()) { SetStatus("Invalid debug configuration"); return; }
 
     if (debugView) debugView->SetState(DebugSessionState::Starting);
+    // The debugger's stack and variables are in the output console.
+    if (!IsShown(CoderBoxCommand::ViewOutputConsole)) SetShown(CoderBoxCommand::ViewOutputConsole, true);
     if (outputConsole && debugTabIndex >= 0) outputConsole->SetActiveTab(debugTabIndex);
     SetStatus("Starting debugger: " + cfg.GetDisplayName());
 
@@ -1417,13 +1380,46 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
             SaveCurrentFile();
             return;
         case CoderBoxCommand::FileSaveAll:
-            SaveAllFiles();
+            SaveAllFiles(/*includeUntitled*/true);
             return;
+        case CoderBoxCommand::FileNewFile:      NewUntitledFile(); return;
+        case CoderBoxCommand::FileNewProject:   NewProject(); return;
+        case CoderBoxCommand::FileSaveAs:
+            if (!activeFilePath.empty()) SaveFileAs(activeFilePath);
+            else SetStatus("No file is open");
+            return;
+        case CoderBoxCommand::FileCloseFile:
+            if (!activeFilePath.empty()) CloseEditor(activeFilePath);
+            else SetStatus("No file is open");
+            return;
+        case CoderBoxCommand::FileCloseProject: CloseProject(); return;
+        case CoderBoxCommand::EditUndo:
+        case CoderBoxCommand::EditRedo:
+        case CoderBoxCommand::EditCut:
+        case CoderBoxCommand::EditCopy:
+        case CoderBoxCommand::EditPaste:
+            RunEditCommand(cmd);
+            return;
+        case CoderBoxCommand::EditGoToLine:     GoToLine(); return;
+        case CoderBoxCommand::ViewProjectTree:
+        case CoderBoxCommand::ViewOutputConsole:
+        case CoderBoxCommand::ViewToolbar:
+        case CoderBoxCommand::ViewStatusBar:
+            SetShown(cmd, !IsShown(cmd));
+            return;
+        case CoderBoxCommand::BuildNextError:     GoToError(+1); return;
+        case CoderBoxCommand::BuildPreviousError: GoToError(-1); return;
+        case CoderBoxCommand::ProjectAddFile:     AddToProject(/*folder*/false); return;
+        case CoderBoxCommand::ProjectAddFolder:   AddToProject(/*folder*/true); return;
+        case CoderBoxCommand::ProjectRemoveFile:  RemoveFromProject(); return;
+        case CoderBoxCommand::ProjectRefresh:     RefreshProjectTree(); return;
+        case CoderBoxCommand::ProjectProperties:  ShowProjectProperties(); return;
+        case CoderBoxCommand::HelpAbout:          ShowAbout(); return;
         case CoderBoxCommand::FileConfiguration:
             ShowConfigDialog();
             return;
         case CoderBoxCommand::FileExit:
-            app.RequestExit();
+            app.RequestExit();   // asks about untitled buffers (onApplicationExitRequest)
             return;
         case CoderBoxCommand::EditFindInEditor:
             // Toolbar Find button — always the main editor bar, regardless of focus.
@@ -1577,9 +1573,11 @@ UCCoderBoxApplication::NavigateToLocation(const std::string& file, int ln, int c
     }
 
     if (!e) return nullptr;
-    e->GoToLine(ln);
+    // The view follows the caret when the editor next paints, once the line
+    // is laid out; scrolling to it from here, before that, landed the view a
+    // character or a line off.
     e->SetCursorPosition(LineColumnIndex{ln - 1, std::max(0, col - 1)});
-    e->EnsureCursorVisible();
+    SetCursorPosition(ln, std::max(1, col));   // the status bar: a caret moved from here reports to no one
     return e;
 }
 
@@ -1937,11 +1935,17 @@ void UCCoderBoxApplication::SaveSession() {
 
     f << "{\n";
     f << "  \"projectRoot\": \"" << esc(projectRootPath) << "\",\n";
+    // Files with a name only: an untitled buffer has nothing to reopen.
     f << "  \"openFiles\": [";
+    int written = 0, savedActive = -1;
     for (size_t i = 0; i < tabFilePaths.size(); ++i) {
-        if (i) f << ", ";
+        auto it = openEditors.find(tabFilePaths[i]);
+        if (it != openEditors.end() && it->second.isNew) continue;
+        if (static_cast<int>(i) == activeIdx) savedActive = written;
+        if (written++) f << ", ";
         f << "\"" << esc(tabFilePaths[i]) << "\"";
     }
+    activeIdx = savedActive;
     f << "],\n";
     f << "  \"activeTabIndex\": " << activeIdx << "\n";
     f << "}\n";

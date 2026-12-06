@@ -125,6 +125,12 @@ struct CoderBoxConfig {
     // 1 = Variable Groups (partition into Current Line / Block / Function).
     int debuggerVariablesGrouping = 0;  // default: Flat
 
+    // View menu: which parts of the window show.
+    bool showProjectTree = true;
+    bool showOutputConsole = true;
+    bool showToolbar = true;
+    bool showStatusBar = true;
+
     // Appearance: the look View > Theme chose - "system" (follow the
     // desktop's light or dark), "light" or "dark".
     std::string uiTheme = "system";
@@ -327,6 +333,16 @@ public:
      */
     void Clean();
     
+    /**
+     * @brief Configure the active CMake project (cmake -S -B), on the build worker
+     */
+    bool CMakeConfigure();   // false: no CMake project (onError says so)
+
+    /**
+     * @brief Build every target of the active CMake project
+     */
+    bool CMakeBuildAll();    // false: no CMake project (onError says so)
+
     /**
      * @brief Build and run the active project
      */

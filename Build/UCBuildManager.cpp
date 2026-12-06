@@ -307,7 +307,31 @@ void UCBuildManager::CMakeConfigure(std::shared_ptr<UCCoderBoxProject> project) 
     }
 }
 
-void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target) {
+void UCBuildManager::QueueCMakeConfigure(std::shared_ptr<UCCoderBoxProject> project) {
+    if (!project || !project->cmake.enabled) return;
+    BuildQueueItem item;
+    item.action = BuildQueueItem::Action::CMakeConfigure;
+    item.project = project;
+    item.job.projectPath = project->projectFilePath;
+    item.priority = 10;
+    item.queuedTime = std::chrono::steady_clock::now();
+    QueueBuild(item);
+}
+
+void UCBuildManager::QueueCMakeBuildAll(std::shared_ptr<UCCoderBoxProject> project) {
+    if (!project || !project->cmake.enabled) return;
+    BuildQueueItem item;
+    item.action = BuildQueueItem::Action::CMakeBuildAll;
+    item.project = project;
+    item.job.projectPath = project->projectFilePath;
+    item.job.configuration = project->GetActiveConfiguration();
+    item.priority = 10;
+    item.queuedTime = std::chrono::steady_clock::now();
+    QueueBuild(item);
+}
+
+void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target,
+                                bool allTargets) {
     if (!project || !project->cmake.enabled) return;
     
     SetState(BuildState::Compiling);
@@ -315,7 +339,8 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
     cancelRequested = false;
     currentProject = project;
     
-    std::string targetName = target.empty() ? project->cmake.activeTarget : target;
+    std::string targetName = allTargets ? std::string()
+                           : target.empty() ? project->cmake.activeTarget : target;
     
     if (onBuildStart) {
         onBuildStart(project->name + (targetName.empty() ? "" : " (" + targetName + ")"));
@@ -427,6 +452,12 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     cancelRequested = false;
     currentProject = item.project;
     
+    // CMake Configure on its own: CMakeConfigure reports like a build.
+    if (item.action == BuildQueueItem::Action::CMakeConfigure) {
+        CMakeConfigure(item.project);
+        return;
+    }
+
     // Use CMake build if enabled
     if (item.project->cmake.enabled && !item.job.IsSingleFileBuild()) {
         // Auto-configure if the build directory hasn't been initialized yet.
@@ -447,7 +478,8 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
                 return;
             }
         }
-        CMakeBuild(item.project, item.project->cmake.activeTarget);
+        CMakeBuild(item.project, item.project->cmake.activeTarget,
+                   item.action == BuildQueueItem::Action::CMakeBuildAll);
         return;
     }
     
