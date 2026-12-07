@@ -85,6 +85,7 @@ void UCBuildManager::Shutdown() {
     // Request shutdown
     shutdownRequested = true;
     cancelRequested = true;
+    buildStopper.Stop();
     
     // Wake up worker thread
     {
@@ -222,6 +223,7 @@ void UCBuildManager::ProcessAndEmitLine(const std::string& line) {
 void UCBuildManager::CancelBuild() {
     if (buildInProgress) {
         cancelRequested = true;
+        buildStopper.Stop();   // the cmake run in progress ends now
         SetState(BuildState::Cancelling);
     }
 }
@@ -272,7 +274,9 @@ BuildResult UCBuildManager::CMakeConfigureInternal(std::shared_ptr<UCCoderBoxPro
         project->rootDirectory,
         [this](const std::string& line) {
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
 
     result.exitCode = exitCode;
@@ -337,6 +341,7 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
     SetState(BuildState::Compiling);
     buildInProgress = true;
     cancelRequested = false;
+    buildStopper.Reset();
     currentProject = project;
     
     std::string targetName = allTargets ? std::string()
@@ -374,7 +379,9 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
         [this](const std::string& line) {
             if (cancelRequested) return;
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
     
     auto endTime = std::chrono::steady_clock::now();
@@ -439,7 +446,9 @@ void UCBuildManager::CMakeClean(std::shared_ptr<UCCoderBoxProject> project) {
         project->rootDirectory,
         [this](const std::string& line) {
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
 
     SetState(BuildState::Finished);
@@ -450,6 +459,7 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     
     buildInProgress = true;
     cancelRequested = false;
+    buildStopper.Reset();
     currentProject = item.project;
     
     // CMake Configure on its own: CMakeConfigure reports like a build.
@@ -663,14 +673,46 @@ void UCBuildManager::QueueBuild(const BuildQueueItem& item) {
 // PROCESS UTILITIES
 // ============================================================================
 
-#ifdef _WIN32
-
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback
+) {
+    return ExecuteProcess(command, args, workDir, std::move(outputCallback), std::move(errorCallback), nullptr);
+}
+
+void ProcessStopper::Detach() {
+    std::lock_guard<std::mutex> lock(mutex);
+#ifdef _WIN32
+    process = nullptr;
+#else
+    pid = -1;
+#endif
+}
+
+#ifdef _WIN32
+
+void ProcessStopper::Attach(void* processHandle) {
+    std::lock_guard<std::mutex> lock(mutex);
+    process = processHandle;
+    if (stopRequested && process) TerminateProcess(static_cast<HANDLE>(process), 1);
+}
+
+void ProcessStopper::Stop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    stopRequested = true;
+    if (process) TerminateProcess(static_cast<HANDLE>(process), 1);
+}
+
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper
 ) {
     // Build command line
     std::string cmdLine = command;
@@ -730,6 +772,8 @@ int ExecuteProcess(
         CloseHandle(hStdErrRead);
         return -1;
     }
+    // Terminating the process closes its pipes, which ends the reads below.
+    if (stopper) stopper->Attach(pi.hProcess);
     
     // Read output
     char buffer[4096];
@@ -782,6 +826,7 @@ int ExecuteProcess(
     
     DWORD exitCode;
     GetExitCodeProcess(pi.hProcess, &exitCode);
+    if (stopper) stopper->Detach();
     
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
@@ -852,12 +897,26 @@ void SetEnvVar(const std::string& name, const std::string& value) {
 
 #else  // POSIX
 
+void ProcessStopper::Attach(int processId) {
+    std::lock_guard<std::mutex> lock(mutex);
+    pid = processId;
+    if (stopRequested && pid > 0) kill(-pid, SIGTERM);
+}
+
+void ProcessStopper::Stop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    stopRequested = true;
+    // The child leads its own process group: what it started ends with it.
+    if (pid > 0) kill(-pid, SIGTERM);
+}
+
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper
 ) {
     int pipeOut[2];
     int pipeErr[2];
@@ -877,7 +936,10 @@ int ExecuteProcess(
     }
     
     if (pid == 0) {
-        // Child process
+        // Child process. With a stopper it leads a process group of its own,
+        // so Stop ends what it starts as well (a shell's commands, make's
+        // compilers).
+        if (stopper) setpgid(0, 0);
         close(pipeOut[0]);
         close(pipeErr[0]);
         
@@ -908,6 +970,11 @@ int ExecuteProcess(
     // Parent process
     close(pipeOut[1]);
     close(pipeErr[1]);
+    if (stopper) {
+        setpgid(pid, pid);   // the child does it too; whichever runs first
+        stopper->Attach(pid);
+    }
+    std::chrono::steady_clock::time_point stopAsked{};
     
     // Read output
     char buffer[4096];
@@ -934,6 +1001,16 @@ int ExecuteProcess(
         tv.tv_usec = 100000;  // 100ms timeout
         
         int ret = select(maxfd, &readfds, NULL, NULL, &tv);
+
+        // Stopped and not gone two seconds after SIGTERM: SIGKILL.
+        if (stopper && stopper->StopRequested()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (stopAsked == std::chrono::steady_clock::time_point{}) {
+                stopAsked = now;
+            } else if (now - stopAsked > std::chrono::seconds(2)) {
+                kill(-pid, SIGKILL);
+            }
+        }
         
         if (ret > 0) {
             if (outOpen && FD_ISSET(pipeOut[0], &readfds)) {
@@ -986,11 +1063,28 @@ int ExecuteProcess(
     close(pipeOut[0]);
     close(pipeErr[0]);
     
-    int status;
-    waitpid(pid, &status, 0);
+    int status = 0;
+    if (stopper) {
+        // A program can close its output and run on: keep the stop working
+        // until it has gone.
+        while (waitpid(pid, &status, WNOHANG) == 0) {
+            if (stopper->StopRequested()) {
+                const auto now = std::chrono::steady_clock::now();
+                if (stopAsked == std::chrono::steady_clock::time_point{}) stopAsked = now;
+                else if (now - stopAsked > std::chrono::seconds(2)) kill(-pid, SIGKILL);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        stopper->Detach();
+    } else {
+        waitpid(pid, &status, 0);
+    }
     
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);   // as a shell reports it: 143 for SIGTERM
     }
     
     return -1;

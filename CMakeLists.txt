@@ -377,6 +377,15 @@ add_executable(CoderBox
     ${CODERBOX_ALL_HEADERS}
 )
 
+# Undo / Redo's history menu needs the text area's named undo steps
+# (UltraCanvasTextArea::GetUndoSteps); with an UltraCanvas older than them the
+# toolbar's buttons have no right-click menu.
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/UltraCanvas/include/UltraCanvasTextArea.h
+     _coderbox_undo_steps REGEX "GetUndoSteps")
+if(_coderbox_undo_steps)
+    target_compile_definitions(CoderBox PRIVATE CODERBOX_HAS_UNDO_STEPS)
+endif()
+
 # Include directories (CoderBox's own headers; UltraCanvas include path is
 # propagated via the UltraCanvas target's PUBLIC interface).
 target_include_directories(CoderBox PRIVATE

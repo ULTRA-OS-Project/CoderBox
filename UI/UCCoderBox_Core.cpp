@@ -368,6 +368,16 @@ void UCCoderBoxApplication::CreateToolbar() {
              {"find",     withKeys("Find in File", CoderBoxCommand::EditFind)}}) {
         if (auto w = toolbar->GetWidget(id)) w->SetTooltip(tip);
     }
+    // Right-click on Undo / Redo lists the steps they would take.
+    for (const auto& [id, redo] : {std::pair<const char*, bool>{"undo", false}, {"redo", true}}) {
+        if (auto button = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget(id))) {
+            std::weak_ptr<UltraCanvasUIElement> weak = button;
+            const bool isRedo = redo;
+            button->onContextMenu = [this, weak, isRedo](int, int) {
+                if (auto b = weak.lock()) ShowUndoHistoryMenu(isRedo, b);
+            };
+        }
+    }
     if (auto caption = std::dynamic_pointer_cast<UltraCanvasLabel>(toolbar->GetWidget("target_caption")))
         caption->SetThemeVariant(LabelVariant::Muted);
     ApplyCoderBoxToolbarLook(*toolbar);

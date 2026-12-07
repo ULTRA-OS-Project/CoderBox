@@ -456,8 +456,8 @@ private:
     
     BuildResult lastBuildResult;
 
-    // Running process handle
-    void* runningProcess = nullptr;
+    // Ends the program Run started (Build > Stop); a new one for each run.
+    std::shared_ptr<ProcessStopper> runStopper;
 
     // BuildAndRun() sets this; the onBuildComplete handler consumes it and
     // chains Run() on success.

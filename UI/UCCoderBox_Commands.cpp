@@ -396,6 +396,89 @@ void UCCoderBoxApplication::RunEditCommand(CoderBoxCommand cmd) {
     area->SetFocus(true);
 }
 
+// ===== EDIT: UNDO HISTORY =====
+
+// The text area Undo / Redo act on: the focused one that can be edited,
+// else the editor in front. A text field has no named steps.
+UltraCanvasTextArea* UCCoderBoxApplication::UndoTarget() const {
+    UltraCanvasUIElement* focused = mainWindow ? mainWindow->GetFocusedElement() : nullptr;
+    if (auto* area = dynamic_cast<UltraCanvasTextArea*>(focused); area && !area->IsReadOnly()) return area;
+    return ActiveEditor().get();
+}
+
+#ifdef CODERBOX_HAS_UNDO_STEPS
+namespace {
+// A step's text as a menu shows it: in quotes, line ends and tabs visible.
+std::string QuotedEditText(const std::string& text) {
+    std::string shown;
+    for (char c : text) {
+        if (c == '\n') shown += "\u21B5";        // ↵
+        else if (c == '\t') shown += "\u21E5";   // ⇥
+        else if (c != '\r') shown += c;
+    }
+    return "\u201C" + shown + "\u201D";
+}
+
+std::string DescribeEditStep(const TextEditStep& step) {
+    const std::string text = step.text.empty() ? std::string() : " " + QuotedEditText(step.text);
+    switch (step.kind) {
+        case TextEditKind::Typing:     return "Typing" + text;
+        case TextEditKind::Delete:     return "Delete" + text;
+        case TextEditKind::Paste:      return "Paste" + text;
+        case TextEditKind::Cut:        return "Cut" + text;
+        case TextEditKind::Replace:    return "Replace" + text + " with " + QuotedEditText(step.replacement);
+        case TextEditKind::ReplaceAll: return "Replace All" + text + " with " + QuotedEditText(step.replacement);
+        case TextEditKind::Indent:     return "Indent";
+        case TextEditKind::Outdent:    return "Outdent";
+        case TextEditKind::Edit:       break;
+    }
+    return "Edit" + text;
+}
+} // namespace
+
+void UCCoderBoxApplication::ShowUndoHistoryMenu(bool redo, const std::shared_ptr<UltraCanvasUIElement>& button) {
+    if (!mainWindow || !button) return;
+    const size_t shownSteps = 25;
+    UltraCanvasTextArea* area = UndoTarget();
+    std::vector<TextEditStep> steps;
+    if (area && !area->IsReadOnly())
+        steps = redo ? area->GetRedoSteps(shownSteps) : area->GetUndoSteps(shownSteps);
+
+    undoHistoryMenu_ = std::make_shared<UltraCanvasMenu>("undo_history_menu", 0, 0, 0, 0);
+    undoHistoryMenu_->SetMenuType(MenuType::PopupMenu);
+    if (menuBar) undoHistoryMenu_->SetStyle(menuBar->GetStyle());   // the menus' look, dark theme included
+
+    if (steps.empty()) {
+        MenuItemData none = MenuItemData::Action(redo ? "Nothing to redo" : "Nothing to undo", [] {});
+        none.enabled = false;
+        undoHistoryMenu_->AddItem(none);
+    }
+    // Choosing the n-th entry takes back (does again) it and every one above.
+    // The area is looked up again then: the editor may have closed meanwhile.
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const int count = static_cast<int>(i) + 1;
+        undoHistoryMenu_->AddItem(MenuItemData::Action(DescribeEditStep(steps[i]),
+            [this, redo, count] {
+                PostToUIThread([this, redo, count] {
+                    UltraCanvasTextArea* target = UndoTarget();
+                    if (!target || target->IsReadOnly()) return;
+                    if (redo) target->Redo(count); else target->Undo(count);
+                    target->SetFocus(true);
+                    SetStatus(std::string(redo ? "Redid " : "Undid ") + std::to_string(count) +
+                              (count == 1 ? " step" : " steps"));
+                });
+            }));
+    }
+
+    const Rect2Di anchor(static_cast<int>(button->GetXInWindow()), static_cast<int>(button->GetYInWindow()),
+                         static_cast<int>(button->GetWidth()), static_cast<int>(button->GetHeight()));
+    PopupElementSettings settings;
+    undoHistoryMenu_->OpenMenuAnchored(anchor, *mainWindow, settings);
+}
+#else
+void UCCoderBoxApplication::ShowUndoHistoryMenu(bool, const std::shared_ptr<UltraCanvasUIElement>&) {}
+#endif // CODERBOX_HAS_UNDO_STEPS
+
 // Whether a command can do anything now; the menus grey out those that
 // cannot (they are built as each opens). A shortcut for one still runs it,
 // and its handler says in the status bar why nothing happened.

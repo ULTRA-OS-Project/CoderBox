@@ -207,6 +207,10 @@ private:
     void CloseProject();
     void RunEditCommand(CoderBoxCommand cmd);  // Undo ... Paste on the focused text
     bool CanRun(CoderBoxCommand cmd) const;    // false: a menu shows it greyed out
+    // Right-click on the toolbar's Undo / Redo: the steps, newest first, each
+    // named by what it changed; choosing one undoes (redoes) up to it.
+    void ShowUndoHistoryMenu(bool redo, const std::shared_ptr<UltraCanvasUIElement>& button);
+    UltraCanvasTextArea* UndoTarget() const;   // the text Undo / Redo act on
     void GoToLine();
     bool IsShown(CoderBoxCommand viewCommand) const;
     void SetShown(CoderBoxCommand viewCommand, bool show);
@@ -320,7 +324,8 @@ private:
     UltraCanvasApplication app;
     std::shared_ptr<UltraCanvasWindow> mainWindow;
     std::shared_ptr<UltraCanvasMenu> menuBar;
-    std::shared_ptr<UltraCanvasMenu> editorMenu_;   // right-click menu of the editor
+    std::shared_ptr<UltraCanvasMenu> editorMenu_;
+    std::shared_ptr<UltraCanvasMenu> undoHistoryMenu_;   // right-click on Undo / Redo   // right-click menu of the editor
     std::shared_ptr<UltraCanvasToolbar> toolbar;
     std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles Debug<->Stop (icon, tooltip)
     bool debugSessionLive_ = false;                   // the Debug button shows Stop

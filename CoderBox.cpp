@@ -545,25 +545,23 @@ void CoderBox::Run() {
         workDir = (slash == std::string::npos) ? std::string(".") : binPath.substr(0, slash);
     }
 
-    std::thread([this, binPath, workDir]() {
+    auto stopper = std::make_shared<ProcessStopper>();
+    runStopper = stopper;
+    std::thread([this, binPath, workDir, stopper]() {
         auto lineCb = [this](const std::string& line) {
             if (onRunOutput) onRunOutput(line + "\n");
         };
-        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb);
+        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb, stopper.get());
+        if (stopper->StopRequested() && onRunOutput) onRunOutput("\n[Stopped]");
         if (onRunComplete) onRunComplete(exitCode);
         SetState(CoderBoxState::Ready);
     }).detach();
 }
 
 void CoderBox::Stop() {
-    if (runningProcess) {
-        // Kill running process (platform-specific)
-        runningProcess = nullptr;
-    }
-    
-    if (currentState == CoderBoxState::Running) {
-        SetState(CoderBoxState::Ready);
-    }
+    // Ends the program; its run thread reports the exit (onRunComplete) and
+    // sets the state back to Ready once it has gone.
+    if (runStopper) runStopper->Stop();
 }
 
 void CoderBox::CancelBuild() {

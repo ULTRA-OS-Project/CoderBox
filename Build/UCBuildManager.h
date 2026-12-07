@@ -31,6 +31,44 @@ int ExecuteProcess(
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback);
 
+// Lets another thread end a process ExecuteProcess started: Build > Stop for a
+// running program or a build. Stop() ends the process (POSIX: its whole
+// process group, SIGTERM and SIGKILL two seconds later; Windows:
+// TerminateProcess); one asked to stop before it started is ended as it
+// starts. One stopper per run.
+class ProcessStopper {
+public:
+    void Stop();
+    bool StopRequested() const { return stopRequested.load(); }
+    void Reset() { stopRequested = false; }   // before the next run
+
+    // ExecuteProcess's side: the process it started, and when it ended.
+#ifdef _WIN32
+    void Attach(void* processHandle);
+#else
+    void Attach(int processId);
+#endif
+    void Detach();
+
+private:
+    std::mutex mutex;
+    std::atomic<bool> stopRequested{false};
+#ifdef _WIN32
+    void* process = nullptr;
+#else
+    int pid = -1;
+#endif
+};
+
+// ExecuteProcess that a ProcessStopper can end (nullptr: like the one above).
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper);
+
 // ============================================================================
 // BUILD STATE
 // ============================================================================
@@ -398,6 +436,7 @@ private:
     
     std::atomic<bool> buildInProgress{false};
     std::atomic<bool> cancelRequested{false};
+    ProcessStopper buildStopper;   // ends the cmake run Cancel asks to stop
     std::atomic<bool> shutdownRequested{false};
     std::atomic<BuildState> currentState{BuildState::Idle};
     std::atomic<float> buildProgress{0.0f};
