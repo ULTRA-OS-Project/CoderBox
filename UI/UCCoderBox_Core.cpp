@@ -203,15 +203,22 @@ void UCCoderBoxApplication::CreateMenuBar() {
     mainWindow->AddChild(menuBar);
 }
 
-// The menu bar's menus, built again when the look changes (the icons for it,
-// the Theme choice ticked).
+// The menu bar's menus. Each is built as it opens, so what can't apply then
+// is greyed out (CanRun), View's ticks are current and the icons are the
+// look's; built again here when the look changes.
 void UCCoderBoxApplication::PopulateMenuBar() {
     if (!menuBar) return;
     menuBar->Clear();
 
-    // Run once the menu has closed: a command that opens a dialog would
-    // otherwise show it over the still-open menu.
-    auto cmd = [this](CoderBoxCommand c) { return [this, c]() { PostToUIThread([this, c] { DispatchCommand(c); }); }; };
+    // A command's entry: its shortcut from kMenuShortcuts, greyed out when it
+    // can't apply. It runs once the menu has closed: a command that opens a
+    // dialog would otherwise show it over the still-open menu.
+    auto item = [this](const char* label, CoderBoxCommand c, const char* icon) {
+        MenuItemData d = MenuItemData::ActionWithShortcut(label, KeysFor(c), IconPath(icon),
+            [this, c]() { PostToUIThread([this, c] { DispatchCommand(c); }); });
+        d.enabled = CanRun(c);
+        return d;
+    };
     // A part of the window that View shows or hides, ticked while it shows.
     auto viewToggle = [this](const char* label, const char* icon, CoderBoxCommand c) {
         MenuItemData d = MenuItemData::Checkbox(label, IsShown(c), [this, c](bool on) { SetShown(c, on); });
@@ -219,57 +226,45 @@ void UCCoderBoxApplication::PopulateMenuBar() {
         d.closesMenu = true;
         return d;
     };
+    using C = CoderBoxCommand;
 
-    // File
-    menuBar->AddItem(MenuItemData::Submenu("File", {
-        MenuItemData::ActionWithShortcut("New File",        KeysFor(CoderBoxCommand::FileNewFile),       IconPath("add-document.svg"),
-                                         cmd(CoderBoxCommand::FileNewFile)),
-        MenuItemData::ActionWithShortcut("New Project...",  KeysFor(CoderBoxCommand::FileNewProject), IconPath("new-project.svg"),
-                                         cmd(CoderBoxCommand::FileNewProject)),
+    menuBar->AddItem(MenuItemData::Submenu("File", [item]() -> std::vector<MenuItemData> { return {
+        item("New File",         C::FileNewFile,       "add-document.svg"),
+        item("New Project...",   C::FileNewProject,    "new-project.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Open File...",    KeysFor(CoderBoxCommand::FileOpen),       IconPath("folder-open.svg"),
-                                         cmd(CoderBoxCommand::FileOpen)),
-        MenuItemData::ActionWithShortcut("Open Folder...",  KeysFor(CoderBoxCommand::FileOpenProject),IconPath("folder-open.svg"),
-                                         cmd(CoderBoxCommand::FileOpenProject)),
+        item("Open File...",     C::FileOpen,          "folder-open.svg"),
+        item("Open Folder...",   C::FileOpenProject,   "folder-open.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Save",            KeysFor(CoderBoxCommand::FileSave),       IconPath("save.svg"),
-                                         cmd(CoderBoxCommand::FileSave)),
-        MenuItemData::ActionWithShortcut("Save As...",      KeysFor(CoderBoxCommand::FileSaveAs), IconPath("save.svg"),
-                                         cmd(CoderBoxCommand::FileSaveAs)),
-        MenuItemData::Action            ("Save All", IconPath("save.svg"),
-                                         cmd(CoderBoxCommand::FileSaveAll)),
+        item("Save",             C::FileSave,          "save.svg"),
+        item("Save As...",       C::FileSaveAs,        "save.svg"),
+        item("Save All",         C::FileSaveAll,       "save.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Close File",      KeysFor(CoderBoxCommand::FileCloseFile),       IconPath("close_tab.svg"),
-                                         cmd(CoderBoxCommand::FileCloseFile)),
-        MenuItemData::Action            ("Close Project",  IconPath("close-folder.svg"), cmd(CoderBoxCommand::FileCloseProject)),
+        item("Close File",       C::FileCloseFile,     "close_tab.svg"),
+        item("Close Project",    C::FileCloseProject,  "close-folder.svg"),
         MenuItemData::Separator(),
-        MenuItemData::Action            ("Configuration...", IconPath("settings-sliders.svg"),
-                                         cmd(CoderBoxCommand::FileConfiguration)),
+        item("Configuration...", C::FileConfiguration, "settings-sliders.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Exit",            KeysFor(CoderBoxCommand::FileExit),       IconPath("exit.svg"),
-                                         cmd(CoderBoxCommand::FileExit)),
-    }));
+        item("Exit",             C::FileExit,          "exit.svg"),
+    }; }));
 
-    // Edit
-    menuBar->AddItem(MenuItemData::Submenu("Edit", {
-        MenuItemData::ActionWithShortcut("Undo",  KeysFor(CoderBoxCommand::EditUndo),       IconPath("undo.svg"), cmd(CoderBoxCommand::EditUndo)),
-        MenuItemData::ActionWithShortcut("Redo",  KeysFor(CoderBoxCommand::EditRedo),       IconPath("redo.svg"), cmd(CoderBoxCommand::EditRedo)),
+    menuBar->AddItem(MenuItemData::Submenu("Edit", [item]() -> std::vector<MenuItemData> { return {
+        item("Undo",          C::EditUndo,     "undo.svg"),
+        item("Redo",          C::EditRedo,     "redo.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Cut",   KeysFor(CoderBoxCommand::EditCut),       IconPath("scissors.svg"), cmd(CoderBoxCommand::EditCut)),
-        MenuItemData::ActionWithShortcut("Copy",  KeysFor(CoderBoxCommand::EditCopy),       IconPath("copy.svg"), cmd(CoderBoxCommand::EditCopy)),
-        MenuItemData::ActionWithShortcut("Paste", KeysFor(CoderBoxCommand::EditPaste),       IconPath("paste.svg"), cmd(CoderBoxCommand::EditPaste)),
+        item("Cut",           C::EditCut,      "scissors.svg"),
+        item("Copy",          C::EditCopy,     "copy.svg"),
+        item("Paste",         C::EditPaste,    "paste.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Find...",       KeysFor(CoderBoxCommand::EditFind), IconPath("search.svg"), cmd(CoderBoxCommand::EditFind)),
-        MenuItemData::ActionWithShortcut("Replace...",    KeysFor(CoderBoxCommand::EditReplace), IconPath("replace.svg"), cmd(CoderBoxCommand::EditReplace)),
-        MenuItemData::ActionWithShortcut("Go to Line...", KeysFor(CoderBoxCommand::EditGoToLine), IconPath("gotoline.svg"), cmd(CoderBoxCommand::EditGoToLine)),
-    }));
+        item("Find...",       C::EditFind,     "search.svg"),
+        item("Replace...",    C::EditReplace,  "replace.svg"),
+        item("Go to Line...", C::EditGoToLine, "gotoline.svg"),
+    }; }));
 
-    // View
-    menuBar->AddItem(MenuItemData::Submenu("View", {
-        viewToggle("Project Tree",   "list-tree.svg", CoderBoxCommand::ViewProjectTree),
-        viewToggle("Output Console", "console.svg",   CoderBoxCommand::ViewOutputConsole),
-        viewToggle("Toolbar",        "toolbar.svg",   CoderBoxCommand::ViewToolbar),
-        viewToggle("Status Bar",     "statusbar.svg", CoderBoxCommand::ViewStatusBar),
+    menuBar->AddItem(MenuItemData::Submenu("View", [this, viewToggle]() -> std::vector<MenuItemData> { return {
+        viewToggle("Project Tree",   "list-tree.svg", C::ViewProjectTree),
+        viewToggle("Output Console", "console.svg",   C::ViewOutputConsole),
+        viewToggle("Toolbar",        "toolbar.svg",   C::ViewToolbar),
+        viewToggle("Status Bar",     "statusbar.svg", C::ViewStatusBar),
         MenuItemData::Separator(),
         MenuItemData::Submenu("Theme", {
             MenuItemData::Radio("Follow System", 1, look_ == CoderBoxLook::System,
@@ -279,50 +274,37 @@ void UCCoderBoxApplication::PopulateMenuBar() {
             MenuItemData::Radio("Dark",          1, look_ == CoderBoxLook::Dark,
                                 [this] { SetLook(CoderBoxLook::Dark); }),
         }),
-    }));
+    }; }));
 
-    // Build
-    menuBar->AddItem(MenuItemData::Submenu("Build", {
-        MenuItemData::ActionWithShortcut("Build",         KeysFor(CoderBoxCommand::BuildBuild),       IconPath("build.svg"),
-                                         cmd(CoderBoxCommand::BuildBuild)),
-        MenuItemData::ActionWithShortcut("Rebuild",       KeysFor(CoderBoxCommand::BuildRebuild), IconPath("rebuild.svg"),
-                                         cmd(CoderBoxCommand::BuildRebuild)),
-        MenuItemData::Action            ("Clean",                         IconPath("clean.svg"),
-                                         cmd(CoderBoxCommand::BuildClean)),
+    menuBar->AddItem(MenuItemData::Submenu("Build", [item]() -> std::vector<MenuItemData> { return {
+        item("Build",           C::BuildBuild,          "build.svg"),
+        item("Rebuild",         C::BuildRebuild,        "rebuild.svg"),
+        item("Clean",           C::BuildClean,          "clean.svg"),
         MenuItemData::Separator(),
-        MenuItemData::Action            ("Run",                           IconPath("run.svg"),
-                                         cmd(CoderBoxCommand::BuildRunOnly)),
-        MenuItemData::ActionWithShortcut("Build & Run",   KeysFor(CoderBoxCommand::BuildRun),      IconPath("build-run.svg"),
-                                         cmd(CoderBoxCommand::BuildRun)),
-        MenuItemData::ActionWithShortcut("Debug",         KeysFor(CoderBoxCommand::BuildDebug),     IconPath("debug.svg"),
-                                         cmd(CoderBoxCommand::BuildDebug)),
-        MenuItemData::ActionWithShortcut("Stop",          KeysFor(CoderBoxCommand::BuildStop),     IconPath("stop.svg"),
-                                         cmd(CoderBoxCommand::BuildStop)),
+        item("Run",             C::BuildRunOnly,        "run.svg"),
+        item("Build & Run",     C::BuildRun,            "build-run.svg"),
+        item("Debug",           C::BuildDebug,          "debug.svg"),
+        item("Stop",            C::BuildStop,           "stop.svg"),
         MenuItemData::Separator(),
-        MenuItemData::ActionWithShortcut("Next Error",     KeysFor(CoderBoxCommand::BuildNextError),          IconPath("error-next.svg"),
-                                         cmd(CoderBoxCommand::BuildNextError)),
-        MenuItemData::ActionWithShortcut("Previous Error", KeysFor(CoderBoxCommand::BuildPreviousError),    IconPath("error-previous.svg"),
-                                         cmd(CoderBoxCommand::BuildPreviousError)),
+        item("Next Error",      C::BuildNextError,      "error-next.svg"),
+        item("Previous Error",  C::BuildPreviousError,  "error-previous.svg"),
         MenuItemData::Separator(),
-        MenuItemData::Action("CMake Configure", IconPath("cog.svg"),   cmd(CoderBoxCommand::BuildCMakeConfigure)),
-        MenuItemData::Action("CMake Build",     IconPath("build.svg"), cmd(CoderBoxCommand::BuildCMakeBuild)),
-    }));
+        item("CMake Configure", C::BuildCMakeConfigure, "cog.svg"),
+        item("CMake Build",     C::BuildCMakeBuild,     "build.svg"),
+    }; }));
 
-    // Project
-    menuBar->AddItem(MenuItemData::Submenu("Project", {
-        MenuItemData::Action("Add File...",   IconPath("add-document.svg"),    cmd(CoderBoxCommand::ProjectAddFile)),
-        MenuItemData::Action("Add Folder...", IconPath("add-folder.svg"),      cmd(CoderBoxCommand::ProjectAddFolder)),
-        MenuItemData::Action("Remove File",   IconPath("remove-document.svg"), cmd(CoderBoxCommand::ProjectRemoveFile)),
+    menuBar->AddItem(MenuItemData::Submenu("Project", [item]() -> std::vector<MenuItemData> { return {
+        item("Add File...",   C::ProjectAddFile,    "add-document.svg"),
+        item("Add Folder...", C::ProjectAddFolder,  "add-folder.svg"),
+        item("Remove File",   C::ProjectRemoveFile, "remove-document.svg"),
         MenuItemData::Separator(),
-        MenuItemData::Action("Refresh",       IconPath("refresh.svg"),         cmd(CoderBoxCommand::ProjectRefresh)),
-        MenuItemData::Action("Properties...", IconPath("properties.svg"),      cmd(CoderBoxCommand::ProjectProperties)),
-    }));
+        item("Refresh",       C::ProjectRefresh,    "refresh.svg"),
+        item("Properties...", C::ProjectProperties, "properties.svg"),
+    }; }));
 
-    // Help
-    menuBar->AddItem(MenuItemData::Submenu("Help", {
-        MenuItemData::Action("About CoderBox", IconPath("info.svg"), cmd(CoderBoxCommand::HelpAbout)),
-    }));
-
+    menuBar->AddItem(MenuItemData::Submenu("Help", [item]() -> std::vector<MenuItemData> { return {
+        item("About CoderBox", C::HelpAbout, "info.svg"),
+    }; }));
 }
 
 // ===== TOOLBAR =====

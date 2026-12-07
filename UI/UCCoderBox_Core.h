@@ -29,6 +29,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
+class UltraCanvasGoToLineDialog;   // UltraCanvasGoToLineDialog.h, where the library has it
 namespace CoderBox {
 
 class UCCoderBoxProject;
@@ -205,6 +206,7 @@ private:
     void NewProject();
     void CloseProject();
     void RunEditCommand(CoderBoxCommand cmd);  // Undo ... Paste on the focused text
+    bool CanRun(CoderBoxCommand cmd) const;    // false: a menu shows it greyed out
     void GoToLine();
     bool IsShown(CoderBoxCommand viewCommand) const;
     void SetShown(CoderBoxCommand viewCommand, bool show);
@@ -370,6 +372,8 @@ private:
     // Configuration dialog (kept alive across opens; also owned by DialogManager
     // while shown).
     std::shared_ptr<UCConfigDialog> configDialog_;
+    // Edit > Go to Line (kept alive while it shows).
+    std::shared_ptr<UltraCanvasGoToLineDialog> goToLineDialog_;
 };
 
 // Factory

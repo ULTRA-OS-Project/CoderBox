@@ -11,6 +11,12 @@
 #include "UltraCanvasNativeDialogs.h"
 #include "UltraCanvasTextInput.h"
 #include "UltraCanvasTrash.h"
+// Go to Line in a window of CoderBox's own where the library has the dialog;
+// the system's input box with an UltraCanvas that predates it.
+#if __has_include("UltraCanvasGoToLineDialog.h")
+#include "UltraCanvasGoToLineDialog.h"
+#define CODERBOX_HAS_GOTOLINE_DIALOG 1
+#endif
 #include "../Project/UCCoderBoxProject.h"
 #include "../CoderBox.h"
 #ifdef CODERBOX_DEBUGGER_ENABLED
@@ -390,6 +396,115 @@ void UCCoderBoxApplication::RunEditCommand(CoderBoxCommand cmd) {
     area->SetFocus(true);
 }
 
+// Whether a command can do anything now; the menus grey out those that
+// cannot (they are built as each opens). A shortcut for one still runs it,
+// and its handler says in the status bar why nothing happened.
+bool UCCoderBoxApplication::CanRun(CoderBoxCommand cmd) const {
+    CoderBox& box = GetCoderBox();
+    const auto project = box.GetActiveProject();
+    const bool building = box.IsBuildInProgress();
+    const bool running = box.GetState() == CoderBoxState::Running;
+    bool debugging = false;
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    debugging = GetDebugManager().IsDebugging();
+#endif
+    const bool idle = !building && !debugging;
+
+    switch (cmd) {
+        case CoderBoxCommand::FileSave:
+        case CoderBoxCommand::FileSaveAs:
+        case CoderBoxCommand::FileCloseFile:
+        case CoderBoxCommand::EditReplace:
+        case CoderBoxCommand::EditGoToLine:
+            return ActiveEditor() != nullptr;
+        case CoderBoxCommand::FileSaveAll:
+            return std::any_of(openEditors.begin(), openEditors.end(),
+                               [](const auto& e) { return e.second.isModified; });
+        case CoderBoxCommand::FileCloseProject:
+            return !projectRootPath.empty() || project != nullptr;
+
+        case CoderBoxCommand::EditUndo:
+        case CoderBoxCommand::EditRedo:
+        case CoderBoxCommand::EditCut:
+        case CoderBoxCommand::EditCopy:
+        case CoderBoxCommand::EditPaste: {
+            // The same text RunEditCommand acts on.
+            UltraCanvasUIElement* focused = mainWindow ? mainWindow->GetFocusedElement() : nullptr;
+            if (auto* input = dynamic_cast<UltraCanvasTextInput*>(focused)) {
+                const bool ro = input->IsReadOnly();
+                switch (cmd) {
+                    case CoderBoxCommand::EditUndo: return !ro && input->CanUndo();
+                    case CoderBoxCommand::EditRedo: return !ro && input->CanRedo();
+                    case CoderBoxCommand::EditCut:  return !ro && input->HasSelection();
+                    case CoderBoxCommand::EditCopy: return input->HasSelection();
+                    default:                        return !ro;
+                }
+            }
+            UltraCanvasTextArea* area = dynamic_cast<UltraCanvasTextArea*>(focused);
+            const auto active = area ? nullptr : ActiveEditor();
+            if (!area) area = active.get();
+            if (!area) return false;
+            const bool ro = area->IsReadOnly();
+            switch (cmd) {
+                case CoderBoxCommand::EditUndo: return !ro && area->CanUndo();
+                case CoderBoxCommand::EditRedo: return !ro && area->CanRedo();
+                case CoderBoxCommand::EditCut:  return !ro && area->HasSelection();
+                case CoderBoxCommand::EditCopy: return area->HasSelection();
+                default:                        return !ro;
+            }
+        }
+        case CoderBoxCommand::EditFind: {
+            // The editor's bar, or the output's when an output pane has the keys.
+            if (ActiveEditor()) return true;
+            UltraCanvasUIElement* focused = mainWindow ? mainWindow->GetFocusedElement() : nullptr;
+            return focused && (focused == buildOutput.get() || focused == errorsOutput.get() ||
+                               focused == warningsOutput.get() || focused == messagesOutput.get() ||
+                               focused == applicationOutput.get() || focused == debugTabOutput.get());
+        }
+
+        case CoderBoxCommand::BuildBuild:
+        case CoderBoxCommand::BuildRebuild:
+        case CoderBoxCommand::BuildRun:
+            return project && idle;
+        case CoderBoxCommand::BuildClean:
+            return project && !building;
+        case CoderBoxCommand::BuildRunOnly:
+            return project && idle && !running;
+        case CoderBoxCommand::BuildDebug:      // a toggle: also stops a session
+            return debugging || (project && !building);
+        case CoderBoxCommand::BuildStop:
+            return building || running || debugging;
+        case CoderBoxCommand::BuildNextError:
+        case CoderBoxCommand::BuildPreviousError: {
+            if (!errorsOutput) return false;
+            std::string file;
+            int ln = 0, col = 0;
+            for (int i = 0, n = errorsOutput->GetLineCount(); i < n; ++i)
+                if (ParseErrorLocation(errorsOutput->GetLine(i), file, ln, col)) return true;
+            return false;
+        }
+        case CoderBoxCommand::BuildCMakeConfigure:
+        case CoderBoxCommand::BuildCMakeBuild:
+            return project && project->cmake.enabled && idle;
+
+        case CoderBoxCommand::ProjectAddFile:
+        case CoderBoxCommand::ProjectAddFolder:
+        case CoderBoxCommand::ProjectRefresh:
+        case CoderBoxCommand::ProjectProperties:
+            return !projectRootPath.empty();
+        case CoderBoxCommand::ProjectRemoveFile: {
+            // What RemoveFromProject would remove: the tree's selection, else
+            // the file in front.
+            if (projectRootPath.empty()) return false;
+            if (!SelectedTreePath().empty()) return true;
+            auto it = openEditors.find(activeFilePath);
+            return it != openEditors.end() && !it->second.isNew;
+        }
+        default:
+            return true;
+    }
+}
+
 void UCCoderBoxApplication::GoToLine() {
     auto editor = ActiveEditor();
     if (!editor) {
@@ -397,10 +512,31 @@ void UCCoderBoxApplication::GoToLine() {
         return;
     }
     const int lines = std::max(1, editor->GetLineCount());
-    const int current = editor->GetCursorPosition().lineIndex + 1;
+    const LineColumnIndex at = editor->GetCursorPosition();
+    // Goes to line:column (1-based) in whichever editor is in front then.
+    auto go = [this](int line, int column) {
+        auto ed = ActiveEditor();
+        if (!ed) return;
+        line = std::clamp(line, 1, std::max(1, ed->GetLineCount()));
+        // A column past the line's end stops at it (columns count characters).
+        const std::string text = ed->GetLine(line - 1);
+        const int chars = static_cast<int>(std::count_if(text.begin(), text.end(),
+            [](char ch) { return (static_cast<unsigned char>(ch) & 0xC0) != 0x80; }));
+        column = std::clamp(column, 1, chars + 1);
+        // The view follows the caret when it next paints.
+        ed->SetCursorPosition(LineColumnIndex{line - 1, column - 1});
+        ed->SetFocus(true);
+        SetCursorPosition(line, column);   // a caret moved from here reports to no one
+    };
+#ifdef CODERBOX_HAS_GOTOLINE_DIALOG
+    goToLineDialog_ = CreateGoToLineDialog();
+    goToLineDialog_->Initialize(at.lineIndex + 1, lines, at.columnIndex + 1);
+    goToLineDialog_->onGoToLineColumn = [go](int line, int column) { go(line, std::max(1, column)); };
+    goToLineDialog_->ShowModal(mainWindow.get());
+#else
     auto answer = UltraCanvasNativeDialogs::InputText(
         "Line number (1 to " + std::to_string(lines) + "), or line:column:",
-        "Go to Line", std::to_string(current), mainWindow.get());
+        "Go to Line", std::to_string(at.lineIndex + 1), mainWindow.get());
     if (!answer) return;
 
     int line = 0, column = 1;
@@ -411,12 +547,8 @@ void UCCoderBoxApplication::GoToLine() {
         return;
     }
     if (in >> sep && sep == ':') in >> column;
-    line = std::clamp(line, 1, lines);
-    column = std::max(1, column);
-    // The view follows the caret when it next paints.
-    editor->SetCursorPosition(LineColumnIndex{line - 1, column - 1});
-    editor->SetFocus(true);
-    SetCursorPosition(line, column);   // a caret moved from here reports to no one
+    go(line, column);
+#endif
 }
 
 // ===== VIEW =====

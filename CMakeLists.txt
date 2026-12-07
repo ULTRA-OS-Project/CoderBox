@@ -137,12 +137,13 @@ FetchContent_MakeAvailable(fmt)
 # Custom binary dir is required because the source path is a symlink outside
 # CoderBox's tree (CoderBox/UltraCanvas -> /home/slenz/projects/UltraCanvas).
 #
-# UltraCanvas's top-level CMakeLists decides which platform backends the
-# library compiles (ULTRACANVAS_HAS_NATIVE_*) before it adds this directory;
-# adding the inner directory directly skips that, so the switches CoderBox
-# relies on are set here with UltraCanvas's own conditions. The trash: Project
-# > Remove File moves the file there (UltraCanvasTrash).
-if(NOT IOS AND (WIN32 OR APPLE OR (UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)))
+# The library directory decides its own platform backends
+# (ULTRACANVAS_HAS_NATIVE_*: the trash Project > Remove File uses, folder
+# watching, ...) - cmake/UltraCanvasPlatformFeatures.cmake in UltraCanvas.
+# An UltraCanvas older than that module decides them only in its top-level
+# CMakeLists, which adding this directory skips: the trash is set here then.
+if(NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/cmake/UltraCanvasPlatformFeatures.cmake
+   AND NOT IOS AND (WIN32 OR APPLE OR (UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)))
     set(ULTRACANVAS_HAS_NATIVE_TRASH ON)
 endif()
 if(NOT TARGET UltraCanvas)
