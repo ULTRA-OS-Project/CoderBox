@@ -11,6 +11,8 @@
 #include <array>
 #include <filesystem>
 #include <thread>
+#include <mutex>
+#include <system_error>
 
 // Platform-specific includes
 #ifdef _WIN32
@@ -717,6 +719,34 @@ void ProcessStopper::Stop() {
     TerminateProcessTree(process, job);
 }
 
+void ReadPipesTogether(void* outputPipe, void* errorPipe,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError) {
+    std::mutex deliver;   // the two callbacks never run at once
+    auto pump = [&deliver](HANDLE pipe, const std::function<void(const char*, size_t)>& sink) {
+        char buffer[4096];
+        DWORD bytesRead = 0;
+        while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0) {
+            if (!sink) continue;   // still drained, or the program would stall
+            std::lock_guard<std::mutex> lock(deliver);
+            sink(buffer, static_cast<size_t>(bytesRead));
+        }
+    };
+    // The error pipe on a thread of its own, the output pipe on this one.
+    // Without a thread (none to be had), one after the other as before.
+    std::thread errorReader;
+    try {
+        errorReader = std::thread(pump, static_cast<HANDLE>(errorPipe), std::cref(onError));
+    } catch (const std::system_error&) {
+    }
+    pump(static_cast<HANDLE>(outputPipe), onOutput);
+    if (errorReader.joinable()) {
+        errorReader.join();
+    } else {
+        pump(static_cast<HANDLE>(errorPipe), onError);
+    }
+}
+
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
@@ -803,52 +833,41 @@ int ExecuteProcess(
     // below.
     if (stopper) stopper->Attach(pi.hProcess, job);
     
-    // Read output
-    char buffer[4096];
-    DWORD bytesRead;
-    std::string lineBuffer;
-    
-    while (ReadFile(hStdOutRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        buffer[bytesRead] = '\0';
-        lineBuffer += buffer;
-        
+    // Read output: both pipes at once, as the POSIX version does with
+    // select(). Read one after the other, a program that wrote more error
+    // output than its pipe holds (a few KB) waited for room that only came
+    // once its normal output had ended - which was never - and stalled
+    // until it was stopped.
+    // A line without its newline is held until the rest of it arrives; the
+    // error output goes to outputCallback when there is no errorCallback.
+    const std::function<void(const std::string&)>& errorSink = errorCallback ? errorCallback : outputCallback;
+    std::string outputPending;
+    std::string errorPending;
+    auto split = [](std::string& pending, const char* data, size_t size,
+                    const std::function<void(const std::string&)>& emit) {
+        pending.append(data, size);
+        size_t start = 0;
         size_t pos;
-        while ((pos = lineBuffer.find('\n')) != std::string::npos) {
-            std::string line = lineBuffer.substr(0, pos);
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (outputCallback) {
-                outputCallback(line);
-            }
-            lineBuffer = lineBuffer.substr(pos + 1);
+        while ((pos = pending.find('\n', start)) != std::string::npos) {
+            std::string line = pending.substr(start, pos - start);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (emit) emit(line);
+            start = pos + 1;
         }
-    }
-    
-    if (!lineBuffer.empty() && outputCallback) {
-        outputCallback(lineBuffer);
-    }
-    
-    // Read error output
-    lineBuffer.clear();
-    while (ReadFile(hStdErrRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        buffer[bytesRead] = '\0';
-        lineBuffer += buffer;
-        
-        size_t pos;
-        while ((pos = lineBuffer.find('\n')) != std::string::npos) {
-            std::string line = lineBuffer.substr(0, pos);
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (errorCallback) {
-                errorCallback(line);
-            } else if (outputCallback) {
-                outputCallback(line);
-            }
-            lineBuffer = lineBuffer.substr(pos + 1);
-        }
-    }
+        pending.erase(0, start);
+    };
+    ReadPipesTogether(
+        hStdOutRead, hStdErrRead,
+        [&](const char* data, size_t size) { split(outputPending, data, size, outputCallback); },
+        [&](const char* data, size_t size) { split(errorPending, data, size, errorSink); });
+    // The last lines, ended by the pipe rather than a newline. The error
+    // output's was dropped before.
+    auto flush = [](std::string& pending, const std::function<void(const std::string&)>& emit) {
+        if (!pending.empty() && pending.back() == '\r') pending.pop_back();
+        if (!pending.empty() && emit) emit(pending);
+    };
+    flush(outputPending, outputCallback);
+    flush(errorPending, errorSink);
     
     WaitForSingleObject(pi.hProcess, INFINITE);
     

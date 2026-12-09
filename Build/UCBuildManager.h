@@ -488,6 +488,23 @@ int ExecuteProcess(
     std::function<void(const std::string&)> errorCallback = nullptr
 );
 
+#ifdef _WIN32
+/**
+ * @brief Read a child process's output and error pipes at the same time
+ *
+ * Reads until both pipes are closed - the error pipe on a thread of its own,
+ * the output pipe on the calling thread - and hands each piece over as it
+ * arrives. The two callbacks are never called at once, so they may share
+ * state without a lock. Reading one pipe to its end before the other stalls
+ * a program that fills the other one (a pipe holds a few KB).
+ * @param outputPipe, errorPipe The pipes' read ends (HANDLEs)
+ * @param onOutput, onError Each piece read (either may be empty: still read)
+ */
+void ReadPipesTogether(void* outputPipe, void* errorPipe,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError);
+#endif
+
 /**
  * @brief Check if a command exists in PATH
  */
