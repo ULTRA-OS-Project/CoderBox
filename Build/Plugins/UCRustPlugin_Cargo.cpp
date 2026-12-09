@@ -3,6 +3,7 @@
 // Part of UCRustPlugin implementation
 
 #include "UCRustPlugin.h"
+#include "../UCBuildManager.h"
 #include <sstream>
 #include <fstream>
 #include <regex>
@@ -373,9 +374,11 @@ bool UCRustPlugin::ExecuteCommand(const std::vector<std::string>& args, std::str
     if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
     CloseHandle(oW); CloseHandle(eW);
     currentProcess = pi.hProcess;
-    char buf[4096]; DWORD n;
-    while (ReadFile(oR, buf, sizeof(buf)-1, &n, NULL) && n > 0) { if (cancelRequested) break; buf[n] = '\0'; out += buf; }
-    while (ReadFile(eR, buf, sizeof(buf)-1, &n, NULL) && n > 0) { if (cancelRequested) break; buf[n] = '\0'; err += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that filled the error pipe while its output was being read
+    // stalled until it was stopped.
+    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) out.append(data, size); },
+                      [&](const char* data, size_t size) { if (!cancelRequested) err.append(data, size); });
     if (cancelRequested) TerminateProcess(pi.hProcess, 1);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); code = static_cast<int>(ec);

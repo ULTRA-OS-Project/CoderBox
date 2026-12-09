@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCLuaPlugin.h"
+#include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
 #include <fstream>
@@ -1633,20 +1634,12 @@ bool UCLuaPlugin::ExecuteCommand(const std::vector<std::string>& args,
     
     currentProcess = pi.hProcess;
     
-    char buffer[4096];
-    DWORD bytesRead;
-    
-    while (ReadFile(hStdOutRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        if (cancelRequested) break;
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while (ReadFile(hStdErrRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        if (cancelRequested) break;
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that filled the error pipe while its output was being read
+    // stalled until it was stopped.
+    ReadPipesTogether(hStdOutRead, hStdErrRead,
+                      [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
+                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
     
     if (cancelRequested) TerminateProcess(pi.hProcess, 1);
     
