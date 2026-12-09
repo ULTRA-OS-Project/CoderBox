@@ -207,6 +207,7 @@ private:
     void CloseProject();
     void RunEditCommand(CoderBoxCommand cmd);  // Undo ... Paste on the focused text
     bool CanRun(CoderBoxCommand cmd) const;    // false: a menu shows it greyed out
+    void RefreshUndoRedoButtons();             // the toolbar's Undo / Redo follow CanRun
     // Right-click on the toolbar's Undo / Redo: the steps, newest first, each
     // named by what it changed; choosing one undoes (redoes) up to it.
     void ShowUndoHistoryMenu(bool redo, const std::shared_ptr<UltraCanvasUIElement>& button);
@@ -240,7 +241,6 @@ private:
     void ApplyEditorConfig();
     std::shared_ptr<UltraCanvasTextArea> MakeOutputArea();
     std::string DetectLanguageFromPath(const std::string& path) const;
-    void DrainUITasks();   // runs on UI thread
 
     // Click-to-navigate from output console.
     bool ParseErrorLocation(const std::string& line,
@@ -309,8 +309,6 @@ private:
     void SaveSearchHistory();
     void LoadSearchHistory();
 
-    std::mutex uiTaskMutex;
-    std::vector<std::function<void()>> uiTaskQueue;
 
     CoderBoxConfiguration configuration;
     CoderBoxLook look_ = CoderBoxLook::System;
@@ -328,6 +326,9 @@ private:
     std::shared_ptr<UltraCanvasMenu> undoHistoryMenu_;   // right-click on Undo / Redo   // right-click menu of the editor
     std::shared_ptr<UltraCanvasToolbar> toolbar;
     std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles Debug<->Stop (icon, tooltip)
+    // Greyed out while there is nothing to undo / redo where Undo / Redo act
+    // (RefreshUndoRedoButtons, once per pass of the event loop).
+    std::shared_ptr<UltraCanvasButton> undoButton_, redoButton_;
     bool debugSessionLive_ = false;                   // the Debug button shows Stop
     std::shared_ptr<UltraCanvasDropdown> configDropdown_;  // Debug / Release
     std::shared_ptr<UltraCanvasDropdown> targetDropdown_;  // CMake target

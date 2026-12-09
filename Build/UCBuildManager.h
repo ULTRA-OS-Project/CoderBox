@@ -44,7 +44,9 @@ public:
 
     // ExecuteProcess's side: the process it started, and when it ended.
 #ifdef _WIN32
-    void Attach(void* processHandle);
+    // jobHandle: the job the process was put in, which Stop ends as a whole
+    // (nullptr: the process alone).
+    void Attach(void* processHandle, void* jobHandle);
 #else
     void Attach(int processId);
 #endif
@@ -55,6 +57,7 @@ private:
     std::atomic<bool> stopRequested{false};
 #ifdef _WIN32
     void* process = nullptr;
+    void* job = nullptr;
 #else
     int pid = -1;
 #endif

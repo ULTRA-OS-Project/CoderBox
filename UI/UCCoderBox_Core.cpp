@@ -132,10 +132,10 @@ bool UCCoderBoxApplication::Initialize(const CoderBoxConfiguration& config) {
     }
     darkIcons = UltraCanvasTheme::Current().dark;   // the icons the window is built with
 
-    // Drain pending UI tasks once per main-loop iteration. PostToUIThread
-    // appends to uiTaskQueue and wakes the loop via PushEvent — this
-    // callback runs the tasks on the main thread.
-    app.RegisterEventLoopRunCallback([this]{ DrainUITasks(); });
+    // The toolbar's Undo / Redo grey out as the Edit menu's do. What they act
+    // on changes with every edit, Undo, focus move and tab switch, so they
+    // are checked once per pass of the loop rather than at each of those.
+    app.RegisterEventLoopRunCallback([this] { RefreshUndoRedoButtons(); });
 
     CreateMainWindow();
     if (!mainWindow) {
@@ -392,6 +392,9 @@ void UCCoderBoxApplication::CreateToolbar() {
 
     // Keep a handle to the Debug button so its label can toggle Debug<->Stop.
     debugButton_ = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget("debug"));
+    undoButton_ = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget("undo"));
+    redoButton_ = std::dynamic_pointer_cast<UltraCanvasButton>(toolbar->GetWidget("redo"));
+    RefreshUndoRedoButtons();
 
     // Grab the two build-config dropdowns for programmatic restore. The target
     // dropdown's onSelectionChanged is wired in PopulateTargetDropdown (it must
@@ -1229,17 +1232,28 @@ void UCCoderBoxApplication::SetErrorCounts(int errors, int warnings) {
 
 // ===== THEME =====
 // ===== CROSS-THREAD UI MARSHALING =====
-void UCCoderBoxApplication::PostToUIThread(std::function<void()> task) {
-    if (!task) return;
-    {
-        std::lock_guard<std::mutex> lk(uiTaskMutex);
-        uiTaskQueue.push_back(std::move(task));
+void UCCoderBoxApplication::RefreshUndoRedoButtons() {
+    bool changed = false;
+    for (auto [button, command] : {std::pair{undoButton_.get(), CoderBoxCommand::EditUndo},
+                                   std::pair{redoButton_.get(), CoderBoxCommand::EditRedo}}) {
+        if (!button) continue;
+        const bool disabled = !CanRun(command);
+        if (button->IsDisabled() == disabled) continue;
+        button->SetDisabled(disabled);
+        changed = true;
     }
-    // PushEvent is thread-safe and calls WakeUpEventLoop() internally,
-    // breaking the X11 select/poll so DrainUITasks fires promptly.
-    UCEvent wake{};
-    wake.type = UCEventType::Custom;
-    app.PushEvent(wake);
+    // This runs after the pass has drawn the window: one more pass draws the
+    // buttons now, not at whatever event comes next.
+    if (changed) app.PostToUIThread([] {});
+}
+
+void UCCoderBoxApplication::PostToUIThread(std::function<void()> task) {
+    // UltraCanvas's own queue: it wakes the loop and runs the task before the
+    // windows are drawn in the same pass. A queue drained from the loop's
+    // run callback ran after the drawing, so what a task changed - the
+    // program's last output line, "[Exited 0]" - showed only once some other
+    // event came along.
+    if (task) app.PostToUIThread(std::move(task));
 }
 
 void UCCoderBoxApplication::ShowErrorAlert(const std::string& title,
@@ -1253,17 +1267,6 @@ void UCCoderBoxApplication::ShowErrorAlert(const std::string& title,
         if (messagesOutput) messagesOutput->AppendText("[error] " + title + ": " + message + "\n");
         UltraCanvasNativeDialogs::ShowError(message, title, mainWindow.get());
     });
-}
-
-void UCCoderBoxApplication::DrainUITasks() {
-    std::vector<std::function<void()>> local;
-    {
-        std::lock_guard<std::mutex> lk(uiTaskMutex);
-        if (uiTaskQueue.empty()) return;
-        if (uiTaskQueue.empty()) return;
-        local.swap(uiTaskQueue);
-    }
-    for (auto& t : local) t();
 }
 
 void UCCoderBoxApplication::SetLook(CoderBoxLook look) {

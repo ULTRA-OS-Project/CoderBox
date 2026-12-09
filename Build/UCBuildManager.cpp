@@ -687,6 +687,7 @@ void ProcessStopper::Detach() {
     std::lock_guard<std::mutex> lock(mutex);
 #ifdef _WIN32
     process = nullptr;
+    job = nullptr;
 #else
     pid = -1;
 #endif
@@ -694,16 +695,26 @@ void ProcessStopper::Detach() {
 
 #ifdef _WIN32
 
-void ProcessStopper::Attach(void* processHandle) {
+namespace {
+// The job ends the process and every process it started (a build's make and
+// compilers); without one, the process alone.
+void TerminateProcessTree(void* process, void* job) {
+    if (job) TerminateJobObject(static_cast<HANDLE>(job), 1);
+    else if (process) TerminateProcess(static_cast<HANDLE>(process), 1);
+}
+} // namespace
+
+void ProcessStopper::Attach(void* processHandle, void* jobHandle) {
     std::lock_guard<std::mutex> lock(mutex);
     process = processHandle;
-    if (stopRequested && process) TerminateProcess(static_cast<HANDLE>(process), 1);
+    job = jobHandle;
+    if (stopRequested) TerminateProcessTree(process, job);
 }
 
 void ProcessStopper::Stop() {
     std::lock_guard<std::mutex> lock(mutex);
     stopRequested = true;
-    if (process) TerminateProcess(static_cast<HANDLE>(process), 1);
+    TerminateProcessTree(process, job);
 }
 
 int ExecuteProcess(
@@ -751,13 +762,19 @@ int ExecuteProcess(
     std::vector<char> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back('\0');
     
+    // With a stopper the process starts suspended and is put in a job of its
+    // own before it runs, so everything it starts is in the job too and Stop
+    // ends them all, as the process group does on POSIX. That also matters
+    // for the reads below: a compiler left running would hold the pipes open.
+    HANDLE job = stopper ? CreateJobObjectA(NULL, NULL) : NULL;
+
     BOOL success = CreateProcessA(
         NULL,
         cmdBuf.data(),
         NULL,
         NULL,
         TRUE,
-        CREATE_NO_WINDOW,
+        CREATE_NO_WINDOW | (job ? CREATE_SUSPENDED : 0),
         NULL,
         workDir.empty() ? NULL : workDir.c_str(),
         &si,
@@ -768,12 +785,23 @@ int ExecuteProcess(
     CloseHandle(hStdErrWrite);
     
     if (!success) {
+        if (job) CloseHandle(job);
         CloseHandle(hStdOutRead);
         CloseHandle(hStdErrRead);
         return -1;
     }
-    // Terminating the process closes its pipes, which ends the reads below.
-    if (stopper) stopper->Attach(pi.hProcess);
+    if (job) {
+        // A CoderBox started in a job that refuses nesting (before Windows 8)
+        // cannot put the process in another: Stop ends the process alone.
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            CloseHandle(job);
+            job = NULL;
+        }
+        ResumeThread(pi.hThread);
+    }
+    // Ending the processes closes the pipes' far ends, which ends the reads
+    // below.
+    if (stopper) stopper->Attach(pi.hProcess, job);
     
     // Read output
     char buffer[4096];
@@ -827,6 +855,7 @@ int ExecuteProcess(
     DWORD exitCode;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     if (stopper) stopper->Detach();
+    if (job) CloseHandle(job);   // what the program left running runs on
     
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
