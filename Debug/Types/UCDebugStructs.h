@@ -54,7 +54,14 @@ struct SourceLocation {
     }
     
     std::string ToShortString() const {
-        std::string result = fileName + ":" + std::to_string(line);
+        // fileName is not always filled in (a location built field by field):
+        // fall back to the last component of the path.
+        std::string name = fileName;
+        if (name.empty()) {
+            const size_t slash = filePath.find_last_of("/\\");
+            name = (slash == std::string::npos) ? filePath : filePath.substr(slash + 1);
+        }
+        std::string result = name + ":" + std::to_string(line);
         if (column > 0) {
             result += ":" + std::to_string(column);
         }

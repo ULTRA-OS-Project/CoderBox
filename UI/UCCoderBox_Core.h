@@ -14,6 +14,8 @@
 #include "UltraCanvasButton.h"
 #include "UltraCanvasCommonTypes.h"
 #include "UltraCanvasSearchBar.h"  // SearchBarMode + UltraCanvasSearchBar
+#include "UCCoderBoxTextArea.h"     // UCCoderBoxTextArea::ContextClick
+#include "UCCoderBoxTheme.h"        // CoderBoxLook, the theme
 #include "../Build/IUCCompilerPlugin.h"  // OutputTabType, CompilerMessage
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "../Debug/Types/UCDebugStructs.h"  // DebugSessionState, StopReason, SourceLocation
@@ -27,6 +29,7 @@
 #include <mutex>
 
 namespace UltraCanvas {
+class UltraCanvasGoToLineDialog;   // UltraCanvasGoToLineDialog.h, where the library has it
 namespace CoderBox {
 
 class UCCoderBoxProject;
@@ -51,8 +54,10 @@ enum class CoderBoxCommand {
     ViewProjectTree, ViewOutputConsole, ViewToolbar, ViewStatusBar,
 
     // Build
-    BuildBuild, BuildRebuild, BuildClean, BuildBuildFile,
-    BuildRun, BuildDebug, BuildStop,
+    BuildBuild, BuildRebuild, BuildClean,
+    BuildRun,        // build (if needed), then run
+    BuildRunOnly,    // run the last built program without building
+    BuildDebug, BuildStop,
     BuildNextError, BuildPreviousError,
     BuildCMakeConfigure, BuildCMakeBuild,
 
@@ -64,35 +69,15 @@ enum class CoderBoxCommand {
     HelpAbout
 };
 
-// ===== IDE THEME =====
-struct CoderBoxTheme {
-    Color windowBackground   = Color(30, 30, 30);
-    Color panelBackground    = Color(37, 37, 38);
-    Color editorBackground   = Color(30, 30, 30);
-    Color menuBarBackground  = Color(60, 60, 60);
-    Color toolbarBackground  = Color(60, 60, 60);
-    Color statusBarBackground = Color(0, 122, 204);
-    Color tabBarBackground   = Color(45, 45, 45);
-    Color textColor          = Color(204, 204, 204);
-    Color activeTextColor    = Color(255, 255, 255);
-    Color accentColor        = Color(0, 122, 204);
-    Color hoverColor         = Color(80, 80, 80);
-    Color selectedColor      = Color(9, 71, 113);
-    Color errorColor         = Color(229, 20, 0);
-    Color warningColor       = Color(240, 173, 78);
-    Color successColor       = Color(78, 201, 176);
-    Color dividerColor       = Color(60, 60, 60);
-
-    static CoderBoxTheme Dark();
-    static CoderBoxTheme Light();
-};
-
 // ===== IDE CONFIGURATION =====
 struct CoderBoxConfiguration {
     int windowWidth = 1220;
     int windowHeight = 720;
     std::string windowTitle = "CoderBox";
-    bool darkTheme = false;
+    // The look for this run from the command line (--light, --dark), over
+    // the saved View > Theme choice; empty: the saved choice.
+    std::string lookOverride;
+    bool highContrast = false;   // --highcontrast: the high-contrast look (dark unless --light)
 };
 
 // OutputTabType is defined in Build/IUCCompilerPlugin.h
@@ -124,8 +109,10 @@ public:
     // Opens (or activates if already open) the file and returns its editor, or
     // nullptr if it can't be opened.
     std::shared_ptr<UCCoderBoxTextArea> OpenFile(const std::string& filePath);
-    void SaveCurrentFile();
-    void SaveAllFiles();
+    void SaveCurrentFile();                         // Save As for an untitled buffer
+    // Every open file with a name; with `includeUntitled`, Save As for each
+    // untitled buffer too (File > Save All; a build leaves them).
+    void SaveAllFiles(bool includeUntitled = false);
 
     // Output console
     void WriteBuildOutput(const std::string& text);
@@ -137,11 +124,18 @@ public:
 
     // Status bar
     void SetStatus(const std::string& message);
+    // Right-click menu of an editor: Cut / Copy / Paste, Toggle Breakpoint,
+    // Run to Cursor, Add to Watches.
+    void ShowEditorContextMenu(const std::shared_ptr<UCCoderBoxTextArea>& editor,
+                               const std::string& filePath,
+                               const UCCoderBoxTextArea::ContextClick& click);
     void SetCursorPosition(int line, int column);
     void SetErrorCounts(int errors, int warnings);
 
-    // Theme
-    void ApplyTheme(const CoderBoxTheme& theme);
+    // Theme: the look (View > Theme), saved in the settings; the theme is
+    // rebuilt and every element re-styles.
+    void SetLook(CoderBoxLook look);
+    CoderBoxLook GetLook() const { return look_; }
 
     // Schedule `task` to run on the UI thread. Safe to call from any thread.
     // Wakes the event loop so the task is processed promptly.
@@ -176,8 +170,11 @@ public:
 private:
     void CreateMainWindow();
     void CreateMenuBar();
+    void PopulateMenuBar();
     void CreateToolbar();
     void CreateLayout();
+    void InstallMenuShortcuts();        // the menu's Ctrl+F, Ctrl+S, ... as keys
+    std::string pendingChord_;          // the first key of "Ctrl+K Ctrl+O", until the second
 #ifdef CODERBOX_DEBUGGER_ENABLED
     void WireDebugView();                                   // toolbar + frame-selection callbacks
     void InstallDebugHotkeys();         // window-global F7/F8/Shift+F8/F9/Shift+F9
@@ -186,9 +183,54 @@ private:
     void RefreshEditorBreakpoints(const std::string& filePath);      // sync dots from manager
     void SetExecutionLineOn(const std::shared_ptr<UCCoderBoxTextArea>& ed, int line);  // current-line marker
     void ClearExecutionLine();
+    void ShowFrameSource(const StackFrame& f);  // editor marker + status for a frame
+    void AddWatchFromEditor(const std::string& expr);  // editor menu > Add to Watches
+    void RunToLine(const std::string& filePath, int line);  // editor menu > Run to Cursor
 #endif
     void PopulateProjectTreeFromFolder(const std::string& folderPath);
     void DispatchCommand(CoderBoxCommand cmd);
+
+    // ----- The menu commands (UCCoderBox_Commands.cpp) -----
+    // An editor tab for `key` (a file's path, or "Untitled-N"); its handlers
+    // find the editor's key when they run, so Save As can rename it.
+    std::shared_ptr<UCCoderBoxTextArea> AddEditorTab(const std::string& key, const std::string& title,
+                                                     const std::string& content);
+    std::string KeyOfEditor(const UltraCanvasUIElement* editor) const;   // "" when not an open editor
+    std::shared_ptr<UCCoderBoxTextArea> ActiveEditor() const;
+    void NewUntitledFile();
+    bool SaveFileAs(const std::string& key);   // false: cancelled, or it could not be written
+    bool CloseEditor(const std::string& key);  // false: the person kept it open
+    bool CloseAllEditors();
+    bool ConfirmUntitledBeforeExit();          // false: the person cancelled
+    bool OnEditorTabClose(int index);          // editorTabs->onTabClose
+    void NewProject();
+    void CloseProject();
+    void RunEditCommand(CoderBoxCommand cmd);  // Undo ... Paste on the focused text
+    bool CanRun(CoderBoxCommand cmd) const;    // false: a menu shows it greyed out
+    void RefreshUndoRedoButtons();             // the toolbar's Undo / Redo follow CanRun
+    // Right-click on the toolbar's Undo / Redo: the steps, newest first, each
+    // named by what it changed; choosing one undoes (redoes) up to it.
+    void ShowUndoHistoryMenu(bool redo, const std::shared_ptr<UltraCanvasUIElement>& button);
+    UltraCanvasTextArea* UndoTarget() const;   // the text Undo / Redo act on
+    void GoToLine();
+    bool IsShown(CoderBoxCommand viewCommand) const;
+    void SetShown(CoderBoxCommand viewCommand, bool show);
+    void ApplyViewSettings();                  // the saved View choices, at start
+    void GoToError(int step);                  // Next (+1) / Previous (-1) Error
+    std::string SelectedTreePath() const;      // the project tree's selection, "" for none
+    void AddToProject(bool folder);
+    void RemoveFromProject();
+    void RefreshProjectTree();                 // reread the folder, keeping what was expanded
+    void ShowProjectProperties();
+    void ShowAbout();
+    int untitledCount_ = 0;
+    bool exitConfirmed_ = false;    // ConfirmUntitledBeforeExit said yes: quitting
+    int errorLine_ = -1;            // the Errors tab line Next / Previous Error stand on
+    bool navigatingError_ = false;  // Next / Previous Error is moving the Errors caret
+    double treePaneWeight_ = 0.25;  // the tree's share while it is hidden
+    double outputPaneWeight_ = 0.30;
+    CSSLayout::DisplayType toolbarDisplay_ = CSSLayout::DisplayType::Flex;   // while shown
+    CSSLayout::DisplayType statusBarDisplay_ = CSSLayout::DisplayType::Flex;
 
     // ----- Configuration dialog + settings application -----
     // ShowConfigDialog builds/shows the modal Configuration dialog and, on
@@ -199,7 +241,6 @@ private:
     void ApplyEditorConfig();
     std::shared_ptr<UltraCanvasTextArea> MakeOutputArea();
     std::string DetectLanguageFromPath(const std::string& path) const;
-    void DrainUITasks();   // runs on UI thread
 
     // Click-to-navigate from output console.
     bool ParseErrorLocation(const std::string& line,
@@ -243,6 +284,7 @@ private:
     std::string GetProjectSettingsPath() const;  // .../settings.json
     void SaveProjectSettings() const;
     bool LoadProjectSettings(std::string& config, std::string& target) const;
+    std::vector<std::string> LoadProjectWatches() const;   // "watches" in settings.json
 
     // ----- Find / Replace search bars -----
     // Build one overlay bar wired to a fixed TabbedContainer; its callbacks resolve
@@ -267,21 +309,32 @@ private:
     void SaveSearchHistory();
     void LoadSearchHistory();
 
-    std::mutex uiTaskMutex;
-    std::vector<std::function<void()>> uiTaskQueue;
 
     CoderBoxConfiguration configuration;
-    CoderBoxTheme currentTheme;
+    CoderBoxLook look_ = CoderBoxLook::System;
+    bool highContrast_ = false;
+    int themeHandlerId_ = 0;
+    // CoderBox's colours that are not an element's own: the status bar, the
+    // output panes' caret line, the toolbar's icons. At start and on every
+    // theme change.
+    void ApplyCoderBoxColors(const UltraCanvasTheme& theme);
 
     UltraCanvasApplication app;
     std::shared_ptr<UltraCanvasWindow> mainWindow;
     std::shared_ptr<UltraCanvasMenu> menuBar;
+    std::shared_ptr<UltraCanvasMenu> editorMenu_;
+    std::shared_ptr<UltraCanvasMenu> undoHistoryMenu_;   // right-click on Undo / Redo   // right-click menu of the editor
     std::shared_ptr<UltraCanvasToolbar> toolbar;
-    std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles label Debug<->Stop
+    std::shared_ptr<UltraCanvasButton> debugButton_;  // toggles Debug<->Stop (icon, tooltip)
+    // Greyed out while there is nothing to undo / redo where Undo / Redo act
+    // (RefreshUndoRedoButtons, once per pass of the event loop).
+    std::shared_ptr<UltraCanvasButton> undoButton_, redoButton_;
+    bool debugSessionLive_ = false;                   // the Debug button shows Stop
     std::shared_ptr<UltraCanvasDropdown> configDropdown_;  // Debug / Release
     std::shared_ptr<UltraCanvasDropdown> targetDropdown_;  // CMake target
     std::string buildConfig_ = "Debug";   // current build configuration
     std::string activeTarget_;            // current CMake target name
+    std::vector<std::string> watchExpressions_;  // Watches tab, saved with the project
     std::shared_ptr<UltraCanvasSplitPane> mainVerticalSplit;    // outer: [tree|editor] over output
     std::shared_ptr<UltraCanvasSplitPane> mainHorizontalSplit;  // inner top: tree | editor
     std::shared_ptr<UltraCanvasTreeView> projectTree;
@@ -325,6 +378,8 @@ private:
     // Configuration dialog (kept alive across opens; also owned by DialogManager
     // while shown).
     std::shared_ptr<UCConfigDialog> configDialog_;
+    // Edit > Go to Line (kept alive while it shows).
+    std::shared_ptr<UltraCanvasGoToLineDialog> goToLineDialog_;
 };
 
 // Factory

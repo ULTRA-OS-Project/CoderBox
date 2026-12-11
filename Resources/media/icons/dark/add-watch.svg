@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d4d4d4" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+  <!-- eye with a plus: editor right-click > Add to Watches -->
+  <path d="M0.5 11.5C3.5 6.2 7.4 3.5 12 3.5s8.5 2.7 11.5 8c-0.7 1.2-1.4 2.3-2.2 3.2"/>
+  <path d="M0.5 11.5c3 5.3 6.9 8 11.5 8 1.2 0 2.3-0.2 3.4-0.5"/>
+  <circle cx="12" cy="11.5" r="4"/>
+  <circle cx="12" cy="11.5" r="1.2" fill="#d4d4d4" stroke="none"/>
+  <path d="M20 16.5v7M16.5 20h7"/>
+</svg>

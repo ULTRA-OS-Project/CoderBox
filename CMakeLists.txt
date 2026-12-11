@@ -136,6 +136,16 @@ FetchContent_MakeAvailable(fmt)
 # Point at the inner library CMakeLists, not the outer demo-app project root.
 # Custom binary dir is required because the source path is a symlink outside
 # CoderBox's tree (CoderBox/UltraCanvas -> /home/slenz/projects/UltraCanvas).
+#
+# The library directory decides its own platform backends
+# (ULTRACANVAS_HAS_NATIVE_*: the trash Project > Remove File uses, folder
+# watching, ...) - cmake/UltraCanvasPlatformFeatures.cmake in UltraCanvas.
+# An UltraCanvas older than that module decides them only in its top-level
+# CMakeLists, which adding this directory skips: the trash is set here then.
+if(NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/cmake/UltraCanvasPlatformFeatures.cmake
+   AND NOT IOS AND (WIN32 OR APPLE OR (UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)))
+    set(ULTRACANVAS_HAS_NATIVE_TRASH ON)
+endif()
 if(NOT TARGET UltraCanvas)
     add_subdirectory(
         ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/UltraCanvas
@@ -157,6 +167,7 @@ endif()
 # Core IDE sources
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
+    UI/UCCoderBox_Commands.cpp
     UI/UltraCanvasSearchBar.cpp
     UI/UCCoderBoxTextArea.cpp
     UI/UCConfigDialog.cpp
@@ -169,6 +180,7 @@ set(CODERBOX_CORE_HEADERS
     UI/UCCoderBox_Core.h
     UI/UltraCanvasSearchBar.h
     UI/UCCoderBoxTextArea.h
+    UI/UCCoderBoxTheme.h
     UI/UCConfigDialog.h
 )
 
@@ -365,6 +377,15 @@ add_executable(CoderBox
     ${CODERBOX_ALL_HEADERS}
 )
 
+# Undo / Redo's history menu needs the text area's named undo steps
+# (UltraCanvasTextArea::GetUndoSteps); with an UltraCanvas older than them the
+# toolbar's buttons have no right-click menu.
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/UltraCanvas/UltraCanvas/include/UltraCanvasTextArea.h
+     _coderbox_undo_steps REGEX "GetUndoSteps")
+if(_coderbox_undo_steps)
+    target_compile_definitions(CoderBox PRIVATE CODERBOX_HAS_UNDO_STEPS)
+endif()
+
 # Include directories (CoderBox's own headers; UltraCanvas include path is
 # propagated via the UltraCanvas target's PUBLIC interface).
 target_include_directories(CoderBox PRIVATE
@@ -556,7 +577,9 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY ${PROJECT_DESCRIPTION})
 set(CPACK_PACKAGE_VENDOR "UltraCanvas Framework")
 set(CPACK_PACKAGE_CONTACT "stefan@ultracanvas.dev")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
-set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
+    set(CPACK_RESOURCE_FILE_README "${CMAKE_CURRENT_SOURCE_DIR}/README.md")
+endif()
 
 # Platform-specific packaging
 if(WIN32)

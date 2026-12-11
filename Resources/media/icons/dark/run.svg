@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- blue play triangle: run the program / continue. Drawn at the optical
+       size of the line icons beside it (a solid shape filling the box read
+       larger than they do). -->
+  <path d="M8 5.5 L8 18.5 L18.5 12 Z" fill="#186ff6" stroke="#186ff6" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

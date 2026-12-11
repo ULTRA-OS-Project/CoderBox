@@ -31,6 +31,47 @@ int ExecuteProcess(
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback);
 
+// Lets another thread end a process ExecuteProcess started: Build > Stop for a
+// running program or a build. Stop() ends the process (POSIX: its whole
+// process group, SIGTERM and SIGKILL two seconds later; Windows:
+// TerminateProcess); one asked to stop before it started is ended as it
+// starts. One stopper per run.
+class ProcessStopper {
+public:
+    void Stop();
+    bool StopRequested() const { return stopRequested.load(); }
+    void Reset() { stopRequested = false; }   // before the next run
+
+    // ExecuteProcess's side: the process it started, and when it ended.
+#ifdef _WIN32
+    // jobHandle: the job the process was put in, which Stop ends as a whole
+    // (nullptr: the process alone).
+    void Attach(void* processHandle, void* jobHandle);
+#else
+    void Attach(int processId);
+#endif
+    void Detach();
+
+private:
+    std::mutex mutex;
+    std::atomic<bool> stopRequested{false};
+#ifdef _WIN32
+    void* process = nullptr;
+    void* job = nullptr;
+#else
+    int pid = -1;
+#endif
+};
+
+// ExecuteProcess that a ProcessStopper can end (nullptr: like the one above).
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper);
+
 // ============================================================================
 // BUILD STATE
 // ============================================================================
@@ -107,6 +148,11 @@ struct BuildEvent {
  * @brief Extended build job with additional metadata
  */
 struct BuildQueueItem {
+    // What the worker does with the project: build it (CMake: the active
+    // target), or for a CMake project only configure it, or build every
+    // target (Build > CMake Configure / CMake Build).
+    enum class Action { Build, CMakeConfigure, CMakeBuildAll };
+    Action action = Action::Build;
     BuildJob job;
     std::shared_ptr<UCCoderBoxProject> project;
     int priority = 0;                       // Higher = more priority
@@ -186,9 +232,21 @@ public:
     /**
      * @brief Build CMake target
      * @param project Project with CMake configuration
-     * @param target Target name (empty = all)
+     * @param target Target name (empty = the project's active target)
+     * @param allTargets Build every target (cmake --build without --target)
      */
-    void CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target = "");
+    void CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target = "",
+                    bool allTargets = false);
+
+    /**
+     * @brief Queue a CMake configure (on the build worker, not the caller's thread)
+     */
+    void QueueCMakeConfigure(std::shared_ptr<UCCoderBoxProject> project);
+
+    /**
+     * @brief Queue a build of every CMake target (configuring first if needed)
+     */
+    void QueueCMakeBuildAll(std::shared_ptr<UCCoderBoxProject> project);
     
     /**
      * @brief Clean CMake build
@@ -381,6 +439,7 @@ private:
     
     std::atomic<bool> buildInProgress{false};
     std::atomic<bool> cancelRequested{false};
+    ProcessStopper buildStopper;   // ends the cmake run Cancel asks to stop
     std::atomic<bool> shutdownRequested{false};
     std::atomic<BuildState> currentState{BuildState::Idle};
     std::atomic<float> buildProgress{0.0f};
@@ -428,6 +487,23 @@ int ExecuteProcess(
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback = nullptr
 );
+
+#ifdef _WIN32
+/**
+ * @brief Read a child process's output and error pipes at the same time
+ *
+ * Reads until both pipes are closed - the error pipe on a thread of its own,
+ * the output pipe on the calling thread - and hands each piece over as it
+ * arrives. The two callbacks are never called at once, so they may share
+ * state without a lock. Reading one pipe to its end before the other stalls
+ * a program that fills the other one (a pipe holds a few KB).
+ * @param outputPipe, errorPipe The pipes' read ends (HANDLEs)
+ * @param onOutput, onError Each piece read (either may be empty: still read)
+ */
+void ReadPipesTogether(void* outputPipe, void* errorPipe,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError);
+#endif
 
 /**
  * @brief Check if a command exists in PATH

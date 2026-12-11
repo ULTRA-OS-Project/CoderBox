@@ -173,6 +173,7 @@ void UCGDBPlugin::HandleAsyncRecord(const GDBMIRecord& record) {
 
 void UCGDBPlugin::HandleStopEvent(const GDBMIRecord& record) {
     SetState(DebugSessionState::Paused);
+    stoppedSinceRunToCursor_ = true;
     
     StopReason reason = StopReason::UnknownStop;
     SourceLocation location;

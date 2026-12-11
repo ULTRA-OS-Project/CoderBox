@@ -603,6 +603,17 @@ EvaluationResult UCDebugManager::Evaluate(const std::string& expression) {
     return activeDebugger_->Evaluate(expression);
 }
 
+EvaluationResult UCDebugManager::EvaluateWatch(const std::string& expression) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!activeDebugger_) {
+        EvaluationResult result;
+        result.success = false;
+        result.errorMessage = "No active debug session";
+        return result;
+    }
+    return activeDebugger_->Evaluate(expression, EvaluationContext::Watch);
+}
+
 bool UCDebugManager::SetVariable(const std::string& name, const std::string& value) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!activeDebugger_) return false;

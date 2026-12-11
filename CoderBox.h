@@ -125,6 +125,16 @@ struct CoderBoxConfig {
     // 1 = Variable Groups (partition into Current Line / Block / Function).
     int debuggerVariablesGrouping = 0;  // default: Flat
 
+    // View menu: which parts of the window show.
+    bool showProjectTree = true;
+    bool showOutputConsole = true;
+    bool showToolbar = true;
+    bool showStatusBar = true;
+
+    // Appearance: the look View > Theme chose - "system" (follow the
+    // desktop's light or dark), "light" or "dark".
+    std::string uiTheme = "system";
+
     /**
      * @brief Get default configuration
      */
@@ -324,6 +334,16 @@ public:
     void Clean();
     
     /**
+     * @brief Configure the active CMake project (cmake -S -B), on the build worker
+     */
+    bool CMakeConfigure();   // false: no CMake project (onError says so)
+
+    /**
+     * @brief Build every target of the active CMake project
+     */
+    bool CMakeBuildAll();    // false: no CMake project (onError says so)
+
+    /**
      * @brief Build and run the active project
      */
     void BuildAndRun();
@@ -436,8 +456,8 @@ private:
     
     BuildResult lastBuildResult;
 
-    // Running process handle
-    void* runningProcess = nullptr;
+    // Ends the program Run started (Build > Stop); a new one for each run.
+    std::shared_ptr<ProcessStopper> runStopper;
 
     // BuildAndRun() sets this; the onBuildComplete handler consumes it and
     // chains Run() on success.

@@ -212,6 +212,8 @@ private:
     // Parsing helpers
     Breakpoint ParseBreakpointResult(const GDBMIRecord& record);
     StackFrame ParseFrameResult(const std::map<std::string, GDBMIValue>& frame);
+    static std::string SummarizeFrameArgs(const GDBMIValue& argsList);
+    bool CreateVarObj(Variable& v, const std::string& expr, std::string* error);
     Variable ParseVariableResult(const std::map<std::string, GDBMIValue>& var);
     Variable ParseVarObjChild(const std::map<std::string, GDBMIValue>& child);
     // List a varobj's children, flattening GDB's synthetic public/protected/
@@ -240,6 +242,13 @@ private:
     DebugSessionState state_ = DebugSessionState::Inactive;
     int currentThreadId_ = 1;
     int currentFrameLevel_ = 0;
+
+    // The one-shot breakpoint of the last Run to Cursor. If the program stops
+    // elsewhere first it would still fire later, so it is deleted before the
+    // program runs again (GDB is not sent commands from the stop handler).
+    int runToCursorBp_ = -1;
+    std::atomic<bool> stoppedSinceRunToCursor_{false};
+    void DropRunToCursorBreakpoint();
     
     // Command handling
     std::atomic<int> nextToken_{1};

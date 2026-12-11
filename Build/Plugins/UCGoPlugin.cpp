@@ -3,6 +3,7 @@
 // Version: 1.0.0
 
 #include "UCGoPlugin.h"
+#include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
 #include <fstream>
@@ -1026,9 +1027,11 @@ bool UCGoPlugin::ExecuteCommand(const std::vector<std::string>& args, std::strin
     if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
     CloseHandle(oW); CloseHandle(eW);
     currentProcess = pi.hProcess;
-    char buf[4096]; DWORD n;
-    while (ReadFile(oR, buf, sizeof(buf)-1, &n, NULL) && n > 0) { if (cancelRequested) break; buf[n] = '\0'; output += buf; }
-    while (ReadFile(eR, buf, sizeof(buf)-1, &n, NULL) && n > 0) { if (cancelRequested) break; buf[n] = '\0'; error += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that filled the error pipe while its output was being read
+    // stalled until it was stopped.
+    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
+                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
     if (cancelRequested) TerminateProcess(pi.hProcess, 1);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); exitCode = static_cast<int>(ec);

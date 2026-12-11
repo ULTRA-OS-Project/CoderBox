@@ -1,12 +1,14 @@
 // UI/UltraCanvasSearchBar.cpp
 // Inline search and replace bar implementation
 // (copied from UltraCanvas/Apps/Texter; icon paths point at CoderBox resources)
+// Version: 1.3.0 - follows the theme: the bar's ground, its inputs and ghost buttons, the count's colour
 // Version: 1.2.1
 // Last Modified: 2026-06-22
 // Author: UltraCanvas Framework
 
 #include "UltraCanvasSearchBar.h"
 #include "UltraCanvasWindow.h"
+#include "UCCoderBoxTheme.h"
 #include <string>
 #include <algorithm>
 
@@ -30,6 +32,14 @@ namespace UltraCanvas {
 //  Right group: ✕ close button only — right-aligned
 //  ⚙ opens popup menu with: ☑ Case sensitive / ☑ Whole words
 
+    // An icon button on the bar: no face until the pointer is over it, its
+    // black line icon drawn in the theme's ink.
+    static void MakeGhost(const std::shared_ptr<UltraCanvasButton>& b) {
+        if (!b) return;
+        b->SetUseIconAsMask(true);
+        b->SetThemeVariant(ButtonVariant::Ghost);
+    }
+
     UltraCanvasSearchBar::UltraCanvasSearchBar(const std::string& id)
             : UltraCanvasContainer(id)
     {
@@ -42,8 +52,6 @@ namespace UltraCanvas {
     }
 
     void UltraCanvasSearchBar::Initialize() {
-        SetBackgroundColor(Color(245, 245, 245, 255));
-
         // Disable container scrollbars — this is a fixed-height bar.
         ContainerStyle cs;
         cs.autoShowScrollbars = false;
@@ -71,6 +79,14 @@ namespace UltraCanvas {
 
         BuildSettingsMenu();
         WireCallbacks();
+
+        // The icon buttons sit on the bar (ghost) and draw their black line
+        // icons in the theme's ink; Replace and Replace all are buttons.
+        for (auto& b : {searchIconButton, firstMatchButton, nextButton, prevButton,
+                        settingsButton, closeButton}) {
+            MakeGhost(b);
+        }
+        ApplyColors(UltraCanvasTheme::Current());
 
         SetVisible(false); // hidden until Ctrl+F / Ctrl+H
     }
@@ -129,7 +145,6 @@ namespace UltraCanvas {
         countLabel->size.width = CSSLayout::Dimension::Px(CountLabelW);
         countLabel->SetText("");
         countLabel->SetFontSize(11);
-        countLabel->SetTextColor(Color(120, 120, 120, 255));
         countLabel->SetAlignment(TextAlignment::Left);
         fixed(countLabel);
         findRow->AddChild(countLabel);
@@ -243,6 +258,7 @@ namespace UltraCanvas {
         replaceIconButton->SetAcceptsFocus(false);
         replaceIconButton->SetTooltip("Replace History");
         replaceIconButton->onClick = [this]() { ShowHistoryMenu(true); };
+        MakeGhost(replaceIconButton);
         fixed(replaceIconButton);
         replaceRow->AddChild(replaceIconButton);
 
@@ -451,20 +467,30 @@ namespace UltraCanvas {
 
         if (totalMatches < 0) {
             countLabel->SetText("...");
-            countLabel->SetTextColor(Color(120, 120, 120, 255));
-            return;
-        }
-
-        if (totalMatches == 0) {
+            countState = CountState::Searching;
+        } else if (totalMatches == 0) {
             countLabel->SetText("\u26A0 ...");
-            countLabel->SetTextColor(Color(200, 60, 60, 255));
             countLabel->SetTooltip("No matches found");
+            countState = CountState::NoMatch;
         } else if (currentIndex > 0) {
             countLabel->SetText(std::to_string(currentIndex) + " / " + std::to_string(totalMatches));
-            countLabel->SetTextColor(Color(60, 150, 60, 255));
+            countState = CountState::Found;
         } else {
             countLabel->SetText(std::to_string(totalMatches) + " found");
-            countLabel->SetTextColor(Color(60, 150, 60, 255));
+            countState = CountState::Found;
+        }
+        ColorCount();
+    }
+
+    void UltraCanvasSearchBar::ColorCount() {
+        if (!countLabel) return;
+        const UltraCanvasTheme& theme = UltraCanvasTheme::Current();
+        switch (countState) {
+            case CountState::Searching: countLabel->SetTextColor(theme.roles.inkMuted); break;
+            case CountState::NoMatch:   countLabel->SetTextColor(theme.roles.danger); break;
+            case CountState::Found:
+                countLabel->SetTextColor(theme.Role(CoderBox::Roles::SearchFound, theme.roles.ink));
+                break;
         }
     }
 
@@ -497,79 +523,14 @@ namespace UltraCanvas {
 
     // ── THEME ─────────────────────────────────────────────────────────────────
 
-    void UltraCanvasSearchBar::ApplyDarkTheme() {
-        SetBackgroundColor(Color(40, 40, 40, 255));
-
-        auto applyInputDark = [](std::shared_ptr<UltraCanvasTextInput> inp) {
-            if (!inp) return;
-            TextInputStyle s = inp->GetStyle();
-            s.backgroundColor = Color(55, 55, 55, 255);
-            s.textColor       = Color(210, 210, 210, 255);
-            s.borderColor     = Color(70, 70, 70, 255);
-            inp->SetStyle(s);
-        };
-        applyInputDark(searchInput);
-        applyInputDark(replaceInput);
-
-        if (countLabel) countLabel->SetTextColor(Color(160, 160, 160, 255));
-
-        auto applyBtnDark = [](std::shared_ptr<UltraCanvasButton> btn) {
-            if (!btn) return;
-            ButtonStyle s = btn->GetStyle();
-            s.normalColor = Color(40, 40, 40, 255);
-            s.hoverColor  = Color(60, 60, 60, 255);
-            s.normalTextColor   = Color(200, 200, 200, 255);
-            btn->SetStyle(s);
-        };
-        applyBtnDark(searchIconButton);
-        applyBtnDark(nextButton);
-        applyBtnDark(prevButton);
-        applyBtnDark(firstMatchButton);
-        applyBtnDark(settingsButton);
-        applyBtnDark(closeButton);
-        applyBtnDark(replaceIconButton);
-        applyBtnDark(replaceButton);
-        applyBtnDark(replaceAllButton);
-
-        if (replaceRow) replaceRow->SetBackgroundColor(Color(36, 36, 36, 255));
-        RequestRedraw();
+    void UltraCanvasSearchBar::OnThemeChanged(const UltraCanvasTheme& theme) {
+        UltraCanvasContainer::OnThemeChanged(theme);   // the inputs and buttons
+        ApplyColors(theme);
     }
 
-    void UltraCanvasSearchBar::ApplyLightTheme() {
-        SetBackgroundColor(Color(245, 245, 245, 255));
-
-        auto applyInputLight = [](std::shared_ptr<UltraCanvasTextInput> inp) {
-            if (!inp) return;
-            TextInputStyle s = inp->GetStyle();
-            s.backgroundColor = Color(255, 255, 255, 255);
-            s.textColor       = Color(30, 30, 30, 255);
-            s.borderColor     = Color(200, 200, 200, 255);
-            inp->SetStyle(s);
-        };
-        applyInputLight(searchInput);
-        applyInputLight(replaceInput);
-
-        if (countLabel) countLabel->SetTextColor(Color(120, 120, 120, 255));
-
-        auto applyBtnLight = [](std::shared_ptr<UltraCanvasButton> btn) {
-            if (!btn) return;
-            ButtonStyle s = btn->GetStyle();
-            s.normalColor = Color(245, 245, 245, 255);
-            s.hoverColor  = Color(225, 225, 225, 255);
-            s.normalTextColor   = Color(60, 60, 60, 255);
-            btn->SetStyle(s);
-        };
-        applyBtnLight(searchIconButton);
-        applyBtnLight(nextButton);
-        applyBtnLight(prevButton);
-        applyBtnLight(firstMatchButton);
-        applyBtnLight(settingsButton);
-        applyBtnLight(closeButton);
-        applyBtnLight(replaceIconButton);
-        applyBtnLight(replaceButton);
-        applyBtnLight(replaceAllButton);
-
-        if (replaceRow) replaceRow->SetBackgroundColor(Color(238, 238, 238, 255));
+    void UltraCanvasSearchBar::ApplyColors(const UltraCanvasTheme& theme) {
+        SetBackgroundColor(theme.roles.raised);
+        ColorCount();
         RequestRedraw();
     }
 

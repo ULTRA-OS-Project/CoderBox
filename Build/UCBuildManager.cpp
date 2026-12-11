@@ -11,6 +11,8 @@
 #include <array>
 #include <filesystem>
 #include <thread>
+#include <mutex>
+#include <system_error>
 
 // Platform-specific includes
 #ifdef _WIN32
@@ -85,6 +87,7 @@ void UCBuildManager::Shutdown() {
     // Request shutdown
     shutdownRequested = true;
     cancelRequested = true;
+    buildStopper.Stop();
     
     // Wake up worker thread
     {
@@ -222,6 +225,7 @@ void UCBuildManager::ProcessAndEmitLine(const std::string& line) {
 void UCBuildManager::CancelBuild() {
     if (buildInProgress) {
         cancelRequested = true;
+        buildStopper.Stop();   // the cmake run in progress ends now
         SetState(BuildState::Cancelling);
     }
 }
@@ -272,7 +276,9 @@ BuildResult UCBuildManager::CMakeConfigureInternal(std::shared_ptr<UCCoderBoxPro
         project->rootDirectory,
         [this](const std::string& line) {
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
 
     result.exitCode = exitCode;
@@ -307,15 +313,41 @@ void UCBuildManager::CMakeConfigure(std::shared_ptr<UCCoderBoxProject> project) 
     }
 }
 
-void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target) {
+void UCBuildManager::QueueCMakeConfigure(std::shared_ptr<UCCoderBoxProject> project) {
+    if (!project || !project->cmake.enabled) return;
+    BuildQueueItem item;
+    item.action = BuildQueueItem::Action::CMakeConfigure;
+    item.project = project;
+    item.job.projectPath = project->projectFilePath;
+    item.priority = 10;
+    item.queuedTime = std::chrono::steady_clock::now();
+    QueueBuild(item);
+}
+
+void UCBuildManager::QueueCMakeBuildAll(std::shared_ptr<UCCoderBoxProject> project) {
+    if (!project || !project->cmake.enabled) return;
+    BuildQueueItem item;
+    item.action = BuildQueueItem::Action::CMakeBuildAll;
+    item.project = project;
+    item.job.projectPath = project->projectFilePath;
+    item.job.configuration = project->GetActiveConfiguration();
+    item.priority = 10;
+    item.queuedTime = std::chrono::steady_clock::now();
+    QueueBuild(item);
+}
+
+void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, const std::string& target,
+                                bool allTargets) {
     if (!project || !project->cmake.enabled) return;
     
     SetState(BuildState::Compiling);
     buildInProgress = true;
     cancelRequested = false;
+    buildStopper.Reset();
     currentProject = project;
     
-    std::string targetName = target.empty() ? project->cmake.activeTarget : target;
+    std::string targetName = allTargets ? std::string()
+                           : target.empty() ? project->cmake.activeTarget : target;
     
     if (onBuildStart) {
         onBuildStart(project->name + (targetName.empty() ? "" : " (" + targetName + ")"));
@@ -349,7 +381,9 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
         [this](const std::string& line) {
             if (cancelRequested) return;
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
     
     auto endTime = std::chrono::steady_clock::now();
@@ -414,7 +448,9 @@ void UCBuildManager::CMakeClean(std::shared_ptr<UCCoderBoxProject> project) {
         project->rootDirectory,
         [this](const std::string& line) {
             ProcessAndEmitLine(line);
-        }
+        },
+        nullptr,
+        &buildStopper
     );
 
     SetState(BuildState::Finished);
@@ -425,8 +461,15 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     
     buildInProgress = true;
     cancelRequested = false;
+    buildStopper.Reset();
     currentProject = item.project;
     
+    // CMake Configure on its own: CMakeConfigure reports like a build.
+    if (item.action == BuildQueueItem::Action::CMakeConfigure) {
+        CMakeConfigure(item.project);
+        return;
+    }
+
     // Use CMake build if enabled
     if (item.project->cmake.enabled && !item.job.IsSingleFileBuild()) {
         // Auto-configure if the build directory hasn't been initialized yet.
@@ -447,7 +490,8 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
                 return;
             }
         }
-        CMakeBuild(item.project, item.project->cmake.activeTarget);
+        CMakeBuild(item.project, item.project->cmake.activeTarget,
+                   item.action == BuildQueueItem::Action::CMakeBuildAll);
         return;
     }
     
@@ -631,14 +675,85 @@ void UCBuildManager::QueueBuild(const BuildQueueItem& item) {
 // PROCESS UTILITIES
 // ============================================================================
 
-#ifdef _WIN32
-
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback
+) {
+    return ExecuteProcess(command, args, workDir, std::move(outputCallback), std::move(errorCallback), nullptr);
+}
+
+void ProcessStopper::Detach() {
+    std::lock_guard<std::mutex> lock(mutex);
+#ifdef _WIN32
+    process = nullptr;
+    job = nullptr;
+#else
+    pid = -1;
+#endif
+}
+
+#ifdef _WIN32
+
+namespace {
+// The job ends the process and every process it started (a build's make and
+// compilers); without one, the process alone.
+void TerminateProcessTree(void* process, void* job) {
+    if (job) TerminateJobObject(static_cast<HANDLE>(job), 1);
+    else if (process) TerminateProcess(static_cast<HANDLE>(process), 1);
+}
+} // namespace
+
+void ProcessStopper::Attach(void* processHandle, void* jobHandle) {
+    std::lock_guard<std::mutex> lock(mutex);
+    process = processHandle;
+    job = jobHandle;
+    if (stopRequested) TerminateProcessTree(process, job);
+}
+
+void ProcessStopper::Stop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    stopRequested = true;
+    TerminateProcessTree(process, job);
+}
+
+void ReadPipesTogether(void* outputPipe, void* errorPipe,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError) {
+    std::mutex deliver;   // the two callbacks never run at once
+    auto pump = [&deliver](HANDLE pipe, const std::function<void(const char*, size_t)>& sink) {
+        char buffer[4096];
+        DWORD bytesRead = 0;
+        while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0) {
+            if (!sink) continue;   // still drained, or the program would stall
+            std::lock_guard<std::mutex> lock(deliver);
+            sink(buffer, static_cast<size_t>(bytesRead));
+        }
+    };
+    // The error pipe on a thread of its own, the output pipe on this one.
+    // Without a thread (none to be had), one after the other as before.
+    std::thread errorReader;
+    try {
+        errorReader = std::thread(pump, static_cast<HANDLE>(errorPipe), std::cref(onError));
+    } catch (const std::system_error&) {
+    }
+    pump(static_cast<HANDLE>(outputPipe), onOutput);
+    if (errorReader.joinable()) {
+        errorReader.join();
+    } else {
+        pump(static_cast<HANDLE>(errorPipe), onError);
+    }
+}
+
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper
 ) {
     // Build command line
     std::string cmdLine = command;
@@ -677,13 +792,19 @@ int ExecuteProcess(
     std::vector<char> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back('\0');
     
+    // With a stopper the process starts suspended and is put in a job of its
+    // own before it runs, so everything it starts is in the job too and Stop
+    // ends them all, as the process group does on POSIX. That also matters
+    // for the reads below: a compiler left running would hold the pipes open.
+    HANDLE job = stopper ? CreateJobObjectA(NULL, NULL) : NULL;
+
     BOOL success = CreateProcessA(
         NULL,
         cmdBuf.data(),
         NULL,
         NULL,
         TRUE,
-        CREATE_NO_WINDOW,
+        CREATE_NO_WINDOW | (job ? CREATE_SUSPENDED : 0),
         NULL,
         workDir.empty() ? NULL : workDir.c_str(),
         &si,
@@ -694,62 +815,66 @@ int ExecuteProcess(
     CloseHandle(hStdErrWrite);
     
     if (!success) {
+        if (job) CloseHandle(job);
         CloseHandle(hStdOutRead);
         CloseHandle(hStdErrRead);
         return -1;
     }
-    
-    // Read output
-    char buffer[4096];
-    DWORD bytesRead;
-    std::string lineBuffer;
-    
-    while (ReadFile(hStdOutRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        buffer[bytesRead] = '\0';
-        lineBuffer += buffer;
-        
-        size_t pos;
-        while ((pos = lineBuffer.find('\n')) != std::string::npos) {
-            std::string line = lineBuffer.substr(0, pos);
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (outputCallback) {
-                outputCallback(line);
-            }
-            lineBuffer = lineBuffer.substr(pos + 1);
+    if (job) {
+        // A CoderBox started in a job that refuses nesting (before Windows 8)
+        // cannot put the process in another: Stop ends the process alone.
+        if (!AssignProcessToJobObject(job, pi.hProcess)) {
+            CloseHandle(job);
+            job = NULL;
         }
+        ResumeThread(pi.hThread);
     }
+    // Ending the processes closes the pipes' far ends, which ends the reads
+    // below.
+    if (stopper) stopper->Attach(pi.hProcess, job);
     
-    if (!lineBuffer.empty() && outputCallback) {
-        outputCallback(lineBuffer);
-    }
-    
-    // Read error output
-    lineBuffer.clear();
-    while (ReadFile(hStdErrRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        buffer[bytesRead] = '\0';
-        lineBuffer += buffer;
-        
+    // Read output: both pipes at once, as the POSIX version does with
+    // select(). Read one after the other, a program that wrote more error
+    // output than its pipe holds (a few KB) waited for room that only came
+    // once its normal output had ended - which was never - and stalled
+    // until it was stopped.
+    // A line without its newline is held until the rest of it arrives; the
+    // error output goes to outputCallback when there is no errorCallback.
+    const std::function<void(const std::string&)>& errorSink = errorCallback ? errorCallback : outputCallback;
+    std::string outputPending;
+    std::string errorPending;
+    auto split = [](std::string& pending, const char* data, size_t size,
+                    const std::function<void(const std::string&)>& emit) {
+        pending.append(data, size);
+        size_t start = 0;
         size_t pos;
-        while ((pos = lineBuffer.find('\n')) != std::string::npos) {
-            std::string line = lineBuffer.substr(0, pos);
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (errorCallback) {
-                errorCallback(line);
-            } else if (outputCallback) {
-                outputCallback(line);
-            }
-            lineBuffer = lineBuffer.substr(pos + 1);
+        while ((pos = pending.find('\n', start)) != std::string::npos) {
+            std::string line = pending.substr(start, pos - start);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (emit) emit(line);
+            start = pos + 1;
         }
-    }
+        pending.erase(0, start);
+    };
+    ReadPipesTogether(
+        hStdOutRead, hStdErrRead,
+        [&](const char* data, size_t size) { split(outputPending, data, size, outputCallback); },
+        [&](const char* data, size_t size) { split(errorPending, data, size, errorSink); });
+    // The last lines, ended by the pipe rather than a newline. The error
+    // output's was dropped before.
+    auto flush = [](std::string& pending, const std::function<void(const std::string&)>& emit) {
+        if (!pending.empty() && pending.back() == '\r') pending.pop_back();
+        if (!pending.empty() && emit) emit(pending);
+    };
+    flush(outputPending, outputCallback);
+    flush(errorPending, errorSink);
     
     WaitForSingleObject(pi.hProcess, INFINITE);
     
     DWORD exitCode;
     GetExitCodeProcess(pi.hProcess, &exitCode);
+    if (stopper) stopper->Detach();
+    if (job) CloseHandle(job);   // what the program left running runs on
     
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
@@ -820,12 +945,26 @@ void SetEnvVar(const std::string& name, const std::string& value) {
 
 #else  // POSIX
 
+void ProcessStopper::Attach(int processId) {
+    std::lock_guard<std::mutex> lock(mutex);
+    pid = processId;
+    if (stopRequested && pid > 0) kill(-pid, SIGTERM);
+}
+
+void ProcessStopper::Stop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    stopRequested = true;
+    // The child leads its own process group: what it started ends with it.
+    if (pid > 0) kill(-pid, SIGTERM);
+}
+
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper
 ) {
     int pipeOut[2];
     int pipeErr[2];
@@ -845,7 +984,10 @@ int ExecuteProcess(
     }
     
     if (pid == 0) {
-        // Child process
+        // Child process. With a stopper it leads a process group of its own,
+        // so Stop ends what it starts as well (a shell's commands, make's
+        // compilers).
+        if (stopper) setpgid(0, 0);
         close(pipeOut[0]);
         close(pipeErr[0]);
         
@@ -876,6 +1018,11 @@ int ExecuteProcess(
     // Parent process
     close(pipeOut[1]);
     close(pipeErr[1]);
+    if (stopper) {
+        setpgid(pid, pid);   // the child does it too; whichever runs first
+        stopper->Attach(pid);
+    }
+    std::chrono::steady_clock::time_point stopAsked{};
     
     // Read output
     char buffer[4096];
@@ -902,6 +1049,16 @@ int ExecuteProcess(
         tv.tv_usec = 100000;  // 100ms timeout
         
         int ret = select(maxfd, &readfds, NULL, NULL, &tv);
+
+        // Stopped and not gone two seconds after SIGTERM: SIGKILL.
+        if (stopper && stopper->StopRequested()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (stopAsked == std::chrono::steady_clock::time_point{}) {
+                stopAsked = now;
+            } else if (now - stopAsked > std::chrono::seconds(2)) {
+                kill(-pid, SIGKILL);
+            }
+        }
         
         if (ret > 0) {
             if (outOpen && FD_ISSET(pipeOut[0], &readfds)) {
@@ -954,11 +1111,28 @@ int ExecuteProcess(
     close(pipeOut[0]);
     close(pipeErr[0]);
     
-    int status;
-    waitpid(pid, &status, 0);
+    int status = 0;
+    if (stopper) {
+        // A program can close its output and run on: keep the stop working
+        // until it has gone.
+        while (waitpid(pid, &status, WNOHANG) == 0) {
+            if (stopper->StopRequested()) {
+                const auto now = std::chrono::steady_clock::now();
+                if (stopAsked == std::chrono::steady_clock::time_point{}) stopAsked = now;
+                else if (now - stopAsked > std::chrono::seconds(2)) kill(-pid, SIGKILL);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        stopper->Detach();
+    } else {
+        waitpid(pid, &status, 0);
+    }
     
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);   // as a shell reports it: 143 for SIGTERM
     }
     
     return -1;

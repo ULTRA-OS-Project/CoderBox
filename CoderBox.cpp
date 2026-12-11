@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <algorithm>
 #include <thread>
+#include <filesystem>
 
 // Platform-specific
 #ifdef _WIN32
@@ -99,6 +100,13 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesGrouping") {
             try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
         }
+        else if (key == "showProjectTree")   showProjectTree   = (value == "true" || value == "1");
+        else if (key == "showOutputConsole") showOutputConsole = (value == "true" || value == "1");
+        else if (key == "showToolbar")       showToolbar       = (value == "true" || value == "1");
+        else if (key == "showStatusBar")     showStatusBar     = (value == "true" || value == "1");
+        else if (key == "theme") {
+            if (value == "system" || value == "light" || value == "dark") uiTheme = value;
+        }
     }
 
     return true;
@@ -132,7 +140,16 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
 
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
-    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n";
+    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n\n";
+
+    file << "[View]\n";
+    file << "showProjectTree=" << (showProjectTree ? "true" : "false") << "\n";
+    file << "showOutputConsole=" << (showOutputConsole ? "true" : "false") << "\n";
+    file << "showToolbar=" << (showToolbar ? "true" : "false") << "\n";
+    file << "showStatusBar=" << (showStatusBar ? "true" : "false") << "\n\n";
+
+    file << "[Appearance]\n";
+    file << "theme=" << uiTheme << "\n";
 
     return true;
 }
@@ -456,6 +473,26 @@ void CoderBox::Clean() {
     UCBuildManager::Instance().CleanProject(activeProject);
 }
 
+bool CoderBox::CMakeConfigure() {
+    if (!activeProject || !activeProject->cmake.enabled) {
+        if (onError) onError("CMake Configure needs a CMake project: open a folder with a CMakeLists.txt.");
+        return false;
+    }
+    SetState(CoderBoxState::Building);
+    UCBuildManager::Instance().QueueCMakeConfigure(activeProject);
+    return true;
+}
+
+bool CoderBox::CMakeBuildAll() {
+    if (!activeProject || !activeProject->cmake.enabled) {
+        if (onError) onError("CMake Build needs a CMake project: open a folder with a CMakeLists.txt.");
+        return false;
+    }
+    SetState(CoderBoxState::Building);
+    UCBuildManager::Instance().QueueCMakeBuildAll(activeProject);
+    return true;
+}
+
 void CoderBox::BuildAndRun() {
     if (!activeProject) {
         std::cerr << "[CoderBox] No active project to build and run" << std::endl;
@@ -486,6 +523,16 @@ void CoderBox::Run() {
         outputPath = activeProject->ResolveExecutablePath();
     }
 
+    // Run (without Build) can be pressed before anything was built.
+    std::error_code ec;
+    const std::filesystem::path binFile(std::u8string(outputPath.begin(), outputPath.end()));
+    if (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec)) {
+        if (onError) onError("There is no built program to run yet" +
+                             (outputPath.empty() ? std::string(".") : ":\n" + outputPath) +
+                             "\n\nUse Build & Run to build it first.");
+        return;
+    }
+
     std::cout << "[CoderBox] Running: " << outputPath << std::endl;
     SetState(CoderBoxState::Running);
 
@@ -498,25 +545,23 @@ void CoderBox::Run() {
         workDir = (slash == std::string::npos) ? std::string(".") : binPath.substr(0, slash);
     }
 
-    std::thread([this, binPath, workDir]() {
+    auto stopper = std::make_shared<ProcessStopper>();
+    runStopper = stopper;
+    std::thread([this, binPath, workDir, stopper]() {
         auto lineCb = [this](const std::string& line) {
             if (onRunOutput) onRunOutput(line + "\n");
         };
-        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb);
+        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb, stopper.get());
+        if (stopper->StopRequested() && onRunOutput) onRunOutput("\n[Stopped]");
         if (onRunComplete) onRunComplete(exitCode);
         SetState(CoderBoxState::Ready);
     }).detach();
 }
 
 void CoderBox::Stop() {
-    if (runningProcess) {
-        // Kill running process (platform-specific)
-        runningProcess = nullptr;
-    }
-    
-    if (currentState == CoderBoxState::Running) {
-        SetState(CoderBoxState::Ready);
-    }
+    // Ends the program; its run thread reports the exit (onRunComplete) and
+    // sets the state back to Ready once it has gone.
+    if (runStopper) runStopper->Stop();
 }
 
 void CoderBox::CancelBuild() {

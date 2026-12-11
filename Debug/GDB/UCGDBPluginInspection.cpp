@@ -124,8 +124,62 @@ std::vector<StackFrame> UCGDBPlugin::GetCallStack(int threadId, int maxFrames) {
             }
         }
     }
-    
+
+    // -stack-list-frames carries no arguments: fetch them for the same frames in
+    // one call (a single-frame query, GetCurrentFrame, does without).
+    if (frames.size() > 1) {
+        GDBMIRecord argsResult = SendCommand(
+            "-stack-list-arguments --simple-values 0 " + std::to_string(frames.back().level));
+        auto stackArgsIt = argsResult.results.find("stack-args");
+        if (argsResult.IsSuccess() && stackArgsIt != argsResult.results.end() &&
+            stackArgsIt->second.IsList()) {
+            std::map<int, std::string> byLevel;
+            for (const auto& frameVal : stackArgsIt->second.listValue) {
+                if (!frameVal.IsTuple()) continue;
+                const GDBMITuple* t = &frameVal.tupleValue;
+                auto inner = t->find("frame");
+                if (inner != t->end() && inner->second.IsTuple()) t = &inner->second.tupleValue;
+                auto levelIt = t->find("level");
+                auto argsIt = t->find("args");
+                if (levelIt == t->end() || argsIt == t->end()) continue;
+                byLevel[std::atoi(levelIt->second.stringValue.c_str())] =
+                    SummarizeFrameArgs(argsIt->second);
+            }
+            for (auto& f : frames) {
+                auto it = byLevel.find(f.level);
+                if (it != byLevel.end()) f.args = it->second;
+            }
+        }
+    }
+
     return frames;
+}
+
+// One-line summary of a frame's arguments for the call stack: "a, b, count=3".
+// A value is shown only when it is short and plain (numbers, enums, chars,
+// bools); pointers, references, strings and structs show just the name. The
+// closure argument GDB passes to a lambda is left out.
+std::string UCGDBPlugin::SummarizeFrameArgs(const GDBMIValue& argsList) {
+    if (!argsList.IsList()) return "";
+    std::string out;
+    for (const auto& arg : argsList.listValue) {
+        std::string name, value;
+        if (arg.IsTuple()) {
+            auto nameIt = arg.tupleValue.find("name");
+            auto valueIt = arg.tupleValue.find("value");
+            if (nameIt != arg.tupleValue.end()) name = nameIt->second.stringValue;
+            if (valueIt != arg.tupleValue.end()) value = valueIt->second.stringValue;
+        } else {
+            name = arg.stringValue;   // print-values 0: a bare name
+        }
+        if (name.empty() || name == "__closure") continue;
+        const bool plain = !value.empty() && value.size() <= 16 &&
+                           value.rfind("0x", 0) != 0 && value.find('"') == std::string::npos &&
+                           value[0] != '@' && value[0] != '{' && value[0] != '<';
+        if (!out.empty()) out += ", ";
+        out += plain ? (name + "=" + value) : name;
+    }
+    return out;
 }
 
 bool UCGDBPlugin::SwitchFrame(int frameLevel) {
@@ -153,7 +207,12 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto fileIt = frame.find("fullname");
     if (fileIt == frame.end()) fileIt = frame.find("file");
-    if (fileIt != frame.end()) sf.location.filePath = fileIt->second.stringValue;
+    if (fileIt != frame.end()) {
+        sf.location.filePath = fileIt->second.stringValue;
+        const size_t slash = sf.location.filePath.find_last_of("/\\");
+        sf.location.fileName = (slash == std::string::npos)
+            ? sf.location.filePath : sf.location.filePath.substr(slash + 1);
+    }
     
     auto lineIt = frame.find("line");
     if (lineIt != frame.end()) sf.location.line = std::stoi(lineIt->second.stringValue);
@@ -165,25 +224,13 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto argsIt = frame.find("args");
     if (argsIt != frame.end() && argsIt->second.IsList()) {
-        std::ostringstream args;
-        bool first = true;
-        for (const auto& arg : argsIt->second.listValue) {
-            if (!first) args << ", ";
-            first = false;
-            if (arg.IsTuple()) {
-                auto nameIt = arg.tupleValue.find("name");
-                auto valueIt = arg.tupleValue.find("value");
-                if (nameIt != arg.tupleValue.end()) {
-                    args << nameIt->second.stringValue;
-                    if (valueIt != arg.tupleValue.end()) {
-                        args << "=" << valueIt->second.stringValue;
-                    }
-                }
-            }
-        }
-        sf.args = args.str();
+        sf.args = SummarizeFrameArgs(argsIt->second);
     }
-    
+
+    // Frames without debug info carry the library they are in ("from").
+    auto fromIt = frame.find("from");
+    if (fromIt != frame.end()) sf.moduleName = fromIt->second.stringValue;
+
     sf.hasDebugInfo = !sf.location.filePath.empty();
     sf.threadId = currentThreadId_;
     
@@ -219,7 +266,10 @@ std::vector<Variable> UCGDBPlugin::GetLocals() {
 std::vector<Variable> UCGDBPlugin::GetArguments() {
     std::vector<Variable> vars;
     
-    GDBMIRecord result = SendCommand(GDBMICommandBuilder::StackListArguments(2));
+    // Only the selected frame: without a range GDB lists every frame from 0, so
+    // a frame picked in the call stack would show frame 0's arguments.
+    const std::string level = std::to_string(currentFrameLevel_);
+    GDBMIRecord result = SendCommand("-stack-list-arguments 2 " + level + " " + level);
     if (!result.IsSuccess()) return vars;
     
     auto stackArgsIt = result.results.find("stack-args");
@@ -244,7 +294,7 @@ std::vector<Variable> UCGDBPlugin::GetArguments() {
                 vars.push_back(ParseVariableResult(argVal.tupleValue));
             }
         }
-        break; // Only current frame (it lists all frames; first is current)
+        break; // the range above holds just the selected frame
     }
 
     return vars;
@@ -257,11 +307,37 @@ std::vector<Variable> UCGDBPlugin::GetGlobals() {
 }
 
 EvaluationResult UCGDBPlugin::Evaluate(const std::string& expression) {
-    return Evaluate(expression, EvaluationContext::Watch);
+    // A plain value (hover, console, memory panel). The Watches tab asks for
+    // EvaluationContext::Watch explicitly, which also gives type and children.
+    return Evaluate(expression, EvaluationContext::Repl);
 }
 
 EvaluationResult UCGDBPlugin::Evaluate(const std::string& expression, EvaluationContext context) {
     EvaluationResult result;
+
+    // A watch is a variable object in the selected frame: value, type and
+    // (through variablesReference) expandable children, like a local.
+    if (context == EvaluationContext::Watch) {
+        result.variable.name = expression;
+        std::string error;
+        result.success = CreateVarObj(result.variable, expression, &error);
+        if (!result.success) {
+            // -var-create only says "unable to create variable object"; a plain
+            // evaluation gives the reason ("No symbol \"orders\" in current
+            // context.") - or a value, when only the varobj failed.
+            GDBMIRecord plain = SendCommand(GDBMICommandBuilder::DataEvaluateExpression(expression));
+            auto valueIt = plain.results.find("value");
+            if (plain.IsSuccess() && valueIt != plain.results.end()) {
+                result.success = true;
+                result.variable.value = valueIt->second.stringValue;
+            } else {
+                const std::string why = plain.GetError();
+                result.errorMessage = !why.empty() ? why : !error.empty() ? error : "cannot evaluate";
+            }
+        }
+        AssignCategory(result.variable);
+        return result;
+    }
     
     GDBMIRecord response = SendCommand(
         GDBMICommandBuilder::DataEvaluateExpression(expression));
@@ -485,46 +561,54 @@ Variable UCGDBPlugin::ParseVariableResult(const std::map<std::string, GDBMIValue
     auto typeIt = var.find("type");
     if (typeIt != var.end()) v.type = typeIt->second.stringValue;
 
-    if (!v.name.empty()) {
-        std::string varObjName = "var" + std::to_string(nextVariableRef_);
-        GDBMIRecord created = SendCommand(
-            GDBMICommandBuilder::VarCreate(varObjName, v.name));
-
-        if (created.IsSuccess()) {
-            // Authoritative type/value from the varobj (fills gaps left by
-            // -stack-list-locals, e.g. when it only returned a name).
-            auto ct = created.results.find("type");
-            if (ct != created.results.end() && !ct->second.stringValue.empty())
-                v.type = ct->second.stringValue;
-            auto cv = created.results.find("value");
-            if (cv != created.results.end() && v.value.empty())
-                v.value = cv->second.stringValue;
-
-            int numchild = 0;
-            auto nc = created.results.find("numchild");
-            if (nc != created.results.end() && !nc->second.stringValue.empty())
-                numchild = std::stoi(nc->second.stringValue);
-            bool hasMore = false;
-            auto hm = created.results.find("has_more");
-            if (hm != created.results.end())
-                hasMore = (hm->second.stringValue == "1");
-
-            v.numChildren = numchild;
-            v.hasChildren = (numchild > 0) || hasMore;
-
-            if (v.hasChildren) {
-                v.variablesReference = nextVariableRef_;
-                variableObjects_[nextVariableRef_] = varObjName;
-                nextVariableRef_++;
-            } else {
-                // Leaf: the varobj isn't needed for expansion.
-                SendCommand(GDBMICommandBuilder::VarDelete(varObjName));
-            }
-        }
-    }
+    if (!v.name.empty()) CreateVarObj(v, v.name, nullptr);
 
     AssignCategory(v);
     return v;
+}
+
+// Create a variable object for an expression in the selected frame and fill v
+// from it: type, value (kept if already set), and - when it has children - a
+// variablesReference for ExpandVariable. A leaf's varobj is deleted at once.
+// False (with GDB's message in *error) when the expression can't be evaluated.
+bool UCGDBPlugin::CreateVarObj(Variable& v, const std::string& expr, std::string* error) {
+    std::string varObjName = "var" + std::to_string(nextVariableRef_);
+    GDBMIRecord created = SendCommand(GDBMICommandBuilder::VarCreate(varObjName, expr));
+    if (!created.IsSuccess()) {
+        if (error) *error = created.GetError();
+        return false;
+    }
+
+    // Authoritative type/value from the varobj (fills gaps left by
+    // -stack-list-locals, e.g. when it only returned a name).
+    auto ct = created.results.find("type");
+    if (ct != created.results.end() && !ct->second.stringValue.empty())
+        v.type = ct->second.stringValue;
+    auto cv = created.results.find("value");
+    if (cv != created.results.end() && v.value.empty())
+        v.value = cv->second.stringValue;
+
+    int numchild = 0;
+    auto nc = created.results.find("numchild");
+    if (nc != created.results.end() && !nc->second.stringValue.empty())
+        numchild = std::stoi(nc->second.stringValue);
+    bool hasMore = false;
+    auto hm = created.results.find("has_more");
+    if (hm != created.results.end())
+        hasMore = (hm->second.stringValue == "1");
+
+    v.numChildren = numchild;
+    v.hasChildren = (numchild > 0) || hasMore;
+
+    if (v.hasChildren) {
+        v.variablesReference = nextVariableRef_;
+        variableObjects_[nextVariableRef_] = varObjName;
+        nextVariableRef_++;
+    } else {
+        // Leaf: the varobj isn't needed for expansion.
+        SendCommand(GDBMICommandBuilder::VarDelete(varObjName));
+    }
+    return true;
 }
 
 // A child returned by -var-list-children. The display name is the field's

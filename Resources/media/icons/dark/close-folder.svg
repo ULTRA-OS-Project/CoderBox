@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d4d4d4" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+  <!-- folder with a cross: File > Close Project -->
+  <path d="M12.5 14.5m11.5-9v17.5H0V3.5C0,2.122,1.121,1,2.5,1h5.618l4,2h9.382c1.379,0,2.5,1.122,2.5,2.5ZM1,3.5v3.5h22v-1.5c0-.827-.673-1.5-1.5-1.5h-9.618l-4-2H2.5c-.827,0-1.5.673-1.5,1.5Zm22,18.5v-14H1v14h22Z" fill="#d4d4d4" stroke="none"/>
+  <path d="M9.5 12.5l5 5M14.5 12.5l-5 5"/>
+</svg>

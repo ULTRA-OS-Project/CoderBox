@@ -26,10 +26,11 @@ void PrintUsage(const char* programName) {
     std::cout << "Options:\n";
     std::cout << "  --help, -h       Show this help message\n";
     std::cout << "  --version, -v    Show version information\n";
-    std::cout << "  --light          Use light theme\n";
-    std::cout << "  --dark           Use dark theme (default)\n";
-    std::cout << "  --highcontrast   Use high contrast theme\n";
-    std::cout << "  --width <n>      Set window width (default: 1280)\n";
+    std::cout << "  --light          Use the light theme for this run\n";
+    std::cout << "  --dark           Use the dark theme for this run\n";
+    std::cout << "  --highcontrast   Use the high-contrast theme for this run (dark unless --light)\n";
+    std::cout << "                   Without these: the View > Theme choice (default: follow the desktop)\n";
+    std::cout << "  --width <n>      Set window width (default: 1220)\n";
     std::cout << "  --height <n>     Set window height (default: 720)\n";
     std::cout << std::endl;
 }
@@ -62,14 +63,13 @@ CoderBoxConfiguration ParseArguments(int argc, char* argv[], std::string& projec
             exit(0);
         }
         else if (arg == "--light") {
-            config.darkTheme = false;
+            config.lookOverride = "light";
         }
         else if (arg == "--dark") {
-            config.darkTheme = true;
+            config.lookOverride = "dark";
         }
         else if (arg == "--highcontrast") {
-            // High contrast is typically dark-based
-            config.darkTheme = true;
+            config.highContrast = true;
         }
         else if (arg == "--width" && i + 1 < argc) {
             config.windowWidth = std::stoi(argv[++i]);
@@ -127,6 +127,11 @@ int main(int argc, char* argv[]) {
     // and the main event loop is already awake to repaint).
     auto* ui = app.get();
 
+    // What the build worker is doing, for the status line when it finishes:
+    // "Build succeeded", "CMake configure failed", ... Set on the UI thread
+    // before each job and read back there.
+    static std::string jobName = "Build";
+
     GetCoderBox().onBuildOutput = [ui](const std::string& line) {
         ui->PostToUIThread([ui, line] {
             ui->WriteBuildOutput(line + "\n");
@@ -146,7 +151,8 @@ int main(int argc, char* argv[]) {
     GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
         ui->PostToUIThread([ui, result] {
             ui->SetErrorCounts(result.errorCount, result.warningCount);
-            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+            ui->SetStatus(jobName + (result.success ? " succeeded" : " failed"));
+            jobName = "Build";
         });
     };
 
@@ -220,7 +226,8 @@ int main(int argc, char* argv[]) {
     GetCoderBox().onBuildComplete = [ui](const BuildResult& result) {
         ui->PostToUIThread([ui, result] {
             ui->SetErrorCounts(result.errorCount, result.warningCount);
-            ui->SetStatus(result.success ? "Build succeeded" : "Build failed");
+            ui->SetStatus(jobName + (result.success ? " succeeded" : " failed"));
+            jobName = "Build";
             if (debugRequested) {
                 debugRequested = false;
                 if (result.success) ui->StartDebugSession();
@@ -232,6 +239,17 @@ int main(int argc, char* argv[]) {
     // Connect UI commands to business logic
     app->onCommand = [ui](CoderBoxCommand cmd) {
         switch (cmd) {
+            case CoderBoxCommand::BuildCMakeConfigure:
+                ui->ClearOutput();
+                ui->SetActiveOutputTab(OutputTabType::Build);
+                if (GetCoderBox().CMakeConfigure()) jobName = "CMake configure";
+                break;
+            case CoderBoxCommand::BuildCMakeBuild:
+                ui->SaveAllFiles();
+                ui->ClearOutput();
+                ui->SetActiveOutputTab(OutputTabType::Build);
+                if (GetCoderBox().CMakeBuildAll()) jobName = "Build of all targets";
+                break;
             case CoderBoxCommand::BuildBuild:
                 ui->SaveAllFiles();
                 ui->ClearOutput();
@@ -249,6 +267,10 @@ int main(int argc, char* argv[]) {
                 ui->SaveAllFiles();
                 ui->ClearOutput();
                 GetCoderBox().BuildAndRun();   // build (if needed) then run
+                break;
+            case CoderBoxCommand::BuildRunOnly:
+                // Run what was built last; build output stays visible.
+                GetCoderBox().Run();
                 break;
             case CoderBoxCommand::BuildStop:
                 GetCoderBox().CancelBuild();

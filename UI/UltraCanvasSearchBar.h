@@ -1,5 +1,6 @@
 // Apps/Texter/UltraCanvasSearchBar.h
 // Inline search and replace bar — embedded panel in the editor (VS Code style)
+// Version: 1.3.0 - follows the theme (OnThemeChanged): no light or dark colours of its own
 // Version: 1.0.0
 // Last Modified: 2026-03-14
 // Author: UltraCanvas Framework
@@ -10,6 +11,7 @@
 #include "UltraCanvasButton.h"
 #include "UltraCanvasLabel.h"
 #include "UltraCanvasMenu.h"
+#include "UltraCanvasTheme.h"
 #include <string>
 #include <functional>
 #include <vector>
@@ -68,6 +70,13 @@ namespace UltraCanvas {
         std::vector<std::string> searchHistory;
         std::vector<std::string> replaceHistory;
         int maxHistoryItems = 50;
+
+        // What the match count says, for its colour (ColorCount).
+        enum class CountState { Searching, NoMatch, Found };
+        CountState countState = CountState::Searching;
+        void ColorCount();
+        // The bar's own ground and the count's colour from the theme.
+        void ApplyColors(const UltraCanvasTheme& theme);
 
         // ===== LAYOUT CONSTANTS =====
         static constexpr int RowHeight     = 32;
@@ -129,8 +138,9 @@ namespace UltraCanvas {
         const std::vector<std::string>& GetReplaceHistory() const { return replaceHistory; }
 
         // ===== THEME =====
-        void ApplyDarkTheme();
-        void ApplyLightTheme();
+        // The bar follows the theme: its inputs and buttons as every element
+        // does, its own ground and the match count's colour here.
+        void OnThemeChanged(const UltraCanvasTheme& theme) override;
 
         // Focus the search input
         void FocusSearchInput();
