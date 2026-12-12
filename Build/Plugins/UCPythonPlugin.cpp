@@ -1491,19 +1491,8 @@ bool UCPythonPlugin::ExecuteCommand(const std::vector<std::string>& args,
     if (args.empty()) return false;
     
     // Build command string
-    std::stringstream cmdStream;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) cmdStream << " ";
-        
-        // Quote arguments with spaces
-        if (args[i].find(' ') != std::string::npos) {
-            cmdStream << "\"" << args[i] << "\"";
-        } else {
-            cmdStream << args[i];
-        }
-    }
-    
-    std::string command = cmdStream.str();
+    // Each argument quoted as Windows splits it again (WindowsCommandLine)
+    std::string command = WindowsCommandLine(args);
     
 #ifdef _WIN32
     // Windows implementation using CreateProcess

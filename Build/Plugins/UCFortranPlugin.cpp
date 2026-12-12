@@ -1045,16 +1045,8 @@ bool UCFortranPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                      int& exitCode) {
     if (args.empty()) return false;
     
-    std::stringstream cmdStream;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) cmdStream << " ";
-        if (args[i].find(' ') != std::string::npos) {
-            cmdStream << "\"" << args[i] << "\"";
-        } else {
-            cmdStream << args[i];
-        }
-    }
-    std::string command = cmdStream.str();
+    // Each argument quoted as Windows splits it again (WindowsCommandLine)
+    std::string command = WindowsCommandLine(args);
     
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa;

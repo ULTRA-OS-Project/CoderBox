@@ -43,6 +43,37 @@ static int ComputeBuildJobs() {
     return (hc >= 2) ? static_cast<int>(hc - 1) : 1;
 }
 
+std::string QuoteWindowsArgument(const std::string& arg) {
+    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
+    std::string quoted = "\"";
+    size_t backslashes = 0;
+    for (char c : arg) {
+        if (c == '\\') {
+            ++backslashes;
+            continue;
+        }
+        if (c == '"') {
+            quoted.append(backslashes * 2 + 1, '\\');   // each one doubled, and the quote escaped
+        } else {
+            quoted.append(backslashes, '\\');
+        }
+        backslashes = 0;
+        quoted.push_back(c);
+    }
+    quoted.append(backslashes * 2, '\\');   // before the closing quote: doubled
+    quoted.push_back('"');
+    return quoted;
+}
+
+std::string WindowsCommandLine(const std::vector<std::string>& args) {
+    std::string line;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) line.push_back(' ');
+        line += QuoteWindowsArgument(args[i]);
+    }
+    return line;
+}
+
 // ============================================================================
 // UCBUILDMANAGER IMPLEMENTATION
 // ============================================================================
@@ -934,15 +965,11 @@ int ExecuteProcess(
     std::function<void(const std::string&)> errorCallback,
     ProcessStopper* stopper
 ) {
-    // Build command line
-    std::string cmdLine = command;
+    // Build command line: the program too, which may be in a folder with a
+    // space ("C:\Program Files\...")
+    std::string cmdLine = QuoteWindowsArgument(command);
     for (const auto& arg : args) {
-        cmdLine += " ";
-        if (arg.find(' ') != std::string::npos) {
-            cmdLine += "\"" + arg + "\"";
-        } else {
-            cmdLine += arg;
-        }
+        cmdLine += " " + QuoteWindowsArgument(arg);
     }
     
     SECURITY_ATTRIBUTES saAttr;

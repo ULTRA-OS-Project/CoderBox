@@ -902,8 +902,7 @@ void UCJavaPlugin::SetConfig(const JavaPluginConfig& cfg) {
 bool UCJavaPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error, int& exitCode, const std::string& cwd) {
     if (args.empty()) return false;
     
-    std::stringstream ss; for (size_t i = 0; i < args.size(); ++i) { if (i > 0) ss << " "; if (args[i].find(' ') != std::string::npos) ss << "\"" << args[i] << "\""; else ss << args[i]; }
-    std::string cmd = ss.str();
+    std::string cmd = WindowsCommandLine(args);   // each argument quoted as Windows splits it again
     
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;

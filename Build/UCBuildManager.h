@@ -537,6 +537,23 @@ void ReadPipesTogether(int outputFd, int errorFd,
 #endif
 
 /**
+ * @brief One argument of a Windows command line, quoted so the program gets
+ *        it back as it was
+ *
+ * Windows passes a program one string, which the program splits again
+ * (CommandLineToArgvW, the C runtime): an argument with a space, a tab or a
+ * quote goes in quotes, a quote inside it as \", and backslashes before a
+ * quote doubled. An empty argument is "". Quoting only the ones with spaces
+ * lost the quotes inside an argument (Python's -c script) and empty ones.
+ */
+std::string QuoteWindowsArgument(const std::string& arg);
+
+/**
+ * @brief The arguments as one Windows command line (QuoteWindowsArgument each)
+ */
+std::string WindowsCommandLine(const std::vector<std::string>& args);
+
+/**
  * @brief Check if a command exists in PATH
  */
 bool CommandExists(const std::string& command);

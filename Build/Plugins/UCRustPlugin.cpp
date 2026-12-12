@@ -62,7 +62,7 @@ RustPluginConfig RustPluginConfig::Default() {
     config.toolchain = RustToolchain::Stable;
     config.defaultEdition = RustEdition::Edition2021;
     config.defaultProfile = CargoBuildProfile::Dev;
-    config.colorOutput = true;
+    config.colorOutput = false;
     config.enableClippy = true;
     return config;
 }
@@ -305,7 +305,7 @@ std::vector<std::string> UCRustPlugin::GenerateCommandLine(const std::vector<std
     if (cfg.debugSymbols || cfg.name == "Debug") args.push_back("-g");
     if (!cfg.outputName.empty()) { args.push_back("-o"); args.push_back(cfg.GetOutputPath()); }
     args.push_back("--error-format=json");
-    if (pluginConfig.colorOutput) args.push_back("--color=always");
+    args.push_back(pluginConfig.colorOutput ? "--color=always" : "--color=never");
     if (pluginConfig.warningsAsErrors) { args.push_back("-D"); args.push_back("warnings"); }
     for (const auto& a : cfg.extraArgs) args.push_back(a);
     for (const auto& f : files) args.push_back(f);
@@ -317,7 +317,7 @@ std::string UCRustPlugin::GetCargoExecutable() const { return pluginConfig.cargo
 
 std::vector<std::string> UCRustPlugin::GetCargoBaseArgs() const {
     std::vector<std::string> a; a.push_back(GetCargoExecutable());
-    if (pluginConfig.colorOutput) a.push_back("--color=always");
+    a.push_back(pluginConfig.colorOutput ? "--color=always" : "--color=never");
     if (pluginConfig.offline) a.push_back("--offline");
     if (pluginConfig.locked) a.push_back("--locked");
     if (pluginConfig.frozen) a.push_back("--frozen");
