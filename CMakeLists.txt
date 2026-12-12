@@ -28,16 +28,13 @@ option(CODERBOX_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
 # Compiler plugin options - enable/disable specific plugins
 option(CODERBOX_PLUGIN_GCC       "Build GCC/G++ compiler plugin"       ON)
 option(CODERBOX_PLUGIN_FREEPASCAL "Build FreePascal compiler plugin"   ON)
-# The following plugins have source-level issues (broken raw strings,
-# missing helper functions, stale type references). They are disabled
-# until the source is repaired — the IDE itself works without them.
-option(CODERBOX_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    OFF)
-option(CODERBOX_PLUGIN_PYTHON    "Build Python compiler plugin"        OFF)
-option(CODERBOX_PLUGIN_JAVA      "Build Java compiler plugin"          OFF)
-option(CODERBOX_PLUGIN_GO        "Build Go compiler plugin"            OFF)
-option(CODERBOX_PLUGIN_CSHARP    "Build C# compiler plugin"            OFF)
-option(CODERBOX_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       OFF)
-option(CODERBOX_PLUGIN_LUA       "Build Lua compiler plugin"           OFF)
+option(CODERBOX_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    ON)
+option(CODERBOX_PLUGIN_PYTHON    "Build Python compiler plugin"        ON)
+option(CODERBOX_PLUGIN_JAVA      "Build Java compiler plugin"          ON)
+option(CODERBOX_PLUGIN_GO        "Build Go compiler plugin"            ON)
+option(CODERBOX_PLUGIN_CSHARP    "Build C# compiler plugin"            ON)
+option(CODERBOX_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       ON)
+option(CODERBOX_PLUGIN_LUA       "Build Lua compiler plugin"           ON)
 
 # ============================================================================
 # C++ STANDARD AND COMPILER SETTINGS

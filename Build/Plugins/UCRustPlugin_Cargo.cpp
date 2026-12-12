@@ -53,13 +53,15 @@ BuildResult UCRustPlugin::CargoBuild(const std::string& proj, const BuildConfigu
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = err;   // shown in the Build tab
+    result.exitCode = code;
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) {
         if (line.empty() || line[0] != '{') continue;
         if (line.find("\"reason\":\"compiler-message\"") != std::string::npos) ParseJsonDiagnostic(line, result.messages);
-        else if (line.find("\"reason\":\"compiler-artifact\"") != std::string::npos) { auto a = ParseArtifact(line); if (onArtifactBuilt) onArtifactBuilt(a); if (!a.filePath.empty()) result.outputPath = a.filePath; }
+        else if (line.find("\"reason\":\"compiler-artifact\"") != std::string::npos) { auto a = ParseArtifact(line); if (onArtifactBuilt) onArtifactBuilt(a); if (!a.filePath.empty()) result.outputFile = a.filePath; }
     }
     if (cb && !err.empty()) cb(err);
     for (const auto& m : result.messages) { if (m.type == CompilerMessageType::Error || m.type == CompilerMessageType::FatalError) result.errorCount++; else if (m.type == CompilerMessageType::Warning) result.warningCount++; }
@@ -74,7 +76,7 @@ BuildResult UCRustPlugin::CargoRun(const std::string& proj, const std::vector<st
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     result.success = (code == 0);
     return result;
@@ -86,7 +88,7 @@ BuildResult UCRustPlugin::CargoCheck(const std::string& proj, std::function<void
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { if (!line.empty() && line[0] == '{' && line.find("\"reason\":\"compiler-message\"") != std::string::npos) ParseJsonDiagnostic(line, result.messages); }
     if (cb && !err.empty()) cb(err);
@@ -122,9 +124,9 @@ CargoPackageInfo UCRustPlugin::CargoMetadata(const std::string& proj) {
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code, proj) || code != 0) return info;
     std::smatch m;
-    if (std::regex_search(out, m, std::regex(R"("name"\s*:\s*"([^"]+)")"))) info.name = m[1];
-    if (std::regex_search(out, m, std::regex(R"("version"\s*:\s*"([^"]+)")"))) info.version = m[1];
-    if (std::regex_search(out, m, std::regex(R"("edition"\s*:\s*"(\d+)")"))) info.edition = StringToRustEdition(m[1]);
+    if (std::regex_search(out, m, std::regex(R"re("name"\s*:\s*"([^"]+)")re"))) info.name = m[1];
+    if (std::regex_search(out, m, std::regex(R"re("version"\s*:\s*"([^"]+)")re"))) info.version = m[1];
+    if (std::regex_search(out, m, std::regex(R"re("edition"\s*:\s*"(\d+)")re"))) info.edition = StringToRustEdition(m[1]);
     return info;
 }
 
@@ -133,7 +135,7 @@ std::vector<CargoPackageInfo> UCRustPlugin::CargoSearch(const std::string& query
     auto args = GetCargoBaseArgs(); args.push_back("search"); args.push_back("--limit"); args.push_back(std::to_string(limit)); args.push_back(query);
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code) || code != 0) return results;
-    std::regex re(R"(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)");
+    std::regex re(R"re(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)re");
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CargoPackageInfo i; i.name = m[1]; i.version = m[2]; i.description = m[3]; results.push_back(i); } }
     return results;
@@ -194,7 +196,7 @@ RustLintResult UCRustPlugin::CheckFormat(const std::string& proj, std::function<
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     std::regex re(R"(Diff in (.+) at line (\d+):)");
     std::istringstream iss(err); std::string line;
-    while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CompilerMessage msg; msg.type = CompilerMessageType::Warning; msg.file = m[1]; msg.line = std::stoi(m[2]); msg.message = "Not formatted"; result.messages.push_back(msg); result.warningCount++; } }
+    while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CompilerMessage msg; msg.type = CompilerMessageType::Warning; msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = "Not formatted"; result.messages.push_back(msg); result.warningCount++; } }
     result.passed = (code == 0);
     return result;
 }

@@ -31,7 +31,14 @@ enum class CompilerType {
     Rust,                   // Rust/Cargo (future)
     Python,                 // Python interpreter (future)
     Clang,                  // Clang/LLVM (future)
-    Custom                  // User-defined compiler
+    Custom,                 // User-defined compiler
+    // Added after Custom so the earlier values keep their numbers. The
+    // registry holds one plugin per type: these languages each need their own
+    Java,                   // javac / JDK
+    Go,                     // go toolchain
+    CSharp,                 // .NET SDK / Mono
+    Fortran,                // gfortran / ifort / flang
+    Lua                     // lua / luajit
 };
 
 /**
@@ -46,6 +53,11 @@ inline std::string CompilerTypeToString(CompilerType type) {
         case CompilerType::Python:      return "Python";
         case CompilerType::Clang:       return "Clang";
         case CompilerType::Custom:      return "Custom";
+        case CompilerType::Java:        return "Java";
+        case CompilerType::Go:          return "Go";
+        case CompilerType::CSharp:      return "CSharp";
+        case CompilerType::Fortran:     return "Fortran";
+        case CompilerType::Lua:         return "Lua";
         default:                        return "Unknown";
     }
 }
@@ -61,6 +73,11 @@ inline CompilerType StringToCompilerType(const std::string& str) {
     if (str == "Python")        return CompilerType::Python;
     if (str == "Clang")         return CompilerType::Clang;
     if (str == "Custom")        return CompilerType::Custom;
+    if (str == "Java")          return CompilerType::Java;
+    if (str == "Go")            return CompilerType::Go;
+    if (str == "CSharp" || str == "C#") return CompilerType::CSharp;
+    if (str == "Fortran")       return CompilerType::Fortran;
+    if (str == "Lua")           return CompilerType::Lua;
     return CompilerType::Unknown;
 }
 
@@ -107,6 +124,11 @@ enum class ProjectFileType {
     SourcePascal,           // .pas, .pp, .p, .lpr
     SourceRust,             // .rs
     SourcePython,           // .py
+    SourceJava,             // .java
+    SourceGo,               // .go
+    SourceCSharp,           // .cs
+    SourceFortran,          // .f, .f90, .f95, .f03, .f08, .for
+    SourceLua,              // .lua
     Header,                 // .h, .hpp, .hxx, .h++
     Resource,               // .rc, .res
     CMakeFile,              // CMakeLists.txt, *.cmake
@@ -159,6 +181,14 @@ inline ProjectFileType DetectProjectFileType(const std::string& filePath) {
     
     // Python sources
     if (ext == "py" || ext == "pyw") return ProjectFileType::SourcePython;
+
+    if (ext == "java") return ProjectFileType::SourceJava;
+    if (ext == "go") return ProjectFileType::SourceGo;
+    if (ext == "cs") return ProjectFileType::SourceCSharp;
+    if (ext == "f" || ext == "for" || ext == "f90" || ext == "f95" || ext == "f03" || ext == "f08") {
+        return ProjectFileType::SourceFortran;
+    }
+    if (ext == "lua") return ProjectFileType::SourceLua;
     
     // Headers
     if (ext == "h" || ext == "hpp" || ext == "hxx" || ext == "h++" || ext == "hh") {
@@ -195,7 +225,12 @@ inline bool IsSourceFile(ProjectFileType type) {
            type == ProjectFileType::SourceCpp ||
            type == ProjectFileType::SourcePascal ||
            type == ProjectFileType::SourceRust ||
-           type == ProjectFileType::SourcePython;
+           type == ProjectFileType::SourcePython ||
+           type == ProjectFileType::SourceJava ||
+           type == ProjectFileType::SourceGo ||
+           type == ProjectFileType::SourceCSharp ||
+           type == ProjectFileType::SourceFortran ||
+           type == ProjectFileType::SourceLua;
 }
 
 // ============================================================================
@@ -352,7 +387,13 @@ struct BuildConfiguration {
     
     // Additional linker flags
     std::vector<std::string> linkerFlags;
-    
+
+    // Arguments handed as they are to the tool of a language other than
+    // C / C++ (rustc, javac, gfortran ...), and for an interpreted language
+    // (Python, Lua) to the script; compilerFlags hold GCC flags those tools
+    // do not take
+    std::vector<std::string> extraArgs;
+
     // Optimization level (0-3)
     int optimizationLevel = 0;
     

@@ -570,30 +570,71 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     int totalFiles = static_cast<int>(item.job.sourceFiles.size());
     int completedFiles = 0;
     
-    BuildResult result = plugin->CompileSync(item.job.sourceFiles, item.job.configuration);
+    // A project's source list holds every language's sources: the compiler
+    // gets only its own. GCC keeps the project's C and C++ files together
+    // (a C++ project's .c files go to g++ too); any other plugin takes the
+    // files it says it compiles
+    std::vector<std::string> pluginSources;
+    const CompilerType compilerType = plugin->GetCompilerType();
+    const bool gccFamily = compilerType == CompilerType::GCC ||
+                           compilerType == CompilerType::GPlusPlus ||
+                           compilerType == CompilerType::Clang;
+    for (const auto& file : item.job.sourceFiles) {
+        ProjectFileType fileType = DetectProjectFileType(file);
+        bool cOrCpp = fileType == ProjectFileType::SourceC || fileType == ProjectFileType::SourceCpp;
+        if (gccFamily ? cOrCpp || plugin->CanCompile(file) : plugin->CanCompile(file)) {
+            pluginSources.push_back(file);
+        }
+    }
 
-    // Stream the captured raw output line-by-line through ProcessAndEmitLine
-    // so the UI sees compiler output (and parsed errors/warnings) just like
-    // it does for the CMake path. CompileSync runs synchronously and only
-    // hands back the full buffer, so we replay it here.
+    BuildResult result = plugin->CompileSync(pluginSources, item.job.configuration);
+
+    // GCC and FreePascal output goes through the parser this build manager
+    // has for it. The other languages' plugins read their compiler's output
+    // themselves (rustc's JSON, Python's tracebacks ...): when such a plugin
+    // found messages, those fill the Errors and Warnings tabs and its counts
+    // stand, and its output is shown as it is, not read a second time
+    const bool ownParser = gccFamily || compilerType == CompilerType::FreePascal;
+    const bool pluginMessages = !ownParser && !result.messages.empty();
+
+    // Stream the captured raw output line-by-line so the UI sees compiler
+    // output (and parsed errors/warnings) just like it does for the CMake
+    // path. CompileSync runs synchronously and only hands back the full
+    // buffer, so we replay it here.
+    auto emitLine = [&](const std::string& line) {
+        if (!pluginMessages) {
+            ProcessAndEmitLine(line);
+        } else if (onOutputLine) {
+            onOutputLine(line);
+        }
+    };
     if (!result.rawOutput.empty()) {
         std::string buf;
         for (char c : result.rawOutput) {
             if (c == '\n') {
-                ProcessAndEmitLine(buf);
+                emitLine(buf);
                 buf.clear();
             } else if (c != '\r') {
                 buf.push_back(c);
             }
         }
-        if (!buf.empty()) ProcessAndEmitLine(buf);
+        if (!buf.empty()) emitLine(buf);
     }
     
     auto endTime = std::chrono::steady_clock::now();
     result.buildTimeSeconds = std::chrono::duration<double>(endTime - startTime).count();
-    result.errorCount = buildOutput.GetErrorCount();
-    result.warningCount = buildOutput.GetWarningCount();
-    
+
+    if (pluginMessages) {
+        if (onCompilerMessage) {
+            for (const auto& msg : result.messages) {
+                if (msg.type != CompilerMessageType::Info) onCompilerMessage(msg);
+            }
+        }
+    } else {
+        result.errorCount = buildOutput.GetErrorCount();
+        result.warningCount = buildOutput.GetWarningCount();
+    }
+
     // Update messages from parser
     if (result.messages.empty()) {
         result.messages = buildOutput.GetMessages();

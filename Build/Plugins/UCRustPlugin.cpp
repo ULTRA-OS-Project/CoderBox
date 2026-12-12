@@ -180,8 +180,9 @@ void UCRustPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
     std::function<void(const BuildResult&)> onComplete, std::function<void(const std::string&)> onLine, std::function<void(float)> onProg) {
     if (buildInProgress) {
         BuildResult r; r.success = false; r.errorCount = 1;
-        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
-        if (onComplete) onComplete(r); return;
+        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
+        if (onComplete) onComplete(r);
+        return;
     }
     buildInProgress = true; cancelRequested = false;
     buildThread = std::thread([this, files, cfg, onComplete]() {
@@ -191,7 +192,7 @@ void UCRustPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
 
 BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
     BuildResult result; result.success = false;
-    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No files"}); result.errorCount = 1; return result; }
+    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No files"}); result.errorCount = 1; return result; }
     
     std::string dir; size_t slash = files[0].rfind('/');
     if (slash == std::string::npos) slash = files[0].rfind('\\');
@@ -205,9 +206,9 @@ BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, con
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     bool ok = ExecuteCommand(cmd, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
-    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to run rustc"}); result.errorCount = 1; return result; }
+    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run rustc"}); result.errorCount = 1; return result; }
     
     std::istringstream iss(out + err); std::string line;
     while (std::getline(iss, line)) {
@@ -219,6 +220,10 @@ BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, con
         if (m.type == CompilerMessageType::Error || m.type == CompilerMessageType::FatalError) result.errorCount++;
         else if (m.type == CompilerMessageType::Warning) result.warningCount++;
     }
+    // rustc speaks JSON here (--error-format=json): the Build tab gets the
+    // diagnostics as text instead
+    for (const auto& m : result.messages) result.rawOutput += m.Format() + "\n";
+    result.exitCode = code;
     result.success = (code == 0);
     return result;
 }
@@ -229,7 +234,7 @@ void UCRustPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -251,19 +256,19 @@ CompilerMessage UCRustPlugin::ParseOutputLine(const std::string& line) {
         msg.message = m[2]; std::string lvl = m[1];
         msg.type = lvl == "error" ? CompilerMessageType::Error : lvl == "warning" ? CompilerMessageType::Warning : CompilerMessageType::Note;
     } else if (std::regex_search(line, m, std::regex(R"(^\s*--> (.+):(\d+):(\d+)$)"))) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]); msg.message = "";
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]); msg.message = "";
     }
     return msg;
 }
 
 void UCRustPlugin::ParseJsonDiagnostic(const std::string& json, std::vector<CompilerMessage>& msgs) {
     CompilerMessage msg; msg.type = CompilerMessageType::Info; std::smatch m;
-    if (std::regex_search(json, m, std::regex(R"("level"\s*:\s*"(\w+)")"))) {
+    if (std::regex_search(json, m, std::regex(R"re("level"\s*:\s*"(\w+)")re"))) {
         std::string l = m[1]; msg.type = l == "error" ? CompilerMessageType::Error : l == "warning" ? CompilerMessageType::Warning : CompilerMessageType::Note;
     }
-    if (std::regex_search(json, m, std::regex(R"("message"\s*:\s*"([^"]+)")"))) msg.message = m[1];
-    if (std::regex_search(json, m, std::regex(R"("code"\s*:\s*\{\s*"code"\s*:\s*"([^"]+)")"))) msg.message = "[" + m[1].str() + "] " + msg.message;
-    if (std::regex_search(json, m, std::regex(R"("file_name"\s*:\s*"([^"]+)")"))) msg.file = m[1];
+    if (std::regex_search(json, m, std::regex(R"re("message"\s*:\s*"([^"]+)")re"))) msg.message = m[1];
+    if (std::regex_search(json, m, std::regex(R"re("code"\s*:\s*\{\s*"code"\s*:\s*"([^"]+)")re"))) msg.message = "[" + m[1].str() + "] " + msg.message;
+    if (std::regex_search(json, m, std::regex(R"re("file_name"\s*:\s*"([^"]+)")re"))) msg.filePath = m[1];
     if (std::regex_search(json, m, std::regex(R"("line_start"\s*:\s*(\d+))"))) msg.line = std::stoi(m[1]);
     if (std::regex_search(json, m, std::regex(R"("column_start"\s*:\s*(\d+))"))) msg.column = std::stoi(m[1]);
     if (!msg.message.empty()) msgs.push_back(msg);
@@ -272,9 +277,9 @@ void UCRustPlugin::ParseJsonDiagnostic(const std::string& json, std::vector<Comp
 CargoBuildArtifact UCRustPlugin::ParseArtifact(const std::string& json) {
     CargoBuildArtifact a; std::smatch m;
     if (std::regex_search(json, m, std::regex(R"("package_id"\s*:\s*"([^"]+))"))) { a.packageName = m[1]; size_t sp = a.packageName.find(' '); if (sp != std::string::npos) a.packageName = a.packageName.substr(0, sp); }
-    if (std::regex_search(json, m, std::regex(R"("target"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)")"))) a.targetName = m[1];
-    if (std::regex_search(json, m, std::regex(R"("kind"\s*:\s*\[\s*"([^"]+)"\s*\])"))) a.targetKind = m[1];
-    if (std::regex_search(json, m, std::regex(R"("filenames"\s*:\s*\[\s*"([^"]+)"\s*\])"))) a.filePath = m[1];
+    if (std::regex_search(json, m, std::regex(R"re("target"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)")re"))) a.targetName = m[1];
+    if (std::regex_search(json, m, std::regex(R"re("kind"\s*:\s*\[\s*"([^"]+)"\s*\])re"))) a.targetKind = m[1];
+    if (std::regex_search(json, m, std::regex(R"re("filenames"\s*:\s*\[\s*"([^"]+)"\s*\])re"))) a.filePath = m[1];
     if (std::regex_search(json, m, std::regex(R"("fresh"\s*:\s*(true|false))"))) a.fresh = m[1] == "true";
     return a;
 }
@@ -297,7 +302,7 @@ std::vector<std::string> UCRustPlugin::GenerateCommandLine(const std::vector<std
     args.push_back("--edition"); args.push_back(RustEditionToString(pluginConfig.defaultEdition));
     if (cfg.optimizationLevel > 0 || cfg.name == "Release") args.push_back("-O");
     if (cfg.debugSymbols || cfg.name == "Debug") args.push_back("-g");
-    if (!cfg.outputPath.empty() && !cfg.outputName.empty()) { args.push_back("-o"); args.push_back(cfg.outputPath + "/" + cfg.outputName); }
+    if (!cfg.outputName.empty()) { args.push_back("-o"); args.push_back(cfg.GetOutputPath()); }
     args.push_back("--error-format=json");
     if (pluginConfig.colorOutput) args.push_back("--color=always");
     if (pluginConfig.warningsAsErrors) { args.push_back("-D"); args.push_back("warnings"); }

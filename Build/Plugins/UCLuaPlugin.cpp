@@ -88,7 +88,7 @@ std::string UCLuaPlugin::GetPluginVersion() const {
 }
 
 CompilerType UCLuaPlugin::GetCompilerType() const {
-    return CompilerType::Custom;
+    return CompilerType::Lua;
 }
 
 std::string UCLuaPlugin::GetCompilerName() const {
@@ -322,7 +322,7 @@ void UCLuaPlugin::CompileAsync(
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
         if (onComplete) onComplete(result);
         return;
     }
@@ -345,7 +345,7 @@ BuildResult UCLuaPlugin::CompileSync(
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"});
         return result;
     }
     
@@ -359,7 +359,7 @@ void UCLuaPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -381,12 +381,13 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     msg.message = line;
     
     // Lua error format: lua: file.lua:10: message
-    // Or: file.lua:10: message
-    std::regex luaErrorRegex(R"(^(?:lua[^:]*:\s*)?([^:]+):(\d+):\s*(.+)$)");
+    // Or: file.lua:10: message. The interpreter names itself as it was
+    // started ("/usr/bin/lua:", "luajit:")
+    std::regex luaErrorRegex(R"(^(?:\S*lua[^:\s]*:\s+)?([^:]+):(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, luaErrorRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = match[3].str();
         
@@ -413,7 +414,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     // Teal error format: file.tl:10:5: error message
     std::regex tealErrorRegex(R"(^([^:]+):(\d+):(\d+):\s*(.+)$)");
     if (std::regex_search(line, match, tealErrorRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         msg.message = match[4].str();
@@ -431,7 +432,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     // Traceback entry: [C]: in function 'xxx' or file.lua:10: in function 'xxx'
     std::regex traceRegex(R"(^\s*([^:]+):(\d+):\s*in\s+(.+)$)");
     if (std::regex_search(line, match, traceRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = "in " + match[3].str();
         msg.type = CompilerMessageType::Note;
@@ -583,8 +584,10 @@ BuildResult UCLuaPlugin::RunScript(const std::string& scriptFile,
     
     auto startTime = std::chrono::steady_clock::now();
     bool executed = ExecuteCommand(cmdArgs, output, error, exitCode);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     // Restore environment
     if (!pluginConfig.packagePaths.empty()) {
@@ -599,7 +602,7 @@ BuildResult UCLuaPlugin::RunScript(const std::string& scriptFile,
     if (!executed) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to run Lua"});
+        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run Lua"});
         return result;
     }
     
@@ -618,6 +621,12 @@ BuildResult UCLuaPlugin::RunScript(const std::string& scriptFile,
         while (std::getline(iss, line)) {
             if (line.empty()) continue;
             CompilerMessage msg = ParseOutputLine(line);
+            // Lua shortens a long path to ".../tail": give back the script's own
+            if (msg.filePath.rfind("...", 0) == 0 && scriptFile.size() >= msg.filePath.size() - 3 &&
+                scriptFile.compare(scriptFile.size() - (msg.filePath.size() - 3), std::string::npos,
+                                   msg.filePath, 3, std::string::npos) == 0) {
+                msg.filePath = scriptFile;
+            }
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
                 result.messages.push_back(msg);
                 result.errorCount++;
@@ -651,7 +660,7 @@ BuildResult UCLuaPlugin::RunCode(const std::string& code,
     auto startTime = std::chrono::steady_clock::now();
     ExecuteCommand(args, output, error, exitCode);
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (onOutput) {
         if (!output.empty()) onOutput(output);
@@ -686,7 +695,7 @@ BuildResult UCLuaPlugin::RunScriptWithTimeout(const std::string& scriptFile,
     // Fork and exec with timeout monitoring
     int op[2], ep[2];
     if (pipe(op) == -1 || pipe(ep) == -1) {
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Failed to create pipes"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Failed to create pipes"});
         result.errorCount = 1;
         return result;
     }
@@ -694,7 +703,7 @@ BuildResult UCLuaPlugin::RunScriptWithTimeout(const std::string& scriptFile,
     pid_t pid = fork();
     if (pid == -1) {
         close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Failed to fork process"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Failed to fork process"});
         result.errorCount = 1;
         return result;
     }
@@ -910,7 +919,7 @@ BuildResult UCLuaPlugin::CheckSyntax(const std::string& sourceFile) {
     auto startTime = std::chrono::steady_clock::now();
     ExecuteCommand(args, output, error, exitCode);
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!error.empty()) {
         std::istringstream iss(error);
@@ -1294,7 +1303,7 @@ BuildResult UCLuaPlugin::CompileTeal(const std::string& tealFile, const std::str
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Teal not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Teal not found"});
         return result;
     }
     
@@ -1335,7 +1344,7 @@ BuildResult UCLuaPlugin::CheckTeal(const std::string& tealFile) {
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Teal not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Teal not found"});
         return result;
     }
     
@@ -1393,7 +1402,7 @@ BuildResult UCLuaPlugin::CompileMoonScript(const std::string& moonFile, const st
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "MoonScript not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "MoonScript not found"});
         return result;
     }
     
@@ -1432,7 +1441,7 @@ BuildResult UCLuaPlugin::CheckMoonScript(const std::string& moonFile) {
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "MoonScript not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "MoonScript not found"});
         return result;
     }
     
@@ -1447,7 +1456,7 @@ BuildResult UCLuaPlugin::CheckMoonScript(const std::string& moonFile) {
     ExecuteCommand(args, output, error, exitCode);
     
     if (!error.empty()) {
-        result.messages.push_back({CompilerMessageType::Error, moonFile, 0, 0, error});
+        result.messages.push_back({CompilerMessageType::Error, moonFile, 0, 0, "", error});
         result.errorCount = 1;
     }
     

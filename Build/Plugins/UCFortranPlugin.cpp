@@ -82,7 +82,7 @@ std::string UCFortranPlugin::GetPluginVersion() const {
 }
 
 CompilerType UCFortranPlugin::GetCompilerType() const {
-    return CompilerType::Custom;  // No specific Fortran enum, use Custom
+    return CompilerType::Fortran;
 }
 
 std::string UCFortranPlugin::GetCompilerName() const {
@@ -258,7 +258,7 @@ void UCFortranPlugin::CompileAsync(
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
         if (onComplete) onComplete(result);
         return;
     }
@@ -281,7 +281,7 @@ BuildResult UCFortranPlugin::CompileSync(
     result.success = false;
     
     if (sourceFiles.empty()) {
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files specified"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files specified"});
         result.errorCount = 1;
         return result;
     }
@@ -297,8 +297,10 @@ BuildResult UCFortranPlugin::CompileSync(
     
     auto startTime = std::chrono::steady_clock::now();
     bool executed = ExecuteCommand(commandLine, output, error, exitCode);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!executed) {
         result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, 
@@ -316,7 +318,7 @@ BuildResult UCFortranPlugin::CompileSync(
         if (line.empty()) continue;
         
         CompilerMessage msg = ParseOutputLine(line);
-        if (!msg.message.empty() || !msg.file.empty()) {
+        if (!msg.message.empty() || !msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
@@ -328,7 +330,7 @@ BuildResult UCFortranPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputPath = config.outputPath + "/" + config.outputName;
+    result.outputFile = config.GetOutputPath();
     
     return result;
 }
@@ -339,7 +341,7 @@ void UCFortranPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -396,7 +398,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     if (std::regex_search(line, match, msgRegex)) {
         std::string level = match[1].str();
         msg.message = match[2].str();
-        msg.file = pendingFile;
+        msg.filePath = pendingFile;
         msg.line = pendingLine;
         msg.column = pendingColumn;
         
@@ -418,7 +420,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     // Simple error format: file.f90:10: Error: message
     std::regex simpleRegex(R"(^(.+):(\d+):?\s*(Error|Warning|Fatal Error):\s*(.+)$)");
     if (std::regex_search(line, match, simpleRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         msg.message = match[4].str();
@@ -456,7 +458,7 @@ CompilerMessage UCFortranPlugin::ParseIntelMessage(const std::string& line) {
     std::smatch match;
     
     if (std::regex_search(line, match, intelRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         std::string code = match[4].str();
@@ -487,7 +489,7 @@ CompilerMessage UCFortranPlugin::ParseFlangMessage(const std::string& line) {
     std::smatch match;
     
     if (std::regex_search(line, match, flangRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string level = match[4].str();
@@ -599,7 +601,7 @@ std::vector<std::string> UCFortranPlugin::GenerateCommandLine(
     
     // Output
     args.push_back("-o");
-    args.push_back(config.outputPath + "/" + config.outputName);
+    args.push_back(config.GetOutputPath());
     
     // Library paths
     for (const auto& path : pluginConfig.libraryPaths) {

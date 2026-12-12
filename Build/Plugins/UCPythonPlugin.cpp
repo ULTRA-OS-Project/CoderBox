@@ -251,6 +251,7 @@ void UCPythonPlugin::CompileAsync(
             CompilerMessageType::Error,
             "",
             0, 0,
+            "",   // code
             "Another Python process is already running"
         });
         if (onComplete) onComplete(result);
@@ -279,6 +280,7 @@ BuildResult UCPythonPlugin::CompileSync(
             CompilerMessageType::Error,
             "",
             0, 0,
+            "",   // code
             "No Python files specified"
         });
         result.errorCount = 1;
@@ -295,15 +297,18 @@ BuildResult UCPythonPlugin::CompileSync(
     
     // Execute Python
     bool executed = ExecuteCommand(commandLine, output, error, exitCode);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!executed) {
         result.messages.push_back({
             CompilerMessageType::FatalError,
             "",
             0, 0,
+            "",   // code
             "Failed to execute Python interpreter"
         });
         result.errorCount = 1;
@@ -331,7 +336,7 @@ BuildResult UCPythonPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputPath = sourceFiles[0];  // Main script
+    result.outputFile = sourceFiles[0];  // Main script
     
     return result;
 }
@@ -344,7 +349,7 @@ void UCPythonPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -378,7 +383,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         
         // Parse file/line from traceback
         // Format: File "filename.py", line N, in <module>
-        std::regex fileLineRegex(R"(File "([^"]+)", line (\d+))");
+        std::regex fileLineRegex(R"re(File "([^"]+)", line (\d+))re");
         std::smatch match;
         if (std::regex_search(line, match, fileLineRegex)) {
             currentTracebackFile = match[1].str();
@@ -391,10 +396,10 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
             inTraceback = false;
             
             msg.type = CompilerMessageType::Error;
-            msg.file = currentTracebackFile;
+            msg.filePath = currentTracebackFile;
             msg.line = currentTracebackLine;
             msg.message = match[1].str() + ": " + match[2].str();
-            msg.rawOutput = currentTraceback;
+            msg.rawLine = currentTraceback;
             
             currentTraceback.clear();
             currentTracebackFile.clear();
@@ -411,13 +416,23 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     //     code
     //     ^
     // SyntaxError: message
-    std::regex syntaxErrorRegex(R"(^SyntaxError: (.+)$)");
+    // A syntax error comes with no "Traceback" line: its location is the
+    // File line before it, kept here for the error line that follows
     std::smatch match;
+    std::regex syntaxLocationRegex(R"re(^\s*File "([^"]+)", line (\d+))re");
+    if (std::regex_search(line, match, syntaxLocationRegex)) {
+        currentTracebackFile = match[1].str();
+        currentTracebackLine = std::stoi(match[2].str());
+        return msg;
+    }
+    std::regex syntaxErrorRegex(R"(^(SyntaxError|IndentationError|TabError): (.+)$)");
     if (std::regex_search(line, match, syntaxErrorRegex)) {
         msg.type = CompilerMessageType::Error;
-        msg.message = "SyntaxError: " + match[1].str();
-        msg.file = currentTracebackFile;
+        msg.message = match[1].str() + ": " + match[2].str();
+        msg.filePath = currentTracebackFile;
         msg.line = currentTracebackLine;
+        currentTracebackFile.clear();
+        currentTracebackLine = 0;
         return msg;
     }
     
@@ -426,7 +441,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     std::regex warningRegex(R"(^(.+):(\d+): (\w+Warning): (.+)$)");
     if (std::regex_search(line, match, warningRegex)) {
         msg.type = CompilerMessageType::Warning;
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = match[3].str() + ": " + match[4].str();
         return msg;
@@ -439,7 +454,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         if (warningType.find("Warning") != std::string::npos || 
             warningType.find("Deprecat") != std::string::npos) {
             msg.type = CompilerMessageType::Warning;
-            msg.file = match[1].str();
+            msg.filePath = match[1].str();
             msg.line = std::stoi(match[2].str());
             msg.message = warningType + ": " + match[4].str();
             return msg;
@@ -458,7 +473,7 @@ CompilerMessage UCPythonPlugin::ParsePylintMessage(const std::string& line) {
     std::smatch match;
     
     if (std::regex_search(line, match, pylintRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string code = match[4].str();
@@ -495,7 +510,7 @@ CompilerMessage UCPythonPlugin::ParseMypyMessage(const std::string& line) {
     std::smatch match;
     
     if (std::regex_search(line, match, mypyRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         msg.message = match[4].str();
@@ -521,7 +536,7 @@ CompilerMessage UCPythonPlugin::ParseFlake8Message(const std::string& line) {
     std::smatch match;
     
     if (std::regex_search(line, match, flake8Regex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string code = match[4].str();
@@ -944,7 +959,7 @@ PythonLintResult UCPythonPlugin::RunPylint(const std::vector<std::string>& files
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParsePylintMessage(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             switch (msg.type) {
@@ -1011,7 +1026,7 @@ PythonLintResult UCPythonPlugin::RunMypy(const std::vector<std::string>& files,
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParseMypyMessage(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error) {
@@ -1060,7 +1075,7 @@ PythonLintResult UCPythonPlugin::RunFlake8(const std::vector<std::string>& files
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParseFlake8Message(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error) {
@@ -1118,7 +1133,7 @@ PythonLintResult UCPythonPlugin::CheckBlackFormatting(const std::vector<std::str
         if (std::regex_search(line, match, reformatRegex)) {
             CompilerMessage msg;
             msg.type = CompilerMessageType::Warning;
-            msg.file = match[1].str();
+            msg.filePath = match[1].str();
             msg.message = "File would be reformatted by black";
             result.messages.push_back(msg);
             result.warningCount++;
@@ -1382,7 +1397,7 @@ void UCPythonPlugin::StopDebugServer() {
 #ifdef _WIN32
         TerminateProcess(debugProcess, 0);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(debugProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(debugProcess)), SIGTERM);
 #endif
         debugProcess = nullptr;
     }
@@ -1427,7 +1442,7 @@ void UCPythonPlugin::StopREPL() {
 #ifdef _WIN32
         TerminateProcess(replProcess, 0);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(replProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(replProcess)), SIGTERM);
 #endif
         replProcess = nullptr;
     }

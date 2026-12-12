@@ -10,6 +10,7 @@
 #include <regex>
 #include <cstdlib>
 #include <chrono>
+#include <filesystem>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -62,7 +63,7 @@ UCJavaPlugin::~UCJavaPlugin() { Cancel(); if (buildThread.joinable()) buildThrea
 
 std::string UCJavaPlugin::GetPluginName() const { return "Java Compiler Plugin"; }
 std::string UCJavaPlugin::GetPluginVersion() const { return "1.0.0"; }
-CompilerType UCJavaPlugin::GetCompilerType() const { return CompilerType::Custom; }
+CompilerType UCJavaPlugin::GetCompilerType() const { return CompilerType::Java; }
 std::string UCJavaPlugin::GetCompilerName() const { return JDKTypeToString(detectedJDKType) + " " + detectedVersionString; }
 
 // ============================================================================
@@ -196,8 +197,9 @@ void UCJavaPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
     std::function<void(const BuildResult&)> onComplete, std::function<void(const std::string&)>, std::function<void(float)>) {
     if (buildInProgress) {
         BuildResult r; r.success = false; r.errorCount = 1;
-        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
-        if (onComplete) onComplete(r); return;
+        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
+        if (onComplete) onComplete(r);
+        return;
     }
     buildInProgress = true; cancelRequested = false;
     buildThread = std::thread([this, files, cfg, onComplete]() {
@@ -207,21 +209,23 @@ void UCJavaPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
 
 BuildResult UCJavaPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
     BuildResult result; result.success = false;
-    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files"}); result.errorCount = 1; return result; }
+    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"}); result.errorCount = 1; return result; }
     
     auto cmd = GenerateCommandLine(files, cfg);
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     bool ok = ExecuteCommand(cmd, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = out + (!out.empty() && !err.empty() && out.back() != '\n' ? "\n" : "") + err;   // shown in the Build tab
+    result.exitCode = code;
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
-    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to execute javac"}); result.errorCount = 1; return result; }
+    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to execute javac"}); result.errorCount = 1; return result; }
     
     std::istringstream iss(out + "\n" + err); std::string line;
     while (std::getline(iss, line)) {
         if (line.empty()) continue;
         auto msg = ParseOutputLine(line);
-        if (!msg.message.empty() || !msg.file.empty()) {
+        if (!msg.message.empty() || !msg.filePath.empty()) {
             result.messages.push_back(msg);
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) result.errorCount++;
             else if (msg.type == CompilerMessageType::Warning) result.warningCount++;
@@ -237,7 +241,7 @@ void UCJavaPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -254,21 +258,21 @@ CompilerMessage UCJavaPlugin::ParseOutputLine(const std::string& line) {
     
     std::regex errRe(R"(^(.+\.java):(\d+):\s*(error|warning):\s*(.+)$)"); std::smatch m;
     if (std::regex_search(line, m, errRe)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.message = m[4];
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = m[4];
         msg.type = m[3].str() == "error" ? CompilerMessageType::Error : CompilerMessageType::Warning;
-        pendingFile = msg.file; pendingLine = msg.line; inErrorBlock = true;
+        pendingFile = msg.filePath; pendingLine = msg.line; inErrorBlock = true;
         return msg;
     }
     
     std::regex noteRe(R"(^(.+\.java):(\d+):\s*note:\s*(.+)$)");
     if (std::regex_search(line, m, noteRe)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.message = m[3];
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = m[3];
         msg.type = CompilerMessageType::Note; return msg;
     }
     
     if (line.find('^') != std::string::npos && inErrorBlock) {
         size_t col = line.find('^');
-        msg.file = pendingFile; msg.line = pendingLine; msg.column = static_cast<int>(col + 1);
+        msg.filePath = pendingFile; msg.line = pendingLine; msg.column = static_cast<int>(col + 1);
         msg.type = CompilerMessageType::Note; return msg;
     }
     
@@ -294,7 +298,7 @@ std::vector<std::string> UCJavaPlugin::GenerateCommandLine(const std::vector<std
     
     if (pluginConfig.debugInfo) args.push_back("-g"); else args.push_back("-g:none");
     
-    std::string outDir = cfg.outputPath.empty() ? pluginConfig.outputDirectory : cfg.outputPath;
+    std::string outDir = cfg.outputDirectory.empty() ? pluginConfig.outputDirectory : cfg.outputDirectory;
     if (!outDir.empty()) { args.push_back("-d"); args.push_back(outDir); }
     
     std::string cp = BuildClasspath();
@@ -392,7 +396,7 @@ BuildResult UCJavaPlugin::RunClass(const std::string& className, const std::vect
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(cmd, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onRuntimeOutput && !out.empty()) onRuntimeOutput(out);
@@ -402,7 +406,7 @@ BuildResult UCJavaPlugin::RunClass(const std::string& className, const std::vect
         std::istringstream iss(err); std::string line;
         while (std::getline(iss, line)) {
             if (line.find("Exception") != std::string::npos || line.find("Error") != std::string::npos) {
-                result.messages.push_back({CompilerMessageType::Error, "", 0, 0, line}); result.errorCount++;
+                result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", line}); result.errorCount++;
             }
         }
     }
@@ -420,7 +424,7 @@ BuildResult UCJavaPlugin::RunJar(const std::string& jarFile, const std::vector<s
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(cmd, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     result.success = (code == 0); return result;
 }
@@ -537,9 +541,9 @@ BuildResult UCJavaPlugin::GenerateJavadoc(const std::vector<std::string>& files,
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
-    result.success = (code == 0); result.outputPath = outputDir;
+    result.success = (code == 0); result.outputFile = outputDir;
     return result;
 }
 
@@ -549,7 +553,7 @@ BuildResult UCJavaPlugin::GenerateJavadocForPackage(const std::string& pkg, cons
     std::string out, err; int code;
     ExecuteCommand(args, out, err, code);
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
-    BuildResult r; r.success = (code == 0); r.outputPath = outDir; return r;
+    BuildResult r; r.success = (code == 0); r.outputFile = outDir; return r;
 }
 
 // ============================================================================
@@ -562,18 +566,17 @@ BuildResult UCJavaPlugin::CompileModule(const std::string& modSrcDir, const std:
     
     // Find all .java files in module source directory
     std::vector<std::string> sourceFiles;
-#ifndef _WIN32
-    std::string out, err; int code;
-    if (ExecuteCommand({"find", modSrcDir, "-name", "*.java", "-type", "f"}, out, err, code) && code == 0) {
-        std::istringstream iss(out); std::string file;
-        while (std::getline(iss, file)) {
-            if (!file.empty()) sourceFiles.push_back(file);
+    // std::filesystem rather than `find`, so that Windows finds them too
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(modSrcDir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec) && it->path().extension() == ".java") {
+            sourceFiles.push_back(it->path().string());
         }
     }
-#endif
+    std::sort(sourceFiles.begin(), sourceFiles.end());
     
     if (sourceFiles.empty()) {
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files found in module directory"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files found in module directory"});
         result.errorCount = 1;
         return result;
     }
@@ -589,9 +592,10 @@ BuildResult UCJavaPlugin::CompileModule(const std::string& modSrcDir, const std:
     
     for (const auto& f : sourceFiles) args.push_back(f);
     
+    std::string out, err; int code = -1;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     
@@ -620,7 +624,7 @@ JavaModuleInfo UCJavaPlugin::GetModuleInfo(const std::string& path) {
     
     std::regex reqRe(R"(requires\s+(transitive\s+)?(\S+)\s*;)");
     std::sregex_iterator it(content.begin(), content.end(), reqRe), end;
-    while (it != end) { if ((*it)[1].matched) info.requiresTransitive.push_back((*it)[2]); else info.requiredModules.push_back((*it)[2]); ++it; }
+    while (it != end) { if ((*it)[1].matched) info.requiredModulesTransitive.push_back((*it)[2]); else info.requiredModules.push_back((*it)[2]); ++it; }
     
     std::regex expRe(R"(exports\s+(\S+)\s*;)");
     it = std::sregex_iterator(content.begin(), content.end(), expRe);
@@ -703,8 +707,8 @@ std::vector<JavaMethodInfo> UCJavaPlugin::GetMethods(const std::string& srcFile)
         
         std::smatch m;
         if (std::regex_search(line, m, methodRe)) {
-            JavaMethodInfo mi; mi.line = lineNum;
-            if (m[1].matched) mi.accessModifier = m[1];
+            JavaMethodInfo mi; mi.startLine = lineNum;
+            if (m[1].matched) { const std::string a = m[1]; mi.isPublic = (a == "public"); mi.isPrivate = (a == "private"); mi.isProtected = (a == "protected"); }
             mi.isStatic = m[2].matched;
             mi.isFinal = m[3].matched;
             mi.isSynchronized = m[4].matched;
@@ -742,7 +746,7 @@ std::vector<JavaFieldInfo> UCJavaPlugin::GetFields(const std::string& srcFile) {
         std::smatch m;
         if (std::regex_search(line, m, fieldRe)) {
             JavaFieldInfo fi; fi.line = lineNum;
-            if (m[1].matched) fi.accessModifier = m[1];
+            if (m[1].matched) { const std::string a = m[1]; fi.isPublic = (a == "public"); fi.isPrivate = (a == "private"); fi.isProtected = (a == "protected"); }
             fi.isStatic = m[2].matched;
             fi.isFinal = m[3].matched;
             fi.isVolatile = m[4].matched;

@@ -63,7 +63,7 @@ UCCSharpPlugin::~UCCSharpPlugin() { Cancel(); if (buildThread.joinable()) buildT
 
 std::string UCCSharpPlugin::GetPluginName() const { return "C#/.NET Compiler Plugin"; }
 std::string UCCSharpPlugin::GetPluginVersion() const { return "1.0.0"; }
-CompilerType UCCSharpPlugin::GetCompilerType() const { return CompilerType::Custom; }
+CompilerType UCCSharpPlugin::GetCompilerType() const { return CompilerType::CSharp; }
 std::string UCCSharpPlugin::GetCompilerName() const { return DotNetTypeToString(detectedDotNetType) + " " + detectedVersionString; }
 
 // ============================================================================
@@ -71,7 +71,9 @@ std::string UCCSharpPlugin::GetCompilerName() const { return DotNetTypeToString(
 // ============================================================================
 
 bool UCCSharpPlugin::IsAvailable() { return installationDetected ? detectedDotNetType != DotNetType::Unknown : DetectInstallation(); }
-std::string UCCSharpPlugin::GetCompilerPath() { return GetDotNetExecutable(); }
+std::string UCCSharpPlugin::GetCompilerPath() {
+    return detectedDotNetType == DotNetType::Mono ? std::string("mcs") : GetDotNetExecutable();
+}
 void UCCSharpPlugin::SetCompilerPath(const std::string& path) { pluginConfig.dotnetPath = path; installationDetected = false; DetectInstallation(); }
 std::string UCCSharpPlugin::GetCompilerVersion() { return detectedVersionString; }
 std::vector<std::string> UCCSharpPlugin::GetSupportedExtensions() const { return {"cs", "csx", "csproj", "sln"}; }
@@ -185,8 +187,9 @@ void UCCSharpPlugin::CompileAsync(const std::vector<std::string>& files, const B
     std::function<void(const BuildResult&)> onComplete, std::function<void(const std::string&)>, std::function<void(float)>) {
     if (buildInProgress) {
         BuildResult r; r.success = false; r.errorCount = 1;
-        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
-        if (onComplete) onComplete(r); return;
+        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
+        if (onComplete) onComplete(r);
+        return;
     }
     buildInProgress = true; cancelRequested = false;
     buildThread = std::thread([this, files, cfg, onComplete]() {
@@ -196,12 +199,12 @@ void UCCSharpPlugin::CompileAsync(const std::vector<std::string>& files, const B
 
 BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
     BuildResult result; result.success = false;
-    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files"}); result.errorCount = 1; return result; }
+    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"}); result.errorCount = 1; return result; }
     
     // Check if it's a project/solution file
     const std::string& first = files[0];
     if (first.find(".csproj") != std::string::npos || first.find(".sln") != std::string::npos) {
-        return Build(first, cfg.optimized ? "Release" : "Debug");
+        return Build(first, cfg.optimizationLevel > 0 ? "Release" : "Debug");
     }
     
     // Direct compilation with csc/Roslyn
@@ -209,9 +212,11 @@ BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, c
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     bool ok = ExecuteCommand(cmd, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = out + (!out.empty() && !err.empty() && out.back() != '\n' ? "\n" : "") + err;   // shown in the Build tab
+    result.exitCode = code;
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
-    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to execute compiler"}); result.errorCount = 1; return result; }
+    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to execute compiler"}); result.errorCount = 1; return result; }
     
     std::string combined = out + "\n" + err;
     std::istringstream iss(combined); std::string line;
@@ -234,7 +239,7 @@ void UCCSharpPlugin::Cancel() {
 #ifdef _WIN32
         TerminateProcess(currentProcess, 1);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
 #endif
         currentProcess = nullptr;
     }
@@ -255,7 +260,7 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
     std::smatch m;
     
     if (std::regex_search(line, m, errRe)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         std::string level = m[4]; std::string code = m[5]; msg.message = code + ": " + m[6].str();
         msg.type = (level == "error") ? CompilerMessageType::Error : CompilerMessageType::Warning;
         return msg;
@@ -300,8 +305,8 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
             args.push_back("build");
             args.push_back(files[0]);
             args.push_back("-c");
-            args.push_back(cfg.optimized ? "Release" : "Debug");
-            if (!cfg.outputPath.empty()) { args.push_back("-o"); args.push_back(cfg.outputPath); }
+            args.push_back(cfg.optimizationLevel > 0 ? "Release" : "Debug");
+            if (!cfg.outputDirectory.empty()) { args.push_back("-o"); args.push_back(cfg.outputDirectory); }
         } else {
             // Direct Roslyn compilation
             args.push_back(GetDotNetExecutable());
@@ -314,7 +319,15 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     }
     
     // Output
-    std::string outFile = cfg.outputPath;
+    // An output name of its own ("app.exe") is kept as given; a bare one gets the extension
+    std::string outFile;
+    if (!cfg.outputName.empty()) {
+        bool hasExtension = cfg.outputName.size() > 4 &&
+            (cfg.outputName.compare(cfg.outputName.size() - 4, 4, ".dll") == 0 ||
+             cfg.outputName.compare(cfg.outputName.size() - 4, 4, ".exe") == 0);
+        outFile = cfg.outputName + (hasExtension ? "" : (pluginConfig.outputType == DotNetOutputType::Library ? ".dll" : ".exe"));
+        if (!cfg.outputDirectory.empty()) outFile = cfg.outputDirectory + "/" + outFile;
+    }
     if (outFile.empty()) {
         size_t dot = files[0].rfind('.'); size_t slash = files[0].rfind('/');
         if (slash == std::string::npos) slash = files[0].rfind('\\');
@@ -333,7 +346,7 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     }
     
     // Optimization
-    if (cfg.optimized || pluginConfig.optimize) args.push_back("-optimize+");
+    if (cfg.optimizationLevel > 0 || pluginConfig.optimize) args.push_back("-optimize+");
     else args.push_back("-optimize-");
     
     // Debug
@@ -348,7 +361,8 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     for (const auto& w : pluginConfig.disabledWarnings) args.push_back("-nowarn:" + w);
     
     // Nullable
-    if (pluginConfig.nullable) args.push_back("-nullable:enable");
+    // Roslyn only: Mono's mcs stops on the option it does not know
+    if (pluginConfig.nullable && detectedDotNetType == DotNetType::DotNetSDK) args.push_back("-nullable:enable");
     
     // References
     for (const auto& ref : pluginConfig.references) args.push_back("-reference:" + ref);
@@ -445,7 +459,7 @@ BuildResult UCCSharpPlugin::Build(const std::string& proj, const std::string& co
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onBuildOutput) { if (!out.empty()) onBuildOutput(out); }
@@ -494,11 +508,11 @@ BuildResult UCCSharpPlugin::Publish(const std::string& proj, const std::string& 
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     result.success = (code == 0);
-    result.outputPath = outDir;
+    result.outputFile = outDir;
     return result;
 }
 
@@ -511,7 +525,7 @@ BuildResult UCCSharpPlugin::Run(const std::string& proj, const std::vector<std::
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onRuntimeOutput && !out.empty()) onRuntimeOutput(out);
@@ -528,7 +542,7 @@ BuildResult UCCSharpPlugin::Test(const std::string& proj, const std::string& fil
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     
@@ -685,7 +699,7 @@ CSharpProjectInfo UCCSharpPlugin::ParseProjectFile(const std::string& csproj) {
     if (std::regex_search(content, m, nsRe)) info.rootNamespace = m[1];
     
     // Parse package references
-    std::regex pkgRe(R"(<PackageReference\s+Include="([^"]+)"\s+Version="([^"]+)")");
+    std::regex pkgRe(R"re(<PackageReference\s+Include="([^"]+)"\s+Version="([^"]+)")re");
     std::sregex_iterator it(content.begin(), content.end(), pkgRe), end;
     while (it != end) { info.packageReferences.push_back((*it)[1].str() + " " + (*it)[2].str()); ++it; }
     
@@ -697,7 +711,7 @@ SolutionInfo UCCSharpPlugin::ParseSolutionFile(const std::string& sln) {
     
     std::ifstream f(sln); if (!f) return info;
     std::string line;
-    std::regex projRe(R"(Project\("[^"]+"\)\s*=\s*"[^"]+",\s*"([^"]+\.csproj)")");
+    std::regex projRe(R"re(Project\("[^"]+"\)\s*=\s*"[^"]+",\s*"([^"]+\.csproj)")re");
     
     while (std::getline(f, line)) {
         std::smatch m;
@@ -845,7 +859,10 @@ std::string UCCSharpPlugin::GetNamespace(const std::string& srcFile) {
 
 BuildResult UCCSharpPlugin::CompileWithRoslyn(const std::vector<std::string>& files, const std::string& outFile,
     std::function<void(const std::string&)> onOutput) {
-    BuildConfiguration cfg; cfg.outputPath = outFile;
+    BuildConfiguration cfg;
+    size_t slash = outFile.find_last_of("/\\");
+    cfg.outputDirectory = (slash == std::string::npos) ? std::string() : outFile.substr(0, slash);
+    cfg.outputName = (slash == std::string::npos) ? outFile : outFile.substr(slash + 1);
     return CompileSync(files, cfg);
 }
 
