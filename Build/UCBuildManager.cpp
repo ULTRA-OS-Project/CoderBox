@@ -602,7 +602,7 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
         if (!pluginMessages) {
             ProcessAndEmitLine(line);
         } else if (onOutputLine) {
-            onOutputLine(line);
+            onOutputLine(StripTerminalEscapes(line));
         }
     };
     if (!result.rawOutput.empty()) {

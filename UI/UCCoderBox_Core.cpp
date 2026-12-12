@@ -1238,7 +1238,8 @@ void UCCoderBoxApplication::SetCursorPosition(int line, int column) {
 
 void UCCoderBoxApplication::SetErrorCounts(int errors, int warnings) {
     if (!errorCountLabel) return;
-    std::ostringstream s; s << errors << " errors, " << warnings << " warnings";
+    std::ostringstream s; s << errors << (errors == 1 ? " error, " : " errors, ")
+                          << warnings << (warnings == 1 ? " warning" : " warnings");
     errorCountLabel->SetText(s.str());
 }
 

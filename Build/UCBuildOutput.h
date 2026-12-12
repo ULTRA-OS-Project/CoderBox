@@ -15,6 +15,42 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+/**
+ * @brief A line of compiler output without its terminal escape sequences
+ *
+ * A compiler told to colour its output (CMAKE_COLOR_DIAGNOSTICS, CLICOLOR_FORCE,
+ * -fdiagnostics-color=always) writes them even into a pipe: colours
+ * ("ESC[01;31m"), the links GCC puts on warning names ("ESC]8;;url ESC\\") and
+ * the like, which the Build tab would show as they are and the parsers would
+ * not see past
+ */
+inline std::string StripTerminalEscapes(const std::string& line) {
+    if (line.find('\x1b') == std::string::npos) return line;
+    std::string out;
+    out.reserve(line.size());
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] != '\x1b') {
+            out.push_back(line[i]);
+            continue;
+        }
+        if (i + 1 >= line.size()) break;
+        const char kind = line[i + 1];
+        if (kind == '[') {                       // CSI: parameters, then a final byte @ to ~
+            size_t j = i + 2;
+            while (j < line.size() && !(line[j] >= 0x40 && line[j] <= 0x7e)) ++j;
+            i = j;
+        } else if (kind == ']') {                // OSC: up to BEL or ESC backslash
+            size_t j = i + 2;
+            while (j < line.size() && line[j] != '\a' &&
+                   !(line[j] == '\x1b' && j + 1 < line.size() && line[j + 1] == '\\')) ++j;
+            i = (j < line.size() && line[j] == '\x1b') ? j + 1 : j;
+        } else {
+            i += 1;                              // a two-byte sequence (ESC =, ESC 7 ...)
+        }
+    }
+    return out;
+}
+
 // ============================================================================
 // OUTPUT PARSER INTERFACE
 // ============================================================================

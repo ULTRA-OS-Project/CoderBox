@@ -101,6 +101,15 @@ CompilerMessage GCCOutputParser::ParseLine(const std::string& line) {
         return msg;
     }
     
+    // make and ninja about the build itself ("gmake[2]: *** [...] Error 1",
+    // "ninja: build stopped: subcommand failed."): the compiler's own message
+    // came before, and is the one error
+    static const std::regex buildToolPattern(R"(^(g?make|mingw32-make|ninja)(\[\d+\])?: )");
+    if (std::regex_search(trimmedLine, buildToolPattern)) {
+        msg.message = trimmedLine;
+        return msg;
+    }
+
     // Check for common error indicators
     std::string lowerLine = trimmedLine;
     std::transform(lowerLine.begin(), lowerLine.end(), lowerLine.begin(), ::tolower);
@@ -433,7 +442,8 @@ std::shared_ptr<IOutputParser> UCBuildOutput::GetParserForCompiler(CompilerType 
     }
 }
 
-void UCBuildOutput::ProcessLine(const std::string& line) {
+void UCBuildOutput::ProcessLine(const std::string& rawLine) {
+    const std::string line = StripTerminalEscapes(rawLine);
     rawOutput.push_back(line);
     
     if (onRawLine) {
