@@ -73,9 +73,41 @@ std::string UCCSharpPlugin::GetCompilerName() const { return DotNetTypeToString(
 
 bool UCCSharpPlugin::IsAvailable() { return installationDetected ? detectedDotNetType != DotNetType::Unknown : DetectInstallation(); }
 std::string UCCSharpPlugin::GetCompilerPath() {
-    return detectedDotNetType == DotNetType::Mono ? std::string("mcs") : GetDotNetExecutable();
+    return detectedDotNetType == DotNetType::Mono ? GetMcsExecutable() : GetDotNetExecutable();
 }
-void UCCSharpPlugin::SetCompilerPath(const std::string& path) { pluginConfig.dotnetPath = path; installationDetected = false; DetectInstallation(); }
+// The path names the toolchain: dotnet (the .NET SDK), or Mono's runtime or
+// compiler (mono, mcs), whose partner is looked for in the same folder
+void UCCSharpPlugin::SetCompilerPath(const std::string& path) {
+    const std::filesystem::path file(std::u8string(path.begin(), path.end()));
+    std::string name = file.filename().string();
+    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+    auto sibling = [&file](const char* tool) -> std::string {
+        std::error_code ec;
+        for (const char* ext : {"", ".exe", ".bat"}) {
+            const auto candidate = file.parent_path() / (std::string(tool) + ext);
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                const auto u8 = candidate.u8string();
+                return std::string(u8.begin(), u8.end());
+            }
+        }
+        return {};
+    };
+    if (name.rfind("dotnet", 0) == 0) {
+        pluginConfig.dotnetPath = path;
+        preferMono = false;
+    } else if (name.rfind("mono", 0) == 0) {
+        pluginConfig.monoPath = path;
+        pluginConfig.mcsPath = sibling("mcs");
+        preferMono = true;
+    } else {   // mcs (or csc, Mono's name for it on Windows)
+        pluginConfig.mcsPath = path;
+        const std::string mono = sibling("mono");
+        if (!mono.empty()) pluginConfig.monoPath = mono;
+        preferMono = true;
+    }
+    installationDetected = false;
+    DetectInstallation();
+}
 std::string UCCSharpPlugin::GetCompilerVersion() { return detectedVersionString; }
 std::vector<std::string> UCCSharpPlugin::GetSupportedExtensions() const { return {"cs", "csx", "csproj", "sln"}; }
 
@@ -94,9 +126,8 @@ bool UCCSharpPlugin::DetectInstallation() {
     installedSDKs.clear();
     installedRuntimes.clear();
     
-    if (DetectDotNetSDK()) return true;
-    if (DetectMono()) return true;
-    return false;
+    if (preferMono) return DetectMono() || DetectDotNetSDK();
+    return DetectDotNetSDK() || DetectMono();
 }
 
 bool UCCSharpPlugin::DetectDotNetSDK() {
@@ -141,7 +172,7 @@ bool UCCSharpPlugin::DetectDotNetSDK() {
 }
 
 bool UCCSharpPlugin::DetectMono() {
-    std::vector<std::string> paths = {pluginConfig.monoPath, "mono", "mcs",
+    std::vector<std::string> paths = {pluginConfig.mcsPath, pluginConfig.monoPath, "mono", "mcs",
 #ifndef _WIN32
         "/usr/bin/mono", "/usr/bin/mcs"
 #endif
@@ -152,7 +183,11 @@ bool UCCSharpPlugin::DetectMono() {
         std::string out, err; int code;
         if (ExecuteCommand({path, "--version"}, out, err, code)) {
             if (out.find("Mono") != std::string::npos || err.find("Mono") != std::string::npos) {
-                pluginConfig.monoPath = path;
+                // mcs answers too ("Mono C# compiler"): it is the compiler, not the runtime
+                std::string found = std::filesystem::path(std::u8string(path.begin(), path.end())).filename().string();
+                std::transform(found.begin(), found.end(), found.begin(), ::tolower);
+                if (found.rfind("mono", 0) == 0) pluginConfig.monoPath = path;
+                else pluginConfig.mcsPath = path;
                 detectedDotNetType = DotNetType::Mono;
                 static const std::regex verRe(R"((\d+\.\d+\.\d+))"); std::smatch m;
                 if (std::regex_search(out, m, verRe)) detectedVersionString = m[1];
@@ -179,6 +214,16 @@ std::vector<std::string> UCCSharpPlugin::ListInstalledRuntimes() { return instal
 std::string UCCSharpPlugin::GetDotNetExecutable() const { return pluginConfig.dotnetPath; }
 std::string UCCSharpPlugin::GetCscExecutable() const { return pluginConfig.cscPath; }
 std::string UCCSharpPlugin::GetMonoExecutable() const { return pluginConfig.monoPath; }
+std::string UCCSharpPlugin::GetMcsExecutable() const {
+    return pluginConfig.mcsPath.empty() ? std::string("mcs") : pluginConfig.mcsPath;
+}
+// The runtime that starts what mcs built: the mono set or found, else the one on the PATH
+std::string UCCSharpPlugin::GetMonoRuntime() const {
+    const std::string& mono = pluginConfig.monoPath;
+    const bool isRuntime = !mono.empty() &&
+        std::filesystem::path(std::u8string(mono.begin(), mono.end())).filename().string().rfind("mono", 0) == 0;
+    return isRuntime ? mono : std::string("mono");
+}
 
 // ============================================================================
 // COMPILATION
@@ -261,10 +306,7 @@ std::vector<std::string> UCCSharpPlugin::GetRunCommand(
     std::vector<std::string> args;
 #ifndef _WIN32
     if (detectedDotNetType == DotNetType::Mono) {
-        // Detection may have settled on mcs, the compiler: the runtime is mono
-        const std::string mono = GetMonoExecutable();
-        const bool isRuntime = std::filesystem::path(mono).filename().string().rfind("mono", 0) == 0;
-        args.push_back(isRuntime ? mono : std::string("mono"));
+        args.push_back(GetMonoRuntime());
     } else {
         args.push_back(GetDotNetExecutable());
     }
@@ -344,7 +386,7 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
             args.push_back(GetCscExecutable());
         }
     } else if (detectedDotNetType == DotNetType::Mono) {
-        args.push_back("mcs");
+        args.push_back(GetMcsExecutable());
     }
     
     // Output

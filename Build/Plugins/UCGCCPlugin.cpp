@@ -50,7 +50,7 @@ GCCPluginConfig GCCPluginConfig::Default() {
     
     config.cStandard = "c11";
     config.cppStandard = "c++20";
-    config.colorDiagnostics = true;
+    config.colorDiagnostics = false;
     config.showColumn = true;
     config.caretDiagnostics = true;
     config.parallelJobs = 0;
@@ -465,9 +465,8 @@ std::vector<std::string> UCGCCPlugin::BuildCompileArgs(
     }
     
     // Diagnostics
-    if (pluginConfig.colorDiagnostics) {
-        args.push_back("-fdiagnostics-color=always");
-    }
+    // never, not left to g++: GCC_COLORS or a wrapper could still turn it on
+    args.push_back(pluginConfig.colorDiagnostics ? "-fdiagnostics-color=always" : "-fdiagnostics-color=never");
     
     // Preprocessor defines
     for (const auto& define : config.defines) {

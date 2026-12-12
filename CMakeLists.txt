@@ -169,6 +169,7 @@ set(CODERBOX_CORE_SOURCES
     UI/UCCoderBoxTextArea.cpp
     UI/UCConfigDialog.cpp
     UI/UCNewProjectDialog.cpp
+    UI/UCProjectPropertiesDialog.cpp
     CoderBox.cpp
     main.cpp
 )
@@ -181,6 +182,7 @@ set(CODERBOX_CORE_HEADERS
     UI/UCCoderBoxTheme.h
     UI/UCConfigDialog.h
     UI/UCNewProjectDialog.h
+    UI/UCProjectPropertiesDialog.h
 )
 
 # Project management sources

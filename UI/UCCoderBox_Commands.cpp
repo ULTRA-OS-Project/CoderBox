@@ -9,6 +9,7 @@
 #include "UCCoderBoxTextArea.h"
 #include "UCMarkupText.h"
 #include "UCNewProjectDialog.h"
+#include "UCProjectPropertiesDialog.h"
 #include "UltraCanvasNativeDialogs.h"
 #include "UltraCanvasTextInput.h"
 #include "UltraCanvasTrash.h"
@@ -968,10 +969,15 @@ void UCCoderBoxApplication::ShowProjectProperties() {
         if (it->is_regular_file(ec)) ++files;
     }
 
+    auto project = GetCoderBox().GetActiveProject();
+    if (project && !project->cmake.enabled) {
+        ShowCompilerProjectProperties(project, files);
+        return;
+    }
+
     std::ostringstream s;
     s << "Folder: " << projectRootPath << "\n"
       << "Files: " << files << "\n";
-    auto project = GetCoderBox().GetActiveProject();
     if (project && project->cmake.enabled) {
         s << "Kind: CMake project\n"
           << "Name: " << project->name << "\n"
@@ -980,9 +986,74 @@ void UCCoderBoxApplication::ShowProjectProperties() {
         s << "Configuration: " << buildConfig_ << "\n"
           << "Target: " << (activeTarget_.empty() ? std::string("(none)") : activeTarget_) << "\n";
     } else {
-        s << "Kind: folder (no CMakeLists.txt, so nothing to build)\n";
+        s << "Kind: folder (no CMakeLists.txt or .ucproj, so nothing to build)\n";
     }
     UltraCanvasNativeDialogs::ShowInfo(s.str(), "Project Properties", mainWindow.get());
+}
+
+// A CoderBox project (.ucproj): what it is, and the compiler it builds with.
+// The field names one of its own (a toolchain that is not on the PATH, or
+// another version); empty, the project uses the one CoderBox found.
+void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCoderBoxProject> project, int files) {
+    std::string language = CompilerTypeToString(project->primaryCompiler);
+    for (const auto& known : NewProjectLanguages()) {
+        if (known.compiler == project->primaryCompiler && !known.cmake) language = known.label;
+    }
+    const std::string projectFile = fs::path(std::u8string(project->projectFilePath.begin(),
+                                                           project->projectFilePath.end())).filename().string();
+
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    std::string hint;
+    if (registry.IsDetecting()) {
+        hint = "Leave it empty for the compiler CoderBox finds (it is still looking).";
+    } else if (auto plugin = registry.GetPlugin(project->primaryCompiler)) {
+        const std::string found = UCBuildManager::FoundCompilerPath(*plugin);
+        hint = found.empty()
+            ? "CoderBox found no " + language + " compiler on this computer: name the one to use here."
+            : "Leave it empty for the one CoderBox found: " + found + ".";
+    } else {
+        hint = "This CoderBox was built without " + language + ".";
+    }
+    hint += " A relative path is taken from the project folder.";
+
+    projectPropertiesDialog_ = std::make_shared<UCProjectPropertiesDialog>();
+    projectPropertiesDialog_->SetFacts({
+        {"Project", project->name + " (" + projectFile + ")"},
+        {"Folder", project->rootDirectory},
+        {"Language", language},
+        {"Files", std::to_string(files)},
+    });
+    projectPropertiesDialog_->SetCompilerPath(project->compilerPath);
+    projectPropertiesDialog_->SetCompilerHint(hint);
+    projectPropertiesDialog_->Build(mainWindow.get());
+
+    projectPropertiesDialog_->onSave = [this, project, language]() -> bool {
+        const std::string wanted = projectPropertiesDialog_->GetCompilerPath();
+        if (wanted == project->compilerPath) return true;   // nothing changed
+
+        // Tried before it is saved: a path that is not there, or not a
+        // compiler for this language, keeps the dialog open
+        const std::string before = project->compilerPath;
+        project->compilerPath = wanted;
+        if (auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(project->primaryCompiler)) {
+            const std::string problem = UCBuildManager::UseProjectCompiler(*plugin, *project);
+            if (!problem.empty()) {
+                project->compilerPath = before;
+                UCBuildManager::UseProjectCompiler(*plugin, *project);
+                UltraCanvasNativeDialogs::ShowError(problem, "Project Properties", mainWindow.get());
+                return false;
+            }
+        }
+        if (!project->SaveToFile()) {
+            UltraCanvasNativeDialogs::ShowError("Could not save " + project->projectFilePath,
+                                                "Project Properties", mainWindow.get());
+            return false;
+        }
+        SetStatus(wanted.empty() ? project->name + " builds with the " + language + " compiler CoderBox found"
+                                 : project->name + " builds with " + wanted);
+        return true;
+    };
+    projectPropertiesDialog_->ShowModal(mainWindow.get());
 }
 
 // ===== HELP =====

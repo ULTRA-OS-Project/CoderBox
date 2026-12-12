@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <chrono>
+#include <atomic>
+#include <algorithm>
+#include <map>
 #include <filesystem>
 #include <thread>
 #include <mutex>
@@ -554,6 +558,12 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
         return;
     }
 
+    // The compiler the project names ("path" in its .ucproj), if it names one
+    if (const std::string problem = UseProjectCompiler(*plugin, *item.project); !problem.empty()) {
+        failBeforeStart(problem);
+        return;
+    }
+
     if (!plugin->IsAvailable()) {
         failBeforeStart("Compiler not available: " + plugin->GetCompilerName() +
                         " was not found on this computer. Install it, make sure it is on the PATH, and restart CoderBox");
@@ -656,6 +666,118 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     
     buildInProgress = false;
     currentProject = nullptr;
+}
+
+// Whether the program at @p path is a compiler (or interpreter) of the kind
+// @p type builds with: it is asked who it is (its version, which names it).
+// The plugins would take nearly any program that answers.
+static bool IsCompilerOfKind(CompilerType type, const std::string& path) {
+    std::string name = std::filesystem::path(std::u8string(path.begin(), path.end())).filename().string();
+    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+
+    std::vector<std::string> args = {"--version"};
+    std::vector<std::string> names;   // one of them in the answer, any case
+    switch (type) {
+        case CompilerType::GCC: case CompilerType::GPlusPlus: case CompilerType::Clang:
+            args = {"-v"}; names = {"gcc version", "clang version"}; break;   // cc and c++ too
+        case CompilerType::FreePascal: args = {"-i"}; names = {"free pascal"}; break;
+        case CompilerType::Rust: names = {"cargo", "rustc"}; break;
+        case CompilerType::Python: names = {"python"}; break;
+        case CompilerType::Java: args = {"-version"}; names = {"javac"}; break;
+        case CompilerType::Go: args = {"version"}; names = {"go version"}; break;
+        case CompilerType::CSharp:
+            if (name.rfind("dotnet", 0) == 0) { args = {"--info"}; names = {".net"}; }
+            else names = {"mono"};
+            break;
+        case CompilerType::Fortran: names = {"fortran", "ifort", "ifx", "flang"}; break;
+        case CompilerType::Lua: args = {"-v"}; names = {"lua.org", "luajit", "luau", "moonscript"}; break;
+        default: return true;   // a plugin from elsewhere: its own detection decides
+    }
+
+    std::string answer;
+    auto collect = [&answer](const std::string& line) { if (answer.size() < 8192) answer += line + "\n"; };
+    ProcessStopper stopper;   // a program that waits for input is not a compiler
+    std::atomic<bool> done{false};
+    std::thread watchdog([&] {
+        for (int i = 0; i < 100 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!done) stopper.Stop();
+    });
+    ExecuteProcess(path, args, "", collect, collect, &stopper);
+    done = true;
+    watchdog.join();
+
+    std::transform(answer.begin(), answer.end(), answer.begin(), ::tolower);
+    for (const auto& n : names) {
+        if (answer.find(n) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// The language a compiler type builds, as people name it
+static std::string LanguageName(CompilerType type) {
+    switch (type) {
+        case CompilerType::GCC:        return "C";
+        case CompilerType::GPlusPlus:
+        case CompilerType::Clang:      return "C++";
+        case CompilerType::FreePascal: return "Pascal";
+        case CompilerType::CSharp:     return "C#";
+        default:                       return CompilerTypeToString(type);
+    }
+}
+
+// What each plugin found itself, kept the first time a project sets one of
+// its own, and what was set last
+static std::mutex compilerPathsMutex;
+static std::map<CompilerType, std::string> foundPaths, setPaths;
+
+std::string UCBuildManager::FoundCompilerPath(IUCCompilerPlugin& plugin) {
+    std::lock_guard<std::mutex> lock(compilerPathsMutex);
+    auto found = foundPaths.find(plugin.GetCompilerType());
+    if (found != foundPaths.end()) return found->second;
+    return plugin.IsAvailable() ? plugin.GetCompilerPath() : std::string();
+}
+
+std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const UCCoderBoxProject& project) {
+    std::lock_guard<std::mutex> lock(compilerPathsMutex);
+
+    const CompilerType type = plugin.GetCompilerType();
+    const std::string wanted = project.ResolveCompilerPath();
+    auto set = setPaths.find(type);
+
+    if (wanted.empty()) {   // the compiler CoderBox found
+        if (set != setPaths.end()) {
+            plugin.SetCompilerPath(foundPaths[type]);
+            setPaths.erase(set);
+        }
+        return {};
+    }
+
+    const std::filesystem::path file(std::u8string(wanted.begin(), wanted.end()));
+    std::error_code ec;
+    const bool there = file.has_parent_path() ? std::filesystem::is_regular_file(file, ec)
+                                              : CommandExists(wanted);
+    if (!there) {
+        return "The compiler this project names was not found: " + wanted +
+               " (Project > Properties sets it; leave it empty for the one CoderBox finds)";
+    }
+    if (set != setPaths.end() && set->second == wanted) return {};
+
+    if (!IsCompilerOfKind(type, wanted)) {
+        return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
+    }
+
+    if (foundPaths.find(type) == foundPaths.end()) foundPaths[type] = plugin.GetCompilerPath();
+    plugin.SetCompilerPath(wanted);
+    setPaths[type] = wanted;
+
+    // A plugin that cannot use the file (not its compiler) falls back on one
+    // it finds itself: say so rather than build with another compiler
+    if (!plugin.IsAvailable() || plugin.GetCompilerPath() != wanted) {
+        plugin.SetCompilerPath(foundPaths[type]);
+        setPaths.erase(type);
+        return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
+    }
+    return {};
 }
 
 std::vector<std::string> UCBuildManager::SourcesForPlugin(IUCCompilerPlugin& plugin,

@@ -564,6 +564,12 @@ void CoderBox::Run() {
         }
         auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(activeProject->primaryCompiler);
         if (plugin) {
+            // The interpreter or runtime that goes with the project's compiler
+            if (const std::string problem = UCBuildManager::UseProjectCompiler(*plugin, *activeProject);
+                !problem.empty()) {
+                if (onError) onError(problem);
+                return;
+            }
             std::vector<std::string> sources;
             for (const auto* file : activeProject->GetSourceFiles()) sources.push_back(file->absolutePath);
             sources = UCBuildManager::SourcesForPlugin(*plugin, sources);

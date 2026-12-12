@@ -546,6 +546,18 @@ BuildConfiguration UCCoderBoxProject::ResolveBuildConfiguration(const BuildConfi
     return resolved;
 }
 
+std::string UCCoderBoxProject::ResolveCompilerPath() const {
+    if (compilerPath.empty()) return {};
+    const std::filesystem::path given(std::u8string(compilerPath.begin(), compilerPath.end()));
+    if (given.is_absolute() || rootDirectory.empty()) return compilerPath;
+    // A relative path names a compiler inside the project ("tools/bin/gcc");
+    // a bare name ("python3.12") a program on the PATH, kept as it is
+    if (!given.has_parent_path()) return compilerPath;
+    const std::u8string joined =
+        (std::filesystem::path(std::u8string(rootDirectory.begin(), rootDirectory.end())) / given).lexically_normal().u8string();
+    return std::string(joined.begin(), joined.end());
+}
+
 void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {
     configurations.push_back(config);
     isModified = true;

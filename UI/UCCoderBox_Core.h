@@ -37,6 +37,7 @@ class UCDebugView;
 class UCCoderBoxTextArea;
 class UCConfigDialog;
 class UCNewProjectDialog;
+class UCProjectPropertiesDialog;
 
 // ===== MENU/TOOLBAR COMMAND IDS =====
 enum class CoderBoxCommand {
@@ -227,6 +228,7 @@ private:
     void RemoveFromProject();
     void RefreshProjectTree();                 // reread the folder, keeping what was expanded
     void ShowProjectProperties();
+    void ShowCompilerProjectProperties(std::shared_ptr<UCCoderBoxProject> project, int files);
     void ShowAbout();
     int untitledCount_ = 0;
     bool exitConfirmed_ = false;    // ConfirmUntitledBeforeExit said yes: quitting
@@ -388,6 +390,7 @@ private:
     // File > New Project (kept alive while it shows), and the language it
     // offers first next time: the one picked last
     std::shared_ptr<UCNewProjectDialog> newProjectDialog_;
+    std::shared_ptr<UCProjectPropertiesDialog> projectPropertiesDialog_;
     int lastNewProjectLanguage_ = 0;
 };
 

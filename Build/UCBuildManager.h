@@ -287,6 +287,21 @@ public:
      */
     static std::vector<std::string> SourcesForPlugin(IUCCompilerPlugin& plugin,
                                                      const std::vector<std::string>& sourceFiles);
+
+    /**
+     * @brief Point @p plugin at the compiler @p project names, or back at the
+     *        one CoderBox found when it names none. Plugins are shared, so
+     *        this runs before each build and run.
+     * @return Empty, or why the project's compiler cannot be used (it names a
+     *         file that is not there)
+     */
+    static std::string UseProjectCompiler(IUCCompilerPlugin& plugin, const UCCoderBoxProject& project);
+
+    /**
+     * @brief The compiler @p plugin found on this computer, whatever a project
+     *        set since; empty when it found none
+     */
+    static std::string FoundCompilerPath(IUCCompilerPlugin& plugin);
     
     /**
      * @brief Get current project being built

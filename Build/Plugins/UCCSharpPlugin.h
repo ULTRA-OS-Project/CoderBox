@@ -103,7 +103,8 @@ struct CSharpPluginConfig {
     // SDK/Runtime paths
     std::string dotnetPath;             // Path to dotnet CLI
     std::string cscPath;                // Path to csc.exe (Roslyn)
-    std::string monoPath;               // Path to mono/mcs
+    std::string monoPath;               // Path to the mono runtime
+    std::string mcsPath;                // Path to mcs, Mono's compiler (empty: "mcs" on the PATH)
     std::string msbuildPath;            // Path to MSBuild
     
     // Active implementation
@@ -635,9 +636,12 @@ private:
     std::string GetDotNetExecutable() const;
     std::string GetCscExecutable() const;
     std::string GetMonoExecutable() const;
+    std::string GetMcsExecutable() const;
+    std::string GetMonoRuntime() const;
     
     bool DetectDotNetSDK();
     bool DetectMono();
+    bool preferMono = false;   // the compiler path set names Mono (mono, mcs): it is looked for first
     DotNetVersion ParseDotNetVersion(const std::string& versionStr);
     
     std::string TargetFrameworkToString(TargetFramework tf) const;

@@ -207,6 +207,13 @@ public:
      *        the project and not wherever CoderBox was started
      */
     BuildConfiguration ResolveBuildConfiguration(const BuildConfiguration& config) const;
+
+    /**
+     * @brief The compiler this project names ("path" in its .ucproj), made
+     *        absolute under the project's root; empty when it names none and
+     *        the compiler CoderBox found is used
+     */
+    std::string ResolveCompilerPath() const;
     
     /**
      * @brief Add a new build configuration
