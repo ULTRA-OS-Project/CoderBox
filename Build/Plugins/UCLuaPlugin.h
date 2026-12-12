@@ -282,6 +282,9 @@ public:
         const std::vector<std::string>& sourceFiles,
         const BuildConfiguration& config
     ) override;
+    std::vector<std::string> GetRunCommand(const std::vector<std::string>& sourceFiles,
+                                           const BuildConfiguration& config,
+                                           const BuildResult& lastBuild) override;
     
     // ===== LUA-SPECIFIC METHODS =====
     

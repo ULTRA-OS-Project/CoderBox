@@ -511,47 +511,73 @@ void CoderBox::Run() {
         return;
     }
 
-    // Prefer the path the build system actually wrote (set by CMakeBuild after
-    // a successful build). Fall back to the project's configured output path
-    // for non-CMake builds.
+    // A project in a language a plugin builds (no CMake) asks the plugin how
+    // its program runs: an interpreter with the main script (Python, Lua), a
+    // runtime with the classes (Java) or the program the build wrote. Such a
+    // program runs in the project's folder, where it finds its own files
+    std::vector<std::string> runCommand;
+    std::string workDir;
+    if (!activeProject->cmake.enabled) {
+        auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(activeProject->primaryCompiler);
+        if (plugin) {
+            std::vector<std::string> sources;
+            for (const auto* file : activeProject->GetSourceFiles()) sources.push_back(file->absolutePath);
+            sources = UCBuildManager::SourcesForPlugin(*plugin, sources);
+            runCommand = plugin->GetRunCommand(
+                sources, activeProject->ResolveBuildConfiguration(activeProject->GetActiveConfiguration()),
+                lastBuildResult);
+            workDir = activeProject->rootDirectory;
+        }
+    }
+
+    // Otherwise the program the build wrote: prefer the path the build system
+    // actually wrote (set by CMakeBuild after a successful build), else the
+    // project's configured output path
     std::string outputPath;
-    if (!lastBuildResult.outputFile.empty()) {
-        outputPath = lastBuildResult.outputFile;
-    } else {
-        // Config-aware fallback shared with the debug launcher: for CMake
-        // projects this resolves under cmake-build-debug / cmake-build-release.
-        outputPath = activeProject->ResolveExecutablePath();
+    if (runCommand.empty()) {
+        if (!lastBuildResult.outputFile.empty()) {
+            outputPath = lastBuildResult.outputFile;
+        } else {
+            // Config-aware fallback shared with the debug launcher: for CMake
+            // projects this resolves under cmake-build-debug / cmake-build-release.
+            outputPath = activeProject->ResolveExecutablePath();
+        }
+        runCommand = {outputPath};
+    } else if (runCommand.size() == 1) {
+        outputPath = runCommand.front();   // a program of its own, which has to be built
     }
 
     // Run (without Build) can be pressed before anything was built.
     std::error_code ec;
     const std::filesystem::path binFile(std::u8string(outputPath.begin(), outputPath.end()));
-    if (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec)) {
+    if (runCommand.size() == 1 && (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec))) {
         if (onError) onError("There is no built program to run yet" +
                              (outputPath.empty() ? std::string(".") : ":\n" + outputPath) +
                              "\n\nUse Build & Run to build it first.");
         return;
     }
 
-    std::cout << "[CoderBox] Running: " << outputPath << std::endl;
+    std::string shown;
+    for (const auto& part : runCommand) shown += (shown.empty() ? "" : " ") + part;
+    std::cout << "[CoderBox] Running: " << shown << std::endl;
     SetState(CoderBoxState::Running);
 
     // Run on a worker thread so the UI stays responsive and stdout streams
     // through onRunOutput.
-    std::string binPath = outputPath;
-    std::string workDir;
-    {
+    std::string binPath = runCommand.front();
+    std::vector<std::string> runArgs(runCommand.begin() + 1, runCommand.end());
+    if (workDir.empty()) {
         size_t slash = binPath.find_last_of("/\\");
         workDir = (slash == std::string::npos) ? std::string(".") : binPath.substr(0, slash);
     }
 
     auto stopper = std::make_shared<ProcessStopper>();
     runStopper = stopper;
-    std::thread([this, binPath, workDir, stopper]() {
+    std::thread([this, binPath, runArgs, workDir, stopper]() {
         auto lineCb = [this](const std::string& line) {
             if (onRunOutput) onRunOutput(line + "\n");
         };
-        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb, stopper.get());
+        int exitCode = ExecuteProcess(binPath, runArgs, workDir, lineCb, lineCb, stopper.get());
         if (stopper->StopRequested() && onRunOutput) onRunOutput("\n[Stopped]");
         if (onRunComplete) onRunComplete(exitCode);
         SetState(CoderBoxState::Ready);

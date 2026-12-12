@@ -164,6 +164,7 @@ BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const
         }
     }
     result.success = (code == 0);
+    if (result.success) result.outputFile = cfg.outputName.empty() ? pluginConfig.outputPath : cfg.GetOutputPath();   // the program Run starts
     return result;
 }
 

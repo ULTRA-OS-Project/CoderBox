@@ -330,7 +330,7 @@ BuildResult UCFortranPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputFile = config.GetOutputPath();
+    if (result.success) result.outputFile = config.GetOutputPath();
     
     return result;
 }

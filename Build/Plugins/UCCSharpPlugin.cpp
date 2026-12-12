@@ -8,6 +8,7 @@
 #include <sstream>
 #include <fstream>
 #include <regex>
+#include <filesystem>
 #include <cstdlib>
 #include <chrono>
 
@@ -230,6 +231,9 @@ BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, c
         }
     }
     result.success = (code == 0);
+    for (const auto& arg : cmd) {   // the program Run starts, once it was built
+        if (result.success && arg.rfind("-out:", 0) == 0) result.outputFile = arg.substr(5);
+    }
     return result;
 }
 
@@ -243,6 +247,31 @@ void UCCSharpPlugin::Cancel() {
 #endif
         currentProcess = nullptr;
     }
+}
+
+// Run: the program the build wrote, on Mono's runtime when Mono compiled it
+// (an .exe there is not a native program), on .NET's elsewhere; Windows
+// starts it as it is
+std::vector<std::string> UCCSharpPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& cfg,
+    const BuildResult& lastBuild) {
+    (void)sourceFiles;
+    if (lastBuild.outputFile.empty()) return {};
+    std::vector<std::string> args;
+#ifndef _WIN32
+    if (detectedDotNetType == DotNetType::Mono) {
+        // Detection may have settled on mcs, the compiler: the runtime is mono
+        const std::string mono = GetMonoExecutable();
+        const bool isRuntime = std::filesystem::path(mono).filename().string().rfind("mono", 0) == 0;
+        args.push_back(isRuntime ? mono : std::string("mono"));
+    } else {
+        args.push_back(GetDotNetExecutable());
+    }
+#endif
+    args.push_back(lastBuild.outputFile);
+    for (const auto& arg : cfg.extraArgs) args.push_back(arg);
+    return args;
 }
 
 bool UCCSharpPlugin::IsBuildInProgress() const { return buildInProgress; }

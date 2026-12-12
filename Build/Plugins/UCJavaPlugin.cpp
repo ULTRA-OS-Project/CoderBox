@@ -247,6 +247,46 @@ void UCJavaPlugin::Cancel() {
     }
 }
 
+// Run: java with the classes' folder on the class path and the class that
+// has main, named with its package ("app.Main"). The classes are where the
+// build put them: the configuration's output directory, else the plugin's,
+// else next to the sources
+std::vector<std::string> UCJavaPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& cfg,
+    const BuildResult& lastBuild) {
+    (void)lastBuild;
+    std::string mainSource, mainClass;
+    std::regex packageRe(R"(^\s*package\s+([\w.]+)\s*;)");
+    std::regex mainRe(R"(static\s+void\s+main\s*\()");
+    for (const auto& file : sourceFiles) {
+        std::ifstream in(file);
+        if (!in) continue;
+        std::stringstream text;
+        text << in.rdbuf();
+        const std::string content = text.str();
+        if (!std::regex_search(content, mainRe)) continue;
+        std::string stem = std::filesystem::path(file).stem().string();
+        std::smatch m;
+        std::string package;
+        std::istringstream lines(content);
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (std::regex_search(line, m, packageRe)) { package = m[1]; break; }
+        }
+        mainSource = file;
+        mainClass = package.empty() ? stem : package + "." + stem;
+        break;
+    }
+    if (mainClass.empty()) return {};
+
+    std::string classDir = cfg.outputDirectory.empty() ? pluginConfig.outputDirectory : cfg.outputDirectory;
+    if (classDir.empty()) classDir = std::filesystem::path(mainSource).parent_path().string();
+    std::vector<std::string> args = {GetJavaExecutable(), "-cp", classDir, mainClass};
+    for (const auto& arg : cfg.extraArgs) args.push_back(arg);
+    return args;
+}
+
 bool UCJavaPlugin::IsBuildInProgress() const { return buildInProgress; }
 
 // ============================================================================

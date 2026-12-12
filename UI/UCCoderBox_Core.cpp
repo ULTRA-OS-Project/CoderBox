@@ -765,10 +765,22 @@ void UCCoderBoxApplication::WriteBuildOutput(const std::string& text) {
     buildOutput->AppendText(text);
 }
 
+// "file:line:col: " as far as it is known: a message about the build itself
+// ("compiler not available") has no file, one about a file may have no column
+static std::string MessageLocation(const std::string& filePath, int line, int column) {
+    if (filePath.empty()) return {};
+    std::string where = filePath;
+    if (line > 0) {
+        where += ":" + std::to_string(line);
+        if (column > 0) where += ":" + std::to_string(column);
+    }
+    return where + ": ";
+}
+
 void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, int column, const std::string& message) {
     if (!errorsOutput) return;
     std::ostringstream s;
-    s << filePath << ":" << line << ":" << column << ": error: " << message << "\n";
+    s << MessageLocation(filePath, line, column) << "error: " << message << "\n";
     errorsOutput->AppendText(s.str());
     SetActiveOutputTab(OutputTabType::Errors);
 }
@@ -776,7 +788,7 @@ void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, in
 void UCCoderBoxApplication::WriteWarning(const std::string& filePath, int line, int column, const std::string& message) {
     if (!warningsOutput) return;
     std::ostringstream s;
-    s << filePath << ":" << line << ":" << column << ": warning: " << message << "\n";
+    s << MessageLocation(filePath, line, column) << "warning: " << message << "\n";
     warningsOutput->AppendText(s.str());
 }
 
@@ -1355,12 +1367,9 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         case CoderBoxCommand::FileOpenProject: {
             std::string folder = UltraCanvasNativeDialogs::SelectFolder("Open Folder", "", mainWindow.get());
             if (!folder.empty()) {
-                // If the folder has a CMakeLists.txt, hand it to the business
-                // layer as a CMake import; otherwise just open it as a folder
-                fs::path cmakeFile = fs::path(folder) / "CMakeLists.txt";
-                if (fs::is_regular_file(cmakeFile)) {
-                    CoderBox::Instance().ImportCMakeProject(cmakeFile.string());
-                }
+                // A CMakeLists.txt or a .ucproj goes to the business layer,
+                // so Build and Run work; otherwise it opens as a folder
+                ImportProjectFolder(folder);
                 OpenProject(folder);
                 SetStatus("Opened: " + folder);
             }
@@ -2042,12 +2051,9 @@ bool UCCoderBoxApplication::LoadSession() {
 
     sessionRestoring = true;
 
-    // Mirror the File>Open Folder flow: if there's a CMakeLists, hand it to
+    // Mirror the File>Open Folder flow: its CMakeLists or .ucproj goes to
     // the business layer so Build/Run work.
-    fs::path cmakeFile = fs::path(root) / "CMakeLists.txt";
-    if (fs::is_regular_file(cmakeFile)) {
-        GetCoderBox().ImportCMakeProject(cmakeFile.string());
-    }
+    ImportProjectFolder(root);
     OpenProject(root);
 
     for (const auto& path : files) {

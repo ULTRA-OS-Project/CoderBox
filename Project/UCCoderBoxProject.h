@@ -199,6 +199,14 @@ public:
      * all three agree on where the executable lives.
      */
     std::string ResolveExecutablePath() const;
+
+    /**
+     * @brief A build configuration as a compiler plugin gets it: its output
+     *        directory, written relative to the project ("build/debug"),
+     *        made absolute under the project's root, so the output lands in
+     *        the project and not wherever CoderBox was started
+     */
+    BuildConfiguration ResolveBuildConfiguration(const BuildConfiguration& config) const;
     
     /**
      * @brief Add a new build configuration

@@ -349,8 +349,72 @@ BuildResult UCLuaPlugin::CompileSync(
         return result;
     }
     
-    // For Lua, "compile" means run the script
-    return RunScript(sourceFiles[0], config.extraArgs);
+    // Build checks every file with `luac -p` (parse only), and Run runs the
+    // program. Without a luac that works (LuaJIT, a bare interpreter) the
+    // build runs the main script, as it always did
+    const std::string luac = GetCompilerExecutable();
+    std::string probeOut, probeErr;
+    int probeCode = -1;
+    if (pluginConfig.activeImpl == LuaImplementation::LuaJIT ||
+        !ExecuteCommand({luac, "-v"}, probeOut, probeErr, probeCode) || probeCode != 0) {
+        return RunScript(PickMainSource(sourceFiles, {"main.lua", "init.lua"}), config.extraArgs);
+    }
+
+    BuildResult result;
+    std::vector<std::string> args = {luac, "-p"};
+    for (const auto& file : sourceFiles) args.push_back(file);
+    std::string output, error;
+    int exitCode = -1;
+    auto startTime = std::chrono::steady_clock::now();
+    if (!ExecuteCommand(args, output, error, exitCode)) {
+        result.errorCount = 1;
+        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run " + luac});
+        return result;
+    }
+    result.buildTimeSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+    result.rawOutput = output + error;   // shown in the Build tab
+    result.exitCode = exitCode;
+
+    std::istringstream lines(output + error);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.empty()) continue;
+        CompilerMessage msg = ParseOutputLine(line);
+        // Lua shortens a long path to ".../tail": give back the source's own
+        if (msg.filePath.rfind("...", 0) == 0) {
+            const std::string tail = msg.filePath.substr(3);
+            for (const auto& file : sourceFiles) {
+                if (file.size() >= tail.size() && file.compare(file.size() - tail.size(), tail.size(), tail) == 0) {
+                    msg.filePath = file;
+                    break;
+                }
+            }
+        }
+        if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
+            result.messages.push_back(msg);
+            result.errorCount++;
+        } else if (msg.type == CompilerMessageType::Warning) {
+            result.messages.push_back(msg);
+            result.warningCount++;
+        }
+    }
+    result.success = (exitCode == 0);
+    result.outputFile = PickMainSource(sourceFiles, {"main.lua", "init.lua"});
+    return result;
+}
+
+// Run: the interpreter with the main script (main.lua, else the first) and
+// its arguments
+std::vector<std::string> UCLuaPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& config,
+    const BuildResult& lastBuild) {
+    (void)lastBuild;
+    std::string script = PickMainSource(sourceFiles, {"main.lua", "init.lua"});
+    if (script.empty()) return {};
+    std::vector<std::string> args = {GetInterpreterExecutable(), script};
+    for (const auto& arg : config.extraArgs) args.push_back(arg);
+    return args;
 }
 
 void UCLuaPlugin::Cancel() {

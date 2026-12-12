@@ -36,6 +36,7 @@ class UCCoderBoxProject;
 class UCDebugView;
 class UCCoderBoxTextArea;
 class UCConfigDialog;
+class UCNewProjectDialog;
 
 // ===== MENU/TOOLBAR COMMAND IDS =====
 enum class CoderBoxCommand {
@@ -106,6 +107,10 @@ public:
 
     // File/project
     void OpenProject(const std::string& projectPath);
+    // Hands a folder's project to the business layer, so Build and Run work:
+    // its CMakeLists.txt, else its .ucproj (a project in a language a plugin
+    // builds). Called before OpenProject wherever a folder opens
+    void ImportProjectFolder(const std::string& folder);
     // Opens (or activates if already open) the file and returns its editor, or
     // nullptr if it can't be opened.
     std::shared_ptr<UCCoderBoxTextArea> OpenFile(const std::string& filePath);
@@ -380,6 +385,10 @@ private:
     std::shared_ptr<UCConfigDialog> configDialog_;
     // Edit > Go to Line (kept alive while it shows).
     std::shared_ptr<UltraCanvasGoToLineDialog> goToLineDialog_;
+    // File > New Project (kept alive while it shows), and the language it
+    // offers first next time: the one picked last
+    std::shared_ptr<UCNewProjectDialog> newProjectDialog_;
+    int lastNewProjectLanguage_ = 0;
 };
 
 // Factory

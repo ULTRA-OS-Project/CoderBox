@@ -225,6 +225,7 @@ BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, con
     for (const auto& m : result.messages) result.rawOutput += m.Format() + "\n";
     result.exitCode = code;
     result.success = (code == 0);
+    if (result.success) result.outputFile = cfg.outputName.empty() ? std::string() : cfg.GetOutputPath();   // the program Run starts
     return result;
 }
 

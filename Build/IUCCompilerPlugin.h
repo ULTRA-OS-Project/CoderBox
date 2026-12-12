@@ -233,6 +233,22 @@ inline bool IsSourceFile(ProjectFileType type) {
            type == ProjectFileType::SourceLua;
 }
 
+/**
+ * @brief The file a program starts from: the first of the files named one of
+ *        @p mainNames ("main.py", "__main__.py"), else the first file
+ */
+inline std::string PickMainSource(const std::vector<std::string>& files,
+                                  const std::vector<std::string>& mainNames) {
+    for (const auto& name : mainNames) {
+        for (const auto& file : files) {
+            size_t slash = file.find_last_of("/\\");
+            std::string fileName = (slash == std::string::npos) ? file : file.substr(slash + 1);
+            if (fileName == name) return file;
+        }
+    }
+    return files.empty() ? std::string() : files.front();
+}
+
 // ============================================================================
 // BUILD OUTPUT TYPE
 // ============================================================================
@@ -771,6 +787,28 @@ public:
         const std::vector<std::string>& sourceFiles,
         const BuildConfiguration& config
     ) = 0;
+
+    // ===== RUNNING THE PROGRAM =====
+
+    /**
+     * @brief The command that runs the program the sources make (Run)
+     * @param sourceFiles The project's sources this plugin compiles
+     * @param config The build configuration
+     * @param lastBuild The last build's result (its outputFile; empty when
+     *        nothing was built yet)
+     * @return The program and its arguments; empty when there is nothing to
+     *         run. A compiled language runs what the build wrote; an
+     *         interpreted one (Python, Lua) or one with a runtime (Java,
+     *         C# on Mono) names its interpreter first.
+     */
+    virtual std::vector<std::string> GetRunCommand(
+        const std::vector<std::string>& sourceFiles,
+        const BuildConfiguration& config,
+        const BuildResult& lastBuild) {
+        (void)sourceFiles; (void)config;
+        if (lastBuild.outputFile.empty()) return {};
+        return {lastBuild.outputFile};
+    }
 
 protected:
     std::atomic<bool> cancelRequested{false};

@@ -533,6 +533,19 @@ std::string UCCoderBoxProject::ResolveExecutablePath() const {
     return rootDirectory + "/" + bc.outputDirectory + "/" + bc.outputName + bc.GetOutputExtension();
 }
 
+BuildConfiguration UCCoderBoxProject::ResolveBuildConfiguration(const BuildConfiguration& config) const {
+    // Paths are UTF-8 strings: through u8string, so Windows does not read
+    // them in its ANSI code page
+    auto toPath = [](const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); };
+    BuildConfiguration resolved = config;
+    const std::filesystem::path dir = toPath(resolved.outputDirectory);
+    if (!resolved.outputDirectory.empty() && !dir.is_absolute() && !rootDirectory.empty()) {
+        const std::u8string joined = (toPath(rootDirectory) / dir).lexically_normal().u8string();
+        resolved.outputDirectory.assign(joined.begin(), joined.end());
+    }
+    return resolved;
+}
+
 void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {
     configurations.push_back(config);
     isModified = true;

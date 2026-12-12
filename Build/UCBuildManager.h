@@ -280,6 +280,13 @@ public:
      * @brief Get number of queued builds
      */
     size_t GetQueuedBuildCount() const;
+
+    /**
+     * @brief The sources of a project @p plugin compiles: C and C++ for GCC,
+     *        else the files the plugin says it can compile
+     */
+    static std::vector<std::string> SourcesForPlugin(IUCCompilerPlugin& plugin,
+                                                     const std::vector<std::string>& sourceFiles);
     
     /**
      * @brief Get current project being built

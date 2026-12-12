@@ -508,59 +508,51 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     auto& registry = UCCompilerPluginRegistry::Instance();
     auto plugin = registry.GetPlugin(item.project->primaryCompiler);
     
+    // A build that cannot start says why in the Build and Errors tabs, not
+    // only in the result: no plugin for the project's language, or the
+    // plugin did not find its compiler or interpreter
+    auto failBeforeStart = [&](const std::string& text) {
+        BuildResult result;
+        result.success = false;
+        result.exitCode = -1;
+
+        CompilerMessage msg;
+        msg.type = CompilerMessageType::Error;
+        msg.message = text;
+        msg.rawLine = text;
+        result.messages.push_back(msg);
+        result.errorCount = 1;
+        result.rawOutput = text + "\n";
+
+        if (onOutputLine) onOutputLine(text);
+        if (onCompilerMessage) onCompilerMessage(msg);
+
+        {
+            std::lock_guard<std::mutex> lock(resultMutex);
+            lastResult = result;
+        }
+
+        SetState(BuildState::Failed);
+        buildInProgress = false;
+        currentProject = nullptr;
+
+        if (onBuildComplete) {
+            onBuildComplete(result);
+        }
+    };
+
     if (!plugin) {
-        BuildResult result;
-        result.success = false;
-        result.exitCode = -1;
-        
-        CompilerMessage msg;
-        msg.type = CompilerMessageType::Error;
-        msg.message = "No compiler plugin found for " + 
-                      CompilerTypeToString(item.project->primaryCompiler);
-        result.messages.push_back(msg);
-        result.errorCount = 1;
-        
-        {
-            std::lock_guard<std::mutex> lock(resultMutex);
-            lastResult = result;
-        }
-        
-        SetState(BuildState::Failed);
-        buildInProgress = false;
-        currentProject = nullptr;
-        
-        if (onBuildComplete) {
-            onBuildComplete(result);
-        }
+        failBeforeStart("No compiler plugin found for " +
+                        CompilerTypeToString(item.project->primaryCompiler));
         return;
     }
-    
+
     if (!plugin->IsAvailable()) {
-        BuildResult result;
-        result.success = false;
-        result.exitCode = -1;
-        
-        CompilerMessage msg;
-        msg.type = CompilerMessageType::Error;
-        msg.message = "Compiler not available: " + plugin->GetCompilerName();
-        result.messages.push_back(msg);
-        result.errorCount = 1;
-        
-        {
-            std::lock_guard<std::mutex> lock(resultMutex);
-            lastResult = result;
-        }
-        
-        SetState(BuildState::Failed);
-        buildInProgress = false;
-        currentProject = nullptr;
-        
-        if (onBuildComplete) {
-            onBuildComplete(result);
-        }
+        failBeforeStart("Compiler not available: " + plugin->GetCompilerName() +
+                        " was not found on this computer. Install it, make sure it is on the PATH, and restart CoderBox");
         return;
     }
-    
+
     // Set parser for this compiler
     buildOutput.SetParser(UCBuildOutput::GetParserForCompiler(plugin->GetCompilerType()));
     
@@ -570,24 +562,22 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     int totalFiles = static_cast<int>(item.job.sourceFiles.size());
     int completedFiles = 0;
     
-    // A project's source list holds every language's sources: the compiler
-    // gets only its own. GCC keeps the project's C and C++ files together
-    // (a C++ project's .c files go to g++ too); any other plugin takes the
-    // files it says it compiles
-    std::vector<std::string> pluginSources;
+    const std::vector<std::string> pluginSources = SourcesForPlugin(*plugin, item.job.sourceFiles);
     const CompilerType compilerType = plugin->GetCompilerType();
     const bool gccFamily = compilerType == CompilerType::GCC ||
                            compilerType == CompilerType::GPlusPlus ||
                            compilerType == CompilerType::Clang;
-    for (const auto& file : item.job.sourceFiles) {
-        ProjectFileType fileType = DetectProjectFileType(file);
-        bool cOrCpp = fileType == ProjectFileType::SourceC || fileType == ProjectFileType::SourceCpp;
-        if (gccFamily ? cOrCpp || plugin->CanCompile(file) : plugin->CanCompile(file)) {
-            pluginSources.push_back(file);
-        }
+
+    // The output goes into the project ("build/debug" under its root), in a
+    // folder that is there before the compiler writes to it
+    const BuildConfiguration buildConfig = item.project->ResolveBuildConfiguration(item.job.configuration);
+    if (!buildConfig.outputDirectory.empty()) {
+        std::error_code dirError;
+        const std::string& dir = buildConfig.outputDirectory;
+        std::filesystem::create_directories(std::filesystem::path(std::u8string(dir.begin(), dir.end())), dirError);
     }
 
-    BuildResult result = plugin->CompileSync(pluginSources, item.job.configuration);
+    BuildResult result = plugin->CompileSync(pluginSources, buildConfig);
 
     // GCC and FreePascal output goes through the parser this build manager
     // has for it. The other languages' plugins read their compiler's output
@@ -659,6 +649,25 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     
     buildInProgress = false;
     currentProject = nullptr;
+}
+
+std::vector<std::string> UCBuildManager::SourcesForPlugin(IUCCompilerPlugin& plugin,
+                                                         const std::vector<std::string>& sourceFiles) {
+    // A project's source list holds every language's sources: the compiler
+    // gets only its own. GCC keeps the project's C and C++ files together
+    // (a C++ project's .c files go to g++ too); any other plugin takes the
+    // files it says it compiles
+    const CompilerType compilerType = plugin.GetCompilerType();
+    const bool gccFamily = compilerType == CompilerType::GCC ||
+                           compilerType == CompilerType::GPlusPlus ||
+                           compilerType == CompilerType::Clang;
+    std::vector<std::string> sources;
+    for (const auto& file : sourceFiles) {
+        ProjectFileType fileType = DetectProjectFileType(file);
+        bool cOrCpp = fileType == ProjectFileType::SourceC || fileType == ProjectFileType::SourceCpp;
+        if ((gccFamily && cOrCpp) || plugin.CanCompile(file)) sources.push_back(file);
+    }
+    return sources;
 }
 
 size_t UCBuildManager::GetQueuedBuildCount() const {

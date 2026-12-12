@@ -307,13 +307,10 @@ int main(int argc, char* argv[]) {
         namespace fs = std::filesystem;
         fs::path p(projectPath);
         if (fs::is_directory(p)) {
-            // Folder path: hand a CMake project to the business layer if a
-            // CMakeLists.txt is present, then populate the UI tree. Mirrors
-            // the File>Open Folder menu flow.
-            fs::path cmakeFile = p / "CMakeLists.txt";
-            if (fs::is_regular_file(cmakeFile)) {
-                GetCoderBox().ImportCMakeProject(cmakeFile.string());
-            }
+            // Folder path: hand its CMake project or .ucproj to the business
+            // layer, then populate the UI tree. Mirrors the File>Open Folder
+            // menu flow.
+            app->ImportProjectFolder(projectPath);
             app->OpenProject(projectPath);
         } else {
             // Existing .ucproj-style flow.

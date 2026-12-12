@@ -287,8 +287,24 @@ BuildResult UCPythonPlugin::CompileSync(
         return result;
     }
     
-    // Generate command line
-    auto commandLine = GenerateCommandLine(sourceFiles, config);
+    // Build checks every file's syntax without running the program (Run runs
+    // it): compile() reports each error as Python itself does, a File line
+    // and the error under it, which ParseOutputLine reads
+    static const char* kSyntaxCheck =
+        "import sys\n"
+        "ok = True\n"
+        "for f in sys.argv[1:]:\n"
+        "    try:\n"
+        "        with open(f, 'rb') as src:\n"
+        "            compile(src.read(), f, 'exec')\n"
+        "    except SyntaxError as e:\n"
+        "        ok = False\n"
+        "        print('  File \"%s\", line %d' % (e.filename, e.lineno or 0), file=sys.stderr)\n"
+        "        print('%s: %s' % (type(e).__name__, e.msg), file=sys.stderr)\n"
+        "sys.exit(0 if ok else 1)\n";
+    std::vector<std::string> commandLine = {GetPythonExecutable(), "-c", kSyntaxCheck};
+    for (const auto& file : sourceFiles) commandLine.push_back(file);
+    (void)config;
     
     std::string output, error;
     int exitCode;
@@ -336,7 +352,7 @@ BuildResult UCPythonPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputFile = sourceFiles[0];  // Main script
+    result.outputFile = PickMainSource(sourceFiles, {"main.py", "__main__.py"});  // Main script
     
     return result;
 }
@@ -589,6 +605,20 @@ std::vector<std::string> UCPythonPlugin::GenerateCommandLine(
         args.push_back(arg);
     }
     
+    return args;
+}
+
+// Run: the interpreter, unbuffered so the output panel shows each line as
+// it comes, with the main script (main.py, else the first) and its arguments
+std::vector<std::string> UCPythonPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& config,
+    const BuildResult& lastBuild) {
+    (void)lastBuild;
+    std::string script = PickMainSource(sourceFiles, {"main.py", "__main__.py"});
+    if (script.empty()) return {};
+    std::vector<std::string> args = {GetPythonExecutable(), "-u", script};
+    for (const auto& arg : config.extraArgs) args.push_back(arg);
     return args;
 }
 
