@@ -12,6 +12,7 @@
 #include <functional>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -859,7 +860,8 @@ public:
      * @return Plugin pointer or nullptr if not found
      */
     std::shared_ptr<IUCCompilerPlugin> GetPlugin(CompilerType type) {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         auto it = plugins.find(type);
         if (it != plugins.end()) {
             return it->second;
@@ -873,7 +875,8 @@ public:
      * @return Plugin pointer or nullptr if no plugin can handle the file
      */
     std::shared_ptr<IUCCompilerPlugin> GetPluginForFile(const std::string& filePath) {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         for (const auto& pair : plugins) {
             if (pair.second->CanCompile(filePath)) {
                 return pair.second;
@@ -886,7 +889,8 @@ public:
      * @brief Get all registered plugins
      */
     std::vector<std::shared_ptr<IUCCompilerPlugin>> GetAllPlugins() {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         std::vector<std::shared_ptr<IUCCompilerPlugin>> result;
         for (const auto& pair : plugins) {
             result.push_back(pair.second);
@@ -898,7 +902,8 @@ public:
      * @brief Get all available plugins (compiler is installed)
      */
     std::vector<std::shared_ptr<IUCCompilerPlugin>> GetAvailablePlugins() {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         std::vector<std::shared_ptr<IUCCompilerPlugin>> result;
         for (const auto& pair : plugins) {
             if (pair.second->IsAvailable()) {
@@ -912,7 +917,8 @@ public:
      * @brief Check if any plugins are registered
      */
     bool HasPlugins() const {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         return !plugins.empty();
     }
     
@@ -920,17 +926,55 @@ public:
      * @brief Get count of registered plugins
      */
     size_t GetPluginCount() const {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         return plugins.size();
     }
 
+    // ===== DETECTION IN THE BACKGROUND =====
+    // Building a plugin finds its toolchain (runs "javac -version", "cargo
+    // --version" ...), which takes a few hundred milliseconds for all of them.
+    // CoderBox does that on a thread of its own at startup: BeginDetection
+    // before it starts, RegisterPlugin for each plugin it found, and
+    // FinishDetection when it is done. Until then a lookup waits, so a build
+    // started early sees every plugin, never only some of them.
+
+    void BeginDetection() {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        detecting = true;
+    }
+
+    void FinishDetection() {
+        {
+            std::lock_guard<std::mutex> lock(registryMutex);
+            detecting = false;
+        }
+        detectionDone.notify_all();
+    }
+
+    bool IsDetecting() const {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        return detecting;
+    }
+
+    void WaitForDetection() const {
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
+    }
+
 private:
+    void WaitUntilDetected(std::unique_lock<std::mutex>& lock) const {
+        detectionDone.wait(lock, [this] { return !detecting; });
+    }
+
     UCCompilerPluginRegistry() = default;
     UCCompilerPluginRegistry(const UCCompilerPluginRegistry&) = delete;
     UCCompilerPluginRegistry& operator=(const UCCompilerPluginRegistry&) = delete;
     
     std::map<CompilerType, std::shared_ptr<IUCCompilerPlugin>> plugins;
     mutable std::mutex registryMutex;
+    mutable std::condition_variable detectionDone;
+    bool detecting = false;
 };
 
 } // namespace CoderBox

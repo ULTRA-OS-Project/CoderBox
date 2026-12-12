@@ -502,10 +502,15 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     }
     
     buildOutput.Clear();
-    auto startTime = std::chrono::steady_clock::now();
 
-    // Get compiler plugin
+    // Get compiler plugin. Right after startup CoderBox may still be looking
+    // for the compilers (in the background): the build says so and waits
     auto& registry = UCCompilerPluginRegistry::Instance();
+    if (registry.IsDetecting()) {
+        if (onOutputLine) onOutputLine("Waiting for CoderBox to finish looking for compilers...");
+        registry.WaitForDetection();
+    }
+    auto startTime = std::chrono::steady_clock::now();
     auto plugin = registry.GetPlugin(item.project->primaryCompiler);
     
     // A build that cannot start says why in the Build and Errors tabs, not

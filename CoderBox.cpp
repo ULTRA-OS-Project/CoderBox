@@ -171,6 +171,7 @@ CoderBox::~CoderBox() {
     if (initialized) {
         Shutdown();
     }
+    WaitForCompilerDetection();
 }
 
 // ============================================================================
@@ -191,16 +192,11 @@ bool CoderBox::Initialize(const CoderBoxConfig& cfg) {
     
     std::cout << "[CoderBox] Initializing business logic layer..." << std::endl;
     
-    // Register all compiler plugins
-    std::cout << "[CoderBox] Registering compiler plugins..." << std::endl;
-    RegisterBuiltInPlugins();
-    
-    // Detect available compilers
-    std::cout << "[CoderBox] Detecting compilers..." << std::endl;
-    DetectCompilers();
-    
-    // Print plugin status
-    PrintPluginStatus();
+    // The compiler plugins find their toolchains in the background: the window
+    // opens without waiting for "javac -version" and the like, and a build
+    // waits for them only if it starts before they are done
+    std::cout << "[CoderBox] Detecting compilers in the background..." << std::endl;
+    StartCompilerDetection();
     
     // Initialize build system
     std::cout << "[CoderBox] Initializing build system..." << std::endl;
@@ -252,6 +248,7 @@ void CoderBox::Shutdown() {
     
     // Shutdown build manager
     UCBuildManager::Instance().Shutdown();
+    WaitForCompilerDetection();
     
     initialized = false;
     std::cout << "[CoderBox] Business logic shutdown complete" << std::endl;
@@ -261,40 +258,80 @@ void CoderBox::Shutdown() {
 // PLUGIN MANAGEMENT
 // ============================================================================
 
-void CoderBox::RegisterBuiltInPlugins() {
-    auto& registry = UCCompilerPluginRegistry::Instance();
-    
-    // Register all built-in compiler plugins (each guarded by CMake feature flag)
+std::vector<std::shared_ptr<IUCCompilerPlugin>> CoderBox::CreateBuiltInPlugins() {
+    std::vector<std::shared_ptr<IUCCompilerPlugin>> plugins;
+    // Each built-in plugin is guarded by its CMake feature flag
 #ifdef CODERBOX_PLUGIN_GCC_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCGCCPlugin>());
+    plugins.push_back(std::make_shared<UCGCCPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_FREEPASCAL_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCFreePascalPlugin>());
+    plugins.push_back(std::make_shared<UCFreePascalPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_RUST_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCRustPlugin>());
+    plugins.push_back(std::make_shared<UCRustPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_PYTHON_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCPythonPlugin>());
+    plugins.push_back(std::make_shared<UCPythonPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_JAVA_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCJavaPlugin>());
+    plugins.push_back(std::make_shared<UCJavaPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_GO_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCGoPlugin>());
+    plugins.push_back(std::make_shared<UCGoPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_CSHARP_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCCSharpPlugin>());
+    plugins.push_back(std::make_shared<UCCSharpPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_FORTRAN_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCFortranPlugin>());
+    plugins.push_back(std::make_shared<UCFortranPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_LUA_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCLuaPlugin>());
+    plugins.push_back(std::make_shared<UCLuaPlugin>());
 #endif
-    
-    std::cout << "[CoderBox] Registered " << registry.GetAllPlugins().size() 
+    return plugins;
+}
+
+void CoderBox::RegisterBuiltInPlugins() {
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    for (auto& plugin : CreateBuiltInPlugins()) {
+        registry.RegisterPlugin(plugin);
+    }
+    std::cout << "[CoderBox] Registered " << registry.GetAllPlugins().size()
               << " compiler plugins" << std::endl;
+}
+
+void CoderBox::StartCompilerDetection() {
+    if (compilerDetection.joinable()) return;   // already started
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    registry.BeginDetection();
+    compilerDetection = std::thread([this] {
+        auto& registry = UCCompilerPluginRegistry::Instance();
+        const auto start = std::chrono::steady_clock::now();
+        std::vector<std::shared_ptr<IUCCompilerPlugin>> plugins;
+        try {
+            // A plugin is registered once it has looked for its toolchain,
+            // so the registry never holds one that is still looking
+            plugins = CreateBuiltInPlugins();
+            for (auto& plugin : plugins) plugin->IsAvailable();
+            for (auto& plugin : plugins) registry.RegisterPlugin(plugin);
+        } catch (const std::exception& e) {
+            std::cerr << "[CoderBox] Compiler detection failed: " << e.what() << std::endl;
+        } catch (...) {
+            std::cerr << "[CoderBox] Compiler detection failed" << std::endl;
+        }
+        registry.FinishDetection();   // whatever happened: lookups stop waiting
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        std::cout << "[CoderBox] Registered " << plugins.size() << " compiler plugins in "
+                  << static_cast<int>(ms) << " ms (in the background)" << std::endl;
+        PrintPluginStatus();
+    });
+}
+
+void CoderBox::WaitForCompilerDetection() {
+    if (compilerDetection.joinable() && compilerDetection.get_id() != std::this_thread::get_id()) {
+        compilerDetection.join();
+    }
 }
 
 void CoderBox::RegisterPlugin(std::shared_ptr<IUCCompilerPlugin> plugin) {
@@ -518,6 +555,13 @@ void CoderBox::Run() {
     std::vector<std::string> runCommand;
     std::string workDir;
     if (!activeProject->cmake.enabled) {
+        // Run is pressed on the window's thread, which does not wait for the
+        // compiler search a moment after startup (a build does)
+        if (UCCompilerPluginRegistry::Instance().IsDetecting()) {
+            if (onError) onError("CoderBox is still looking for the compilers on this computer.\n\n"
+                                 "Run again in a moment.");
+            return;
+        }
         auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(activeProject->primaryCompiler);
         if (plugin) {
             std::vector<std::string> sources;
