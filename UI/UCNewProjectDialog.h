@@ -64,6 +64,9 @@ private:
     std::shared_ptr<UltraCanvasContainer> MakeRow(const std::string& id, const std::string& labelText,
                                                   const std::vector<std::shared_ptr<UltraCanvasUIElement>>& controls);
     void UpdateSummary();
+    // Why a language cannot be built here yet ("" when it can, or while
+    // CoderBox is still looking for the compilers)
+    std::string MissingToolchain(const NewProjectLanguage& language) const;
 
     std::string pendingName_ = "MyProject";
     int pendingLanguage_ = 0;
@@ -76,7 +79,7 @@ private:
     std::shared_ptr<UltraCanvasLabel> summaryLabel_;
 
     static constexpr int kW = 620;
-    static constexpr int kH = 250;
+    static constexpr int kH = 280;
     static constexpr int kLabelW = 90;
 };
 

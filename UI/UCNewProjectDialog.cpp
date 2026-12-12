@@ -2,6 +2,7 @@
 #include "UCNewProjectDialog.h"
 #include "UltraCanvasButton.h"
 #include "UltraCanvasNativeDialogs.h"
+#include "../Build/UCBuildManager.h"
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -128,7 +129,12 @@ void UCNewProjectDialog::Build(UltraCanvasWindowBase* parentWindow) {
     nameInput_->onTextChanged = [this](const std::string&) { UpdateSummary(); };
 
     languageDropdown_ = std::make_shared<UltraCanvasDropdown>("np-language", 0, 0, 380, 28);
-    for (const auto& language : NewProjectLanguages()) languageDropdown_->AddItem(language.label);
+    // A language whose compiler CoderBox did not find is still offered (it
+    // can be installed, or named in Project > Properties) but marked
+    for (const auto& language : NewProjectLanguages()) {
+        languageDropdown_->AddItem(MissingToolchain(language).empty() ? language.label
+                                                                      : language.label + " (not found)");
+    }
     const int languageCount = static_cast<int>(NewProjectLanguages().size());
     languageDropdown_->SetSelectedIndex(pendingLanguage_ >= 0 && pendingLanguage_ < languageCount ? pendingLanguage_ : 0,
                                         false);
@@ -147,7 +153,8 @@ void UCNewProjectDialog::Build(UltraCanvasWindowBase* parentWindow) {
         }
     };
 
-    summaryLabel_ = CreateLabel("np-summary", 0, 0, kW - 28, 40, "");
+    summaryLabel_ = CreateLabel("np-summary", 0, 0, kW - 28, 64, "");
+    summaryLabel_->SetWrap(TextWrap::WrapWord);
     summaryLabel_->layoutItem.SetAlignSelf(CSSLayout::AlignSelf::Stretch);
 
     auto footer = CreateContainer("np-footer");
@@ -203,9 +210,29 @@ void UCNewProjectDialog::UpdateSummary() {
     if (index < 0 || index >= static_cast<int>(languages.size())) return;
     const auto& language = languages[index];
     std::string name = GetProjectName();
-    summaryLabel_->SetText("Creates the folder " + (name.empty() ? std::string("<name>") : name) +
-                           " in Location, with " + language.mainFile +
-                           (language.cmake ? " and a CMakeLists.txt" : " and " + name + ".ucproj"));
+    std::string text = "Creates the folder " + (name.empty() ? std::string("<name>") : name) +
+                       " in Location, with " + language.mainFile +
+                       (language.cmake ? " and a CMakeLists.txt" : " and " + name + ".ucproj");
+    const std::string missing = MissingToolchain(language);
+    if (!missing.empty()) {
+        text += ". " + missing + (language.cmake
+            ? ": it builds once that is installed."
+            : ": it builds once that is installed, or its compiler is named in Project > Properties.");
+    }
+    summaryLabel_->SetText(text);
+}
+
+std::string UCNewProjectDialog::MissingToolchain(const NewProjectLanguage& language) const {
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    if (registry.IsDetecting()) return {};   // not known yet: nothing said
+    std::string name = language.label;
+    if (const auto paren = name.find(" ("); paren != std::string::npos) name.erase(paren);
+    auto plugin = registry.GetPlugin(language.compiler);
+    if (!plugin || !plugin->IsAvailable()) {
+        return "CoderBox did not find a " + name + (language.cmake ? " compiler" : " toolchain") + " on this computer";
+    }
+    if (language.cmake && !CommandExists("cmake")) return "CoderBox did not find CMake on this computer";
+    return {};
 }
 
 std::string UCNewProjectDialog::GetProjectName() const {

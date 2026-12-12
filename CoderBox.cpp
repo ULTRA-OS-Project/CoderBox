@@ -262,7 +262,8 @@ std::vector<std::shared_ptr<IUCCompilerPlugin>> CoderBox::CreateBuiltInPlugins()
     std::vector<std::shared_ptr<IUCCompilerPlugin>> plugins;
     // Each built-in plugin is guarded by its CMake feature flag
 #ifdef CODERBOX_PLUGIN_GCC_ENABLED
-    plugins.push_back(std::make_shared<UCGCCPlugin>());
+    plugins.push_back(std::make_shared<UCGCCPlugin>(true));    // C++ (g++)
+    plugins.push_back(std::make_shared<UCGCCPlugin>(false));   // C (gcc): a project may name either
 #endif
 #ifdef CODERBOX_PLUGIN_FREEPASCAL_ENABLED
     plugins.push_back(std::make_shared<UCFreePascalPlugin>());
