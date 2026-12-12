@@ -510,6 +510,15 @@ int ExecuteProcess(
 void ReadPipesTogether(void* outputPipe, void* errorPipe,
                        const std::function<void(const char* data, size_t size)>& onOutput,
                        const std::function<void(const char* data, size_t size)>& onError);
+#else
+/**
+ * @brief The same on POSIX: reads a child's output and error pipes (file
+ * descriptors) with poll() until both are closed, handing each piece over
+ * as it arrives, on the calling thread
+ */
+void ReadPipesTogether(int outputFd, int errorFd,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError);
 #endif
 
 /**

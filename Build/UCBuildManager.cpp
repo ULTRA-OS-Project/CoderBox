@@ -24,6 +24,8 @@
     #include <sys/types.h>
     #include <fcntl.h>
     #include <signal.h>
+    #include <poll.h>
+    #include <cerrno>
 #endif
 
 namespace UltraCanvas {
@@ -999,6 +1001,34 @@ void SetEnvVar(const std::string& name, const std::string& value) {
 }
 
 #else  // POSIX
+
+void ReadPipesTogether(int outputFd, int errorFd,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError) {
+    pollfd fds[2] = {{outputFd, POLLIN, 0}, {errorFd, POLLIN, 0}};
+    const std::function<void(const char*, size_t)>* sinks[2] = {&onOutput, &onError};
+    int open = 0;
+    for (auto& f : fds) {
+        if (f.fd >= 0) ++open; else f.events = 0;
+    }
+    char buffer[4096];
+    while (open > 0) {
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            const ssize_t n = read(fds[i].fd, buffer, sizeof(buffer));
+            if (n > 0) {
+                if (*sinks[i]) (*sinks[i])(buffer, static_cast<size_t>(n));   // still drained without one
+            } else if (n == 0 || errno != EINTR) {
+                fds[i].fd = -1;   // closed: poll leaves it out from now on
+                --open;
+            }
+        }
+    }
+}
 
 void ProcessStopper::Attach(int processId) {
     std::lock_guard<std::mutex> lock(mutex);

@@ -135,7 +135,7 @@ std::vector<CargoPackageInfo> UCRustPlugin::CargoSearch(const std::string& query
     auto args = GetCargoBaseArgs(); args.push_back("search"); args.push_back("--limit"); args.push_back(std::to_string(limit)); args.push_back(query);
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code) || code != 0) return results;
-    std::regex re(R"re(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)re");
+    static const std::regex re(R"re(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)re");
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CargoPackageInfo i; i.name = m[1]; i.version = m[2]; i.description = m[3]; results.push_back(i); } }
     return results;
@@ -194,7 +194,7 @@ RustLintResult UCRustPlugin::CheckFormat(const std::string& proj, std::function<
     auto args = GetCargoBaseArgs(); args.push_back("fmt"); args.push_back("--check");
     std::string out, err; int code; ExecuteCommand(args, out, err, code, proj);
     if (cb) { cb(out); if (!err.empty()) cb(err); }
-    std::regex re(R"(Diff in (.+) at line (\d+):)");
+    static const std::regex re(R"(Diff in (.+) at line (\d+):)");
     std::istringstream iss(err); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CompilerMessage msg; msg.type = CompilerMessageType::Warning; msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = "Not formatted"; result.messages.push_back(msg); result.warningCount++; } }
     result.passed = (code == 0);
@@ -234,7 +234,7 @@ RustTestSummary UCRustPlugin::CargoTest(const std::string& proj, const std::stri
     sum.totalDuration = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     
-    std::regex re(R"(test (\S+) \.\.\. (\w+))");
+    static const std::regex re(R"(test (\S+) \.\.\. (\w+))");
     std::istringstream iss(out + err); std::string line;
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -260,7 +260,7 @@ RustTestSummary UCRustPlugin::CargoBench(const std::string& proj, const std::str
     sum.totalDuration = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     
-    std::regex re(R"(test (\S+)\s+\.\.\. bench:\s+([\d,]+) ns/iter \(\+/- ([\d,]+)\))");
+    static const std::regex re(R"(test (\S+)\s+\.\.\. bench:\s+([\d,]+) ns/iter \(\+/- ([\d,]+)\))");
     std::istringstream iss(out + err); std::string line;
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -281,7 +281,7 @@ std::vector<std::string> UCRustPlugin::ListTests(const std::string& proj) {
     auto args = GetCargoBaseArgs(); args.push_back("test"); args.push_back("--"); args.push_back("--list");
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code, proj)) return tests;
-    std::regex re(R"(^(\S+): test$)");
+    static const std::regex re(R"(^(\S+): test$)");
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) tests.push_back(m[1]); }
     return tests;
@@ -399,9 +399,12 @@ bool UCRustPlugin::ExecuteCommand(const std::vector<std::string>& args, std::str
     }
     close(op[1]); close(ep[1]);
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; out += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; err += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(op[0], ep[0],
+        [&](const char* data, size_t size) { out.append(data, size); },
+        [&](const char* data, size_t size) { err.append(data, size); });
     close(op[0]); close(ep[0]);
     int st; waitpid(pid, &st, 0);
     if (WIFEXITED(st)) code = WEXITSTATUS(st); else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st); else code = -1;

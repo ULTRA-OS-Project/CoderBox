@@ -203,7 +203,7 @@ bool UCFortranPlugin::DetectCompiler(FortranCompilerType type, const std::string
         
         // Parse version
         std::string combined = output + error;
-        std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
+        static const std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
         std::smatch match;
         if (std::regex_search(combined, match, versionRegex)) {
             compilerVersions[type] = match[1].str();
@@ -382,7 +382,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     // Error: Procedure 'subroutine' called with...
     
     // Location line: file.f90:line:column:
-    std::regex locRegex(R"(^(.+):(\d+):(\d+):?\s*$)");
+    static const std::regex locRegex(R"(^(.+):(\d+):(\d+):?\s*$)");
     std::smatch match;
     
     if (std::regex_search(line, match, locRegex)) {
@@ -394,7 +394,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     }
     
     // Error/Warning line
-    std::regex msgRegex(R"(^(Error|Warning|Fatal Error|Note|Info):\s*(.+)$)");
+    static const std::regex msgRegex(R"(^(Error|Warning|Fatal Error|Note|Info):\s*(.+)$)");
     if (std::regex_search(line, match, msgRegex)) {
         std::string level = match[1].str();
         msg.message = match[2].str();
@@ -418,7 +418,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     }
     
     // Simple error format: file.f90:10: Error: message
-    std::regex simpleRegex(R"(^(.+):(\d+):?\s*(Error|Warning|Fatal Error):\s*(.+)$)");
+    static const std::regex simpleRegex(R"(^(.+):(\d+):?\s*(Error|Warning|Fatal Error):\s*(.+)$)");
     if (std::regex_search(line, match, simpleRegex)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
@@ -454,7 +454,7 @@ CompilerMessage UCFortranPlugin::ParseIntelMessage(const std::string& line) {
     // file.f90(10): error #5082: Syntax error...
     // file.f90(10): warning #6178: ...
     
-    std::regex intelRegex(R"(^(.+)\((\d+)\):\s*(error|warning|remark)\s*#(\d+):\s*(.+)$)");
+    static const std::regex intelRegex(R"(^(.+)\((\d+)\):\s*(error|warning|remark)\s*#(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, intelRegex)) {
@@ -485,7 +485,7 @@ CompilerMessage UCFortranPlugin::ParseFlangMessage(const std::string& line) {
     // Flang format (similar to clang):
     // file.f90:10:5: error: message
     
-    std::regex flangRegex(R"(^(.+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$)");
+    static const std::regex flangRegex(R"(^(.+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, flangRegex)) {
@@ -752,10 +752,10 @@ void UCFortranPlugin::ParseModuleFromSource(const std::string& sourceFile,
     FortranModuleInfo currentModule;
     bool inModule = false;
     
-    std::regex moduleRegex(R"(^\s*module\s+(\w+)\s*$)", std::regex::icase);
-    std::regex endModuleRegex(R"(^\s*end\s*module)", std::regex::icase);
-    std::regex useRegex(R"(^\s*use\s+(\w+))", std::regex::icase);
-    std::regex submoduleRegex(R"(^\s*submodule\s*\(\s*(\w+)\s*\)\s*(\w+))", std::regex::icase);
+    static const std::regex moduleRegex(R"(^\s*module\s+(\w+)\s*$)", std::regex::icase);
+    static const std::regex endModuleRegex(R"(^\s*end\s*module)", std::regex::icase);
+    static const std::regex useRegex(R"(^\s*use\s+(\w+))", std::regex::icase);
+    static const std::regex submoduleRegex(R"(^\s*submodule\s*\(\s*(\w+)\s*\)\s*(\w+))", std::regex::icase);
     
     while (std::getline(file, line)) {
         std::smatch match;
@@ -912,11 +912,11 @@ std::vector<FortranProgramUnit> UCFortranPlugin::ScanProgramUnits(const std::str
     std::string line;
     int lineNum = 0;
     
-    std::regex programRegex(R"(^\s*program\s+(\w+))", std::regex::icase);
-    std::regex moduleRegex(R"(^\s*module\s+(\w+))", std::regex::icase);
-    std::regex subroutineRegex(R"(^\s*subroutine\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
-    std::regex functionRegex(R"(^\s*(\w+\s+)?function\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
-    std::regex endRegex(R"(^\s*end\s*(program|module|subroutine|function))", std::regex::icase);
+    static const std::regex programRegex(R"(^\s*program\s+(\w+))", std::regex::icase);
+    static const std::regex moduleRegex(R"(^\s*module\s+(\w+))", std::regex::icase);
+    static const std::regex subroutineRegex(R"(^\s*subroutine\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
+    static const std::regex functionRegex(R"(^\s*(\w+\s+)?function\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
+    static const std::regex endRegex(R"(^\s*end\s*(program|module|subroutine|function))", std::regex::icase);
     
     FortranProgramUnit currentUnit;
     bool inUnit = false;
@@ -1146,18 +1146,12 @@ bool UCFortranPlugin::ExecuteCommand(const std::vector<std::string>& args,
     
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
     
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(stdoutPipe[0], stderrPipe[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     
     close(stdoutPipe[0]);
     close(stderrPipe[0]);

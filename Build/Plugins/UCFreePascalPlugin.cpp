@@ -151,7 +151,7 @@ std::string UCFreePascalPlugin::GetCompilerVersion() {
     );
     
     // Extract just the version number
-    std::regex versionRegex(R"((\d+\.\d+\.\d+))");
+    static const std::regex versionRegex(R"((\d+\.\d+\.\d+))");
     std::smatch match;
     if (std::regex_search(version, match, versionRegex)) {
         cachedVersion = match[1].str();

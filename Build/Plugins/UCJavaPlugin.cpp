@@ -113,7 +113,7 @@ bool UCJavaPlugin::DetectInstallation() {
 #endif
                 }
                 detectedVersion = ParseJavaVersion(combined); DetectJDKType(combined);
-                std::regex vr(R"(javac\s+(\d+(?:\.\d+)*))"); std::smatch m;
+                static const std::regex vr(R"(javac\s+(\d+(?:\.\d+)*))"); std::smatch m;
                 if (std::regex_search(combined, m, vr)) detectedVersionString = m[1].str();
                 return true;
             }
@@ -134,7 +134,7 @@ bool UCJavaPlugin::DetectJDKType(const std::string& v) {
 }
 
 JavaVersion UCJavaPlugin::ParseJavaVersion(const std::string& v) {
-    std::regex vr(R"((\d+)(?:\.(\d+))?)"); std::smatch m;
+    static const std::regex vr(R"((\d+)(?:\.(\d+))?)"); std::smatch m;
     if (std::regex_search(v, m, vr)) {
         int major = std::stoi(m[1].str());
         if (major == 1 && m[2].matched) major = std::stoi(m[2].str());
@@ -257,8 +257,8 @@ std::vector<std::string> UCJavaPlugin::GetRunCommand(
     const BuildResult& lastBuild) {
     (void)lastBuild;
     std::string mainSource, mainClass;
-    std::regex packageRe(R"(^\s*package\s+([\w.]+)\s*;)");
-    std::regex mainRe(R"(static\s+void\s+main\s*\()");
+    static const std::regex packageRe(R"(^\s*package\s+([\w.]+)\s*;)");
+    static const std::regex mainRe(R"(static\s+void\s+main\s*\()");
     for (const auto& file : sourceFiles) {
         std::ifstream in(file);
         if (!in) continue;
@@ -296,7 +296,7 @@ bool UCJavaPlugin::IsBuildInProgress() const { return buildInProgress; }
 CompilerMessage UCJavaPlugin::ParseOutputLine(const std::string& line) {
     CompilerMessage msg; msg.type = CompilerMessageType::Info; msg.line = 0; msg.column = 0;
     
-    std::regex errRe(R"(^(.+\.java):(\d+):\s*(error|warning):\s*(.+)$)"); std::smatch m;
+    static const std::regex errRe(R"(^(.+\.java):(\d+):\s*(error|warning):\s*(.+)$)"); std::smatch m;
     if (std::regex_search(line, m, errRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = m[4];
         msg.type = m[3].str() == "error" ? CompilerMessageType::Error : CompilerMessageType::Warning;
@@ -304,7 +304,7 @@ CompilerMessage UCJavaPlugin::ParseOutputLine(const std::string& line) {
         return msg;
     }
     
-    std::regex noteRe(R"(^(.+\.java):(\d+):\s*note:\s*(.+)$)");
+    static const std::regex noteRe(R"(^(.+\.java):(\d+):\s*note:\s*(.+)$)");
     if (std::regex_search(line, m, noteRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = m[3];
         msg.type = CompilerMessageType::Note; return msg;
@@ -659,14 +659,14 @@ JavaModuleInfo UCJavaPlugin::GetModuleInfo(const std::string& path) {
     std::ifstream f(path); if (!f) return info;
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     
-    std::regex modRe(R"((?:open\s+)?module\s+(\S+)\s*\{)"); std::smatch m;
+    static const std::regex modRe(R"((?:open\s+)?module\s+(\S+)\s*\{)"); std::smatch m;
     if (std::regex_search(content, m, modRe)) { info.name = m[1]; info.isOpen = content.find("open module") != std::string::npos; }
     
-    std::regex reqRe(R"(requires\s+(transitive\s+)?(\S+)\s*;)");
+    static const std::regex reqRe(R"(requires\s+(transitive\s+)?(\S+)\s*;)");
     std::sregex_iterator it(content.begin(), content.end(), reqRe), end;
     while (it != end) { if ((*it)[1].matched) info.requiredModulesTransitive.push_back((*it)[2]); else info.requiredModules.push_back((*it)[2]); ++it; }
     
-    std::regex expRe(R"(exports\s+(\S+)\s*;)");
+    static const std::regex expRe(R"(exports\s+(\S+)\s*;)");
     it = std::sregex_iterator(content.begin(), content.end(), expRe);
     while (it != end) { info.exports.push_back((*it)[1]); ++it; }
     
@@ -699,10 +699,10 @@ JavaClassInfo UCJavaPlugin::ParseClassInfo(const std::string& srcFile) {
 }
 
 void UCJavaPlugin::ParseClassFromSource(const std::string& src, const std::string&, JavaClassInfo& info) {
-    std::regex pkgRe(R"(package\s+([\w.]+)\s*;)"); std::smatch m;
+    static const std::regex pkgRe(R"(package\s+([\w.]+)\s*;)"); std::smatch m;
     if (std::regex_search(src, m, pkgRe)) info.packageName = m[1];
     
-    std::regex clsRe(R"((public\s+)?(abstract\s+)?(final\s+)?(sealed\s+)?(class|interface|enum|record)\s+(\w+))");
+    static const std::regex clsRe(R"((public\s+)?(abstract\s+)?(final\s+)?(sealed\s+)?(class|interface|enum|record)\s+(\w+))");
     if (std::regex_search(src, m, clsRe)) {
         info.isPublic = m[1].matched; info.isAbstract = m[2].matched;
         info.isFinal = m[3].matched; info.isSealed = m[4].matched;
@@ -710,7 +710,7 @@ void UCJavaPlugin::ParseClassFromSource(const std::string& src, const std::strin
         info.name = m[6]; info.fullName = info.packageName.empty() ? info.name : info.packageName + "." + info.name;
     }
     
-    std::regex extRe(R"(extends\s+([\w.]+))");
+    static const std::regex extRe(R"(extends\s+([\w.]+))");
     if (std::regex_search(src, m, extRe)) info.superClass = m[1];
 }
 
@@ -737,7 +737,7 @@ std::vector<JavaMethodInfo> UCJavaPlugin::GetMethods(const std::string& srcFile)
     std::ifstream f(srcFile); if (!f) return methods;
     
     std::string line; int lineNum = 0;
-    std::regex methodRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(synchronized)?\s*([\w<>\[\],\s]+)\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex methodRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(synchronized)?\s*([\w<>\[\],\s]+)\s+(\w+)\s*\(([^)]*)\))");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -776,7 +776,7 @@ std::vector<JavaFieldInfo> UCJavaPlugin::GetFields(const std::string& srcFile) {
     std::ifstream f(srcFile); if (!f) return fields;
     
     std::string line; int lineNum = 0;
-    std::regex fieldRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(volatile)?\s*([\w<>\[\]]+)\s+(\w+)\s*[;=])");
+    static const std::regex fieldRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(volatile)?\s*([\w<>\[\]]+)\s+(\w+)\s*[;=])");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -825,7 +825,7 @@ std::vector<JavaDependency> UCJavaPlugin::AnalyzeDependencies(const std::string&
     std::string out, err; int code;
     if (ExecuteCommand({GetJdepsExecutable(), "-verbose:class", target}, out, err, code) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex depRe(R"(^\s+(\S+)\s+->\s+(\S+)\s+(\S+)$)");
+        static const std::regex depRe(R"(^\s+(\S+)\s+->\s+(\S+)\s+(\S+)$)");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, depRe)) { JavaDependency d; d.className = m[1]; d.dependsOn = m[2]; d.type = m[3]; deps.push_back(d); }
@@ -938,9 +938,12 @@ bool UCJavaPlugin::ExecuteCommand(const std::vector<std::string>& args, std::str
     }
     close(op[1]); close(ep[1]);
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(op[0], ep[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     close(op[0]); close(ep[0]);
     int st; waitpid(pid, &st, 0);
     if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;

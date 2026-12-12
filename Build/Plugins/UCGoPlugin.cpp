@@ -95,7 +95,7 @@ bool UCGoPlugin::DetectInstallation() {
             pluginConfig.goBin = path;
             
             // Parse version: "go version go1.21.0 linux/amd64"
-            std::regex verRe(R"(go(\d+\.\d+\.?\d*))"); std::smatch m;
+            static const std::regex verRe(R"(go(\d+\.\d+\.?\d*))"); std::smatch m;
             if (std::regex_search(out, m, verRe)) detectedVersion = m[1];
             
             // Get GOROOT and GOPATH
@@ -190,7 +190,7 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     CompilerMessage msg; msg.type = CompilerMessageType::Info; msg.line = 0; msg.column = 0;
     
     // Go error format: file.go:10:5: error message
-    std::regex errRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
+    static const std::regex errRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
     if (std::regex_search(line, m, errRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Error;
@@ -198,7 +198,7 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Without column: file.go:10: error message
-    std::regex errRe2(R"(^([^:]+\.go):(\d+):\s*(.+)$)");
+    static const std::regex errRe2(R"(^([^:]+\.go):(\d+):\s*(.+)$)");
     if (std::regex_search(line, m, errRe2)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]);
         msg.message = m[3]; msg.type = CompilerMessageType::Error;
@@ -212,7 +212,7 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // go vet output
-    std::regex vetRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
+    static const std::regex vetRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
     if (std::regex_search(line, m, vetRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Warning;
@@ -486,11 +486,11 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
     
     while (std::getline(f, line)) {
         // Module path
-        std::regex modRe(R"(^module\s+(\S+))"); std::smatch m;
+        static const std::regex modRe(R"(^module\s+(\S+))"); std::smatch m;
         if (std::regex_search(line, m, modRe)) { info.modulePath = m[1]; continue; }
         
         // Go version
-        std::regex goRe(R"(^go\s+(\S+))");
+        static const std::regex goRe(R"(^go\s+(\S+))");
         if (std::regex_search(line, m, goRe)) { info.goVersion = m[1]; continue; }
         
         // Require block
@@ -498,7 +498,7 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
         if (line.find(")") != std::string::npos && inRequire) { inRequire = false; continue; }
         
         // Single require or inside block
-        std::regex reqRe(R"(^\s*(?:require\s+)?(\S+)\s+(\S+))");
+        static const std::regex reqRe(R"(^\s*(?:require\s+)?(\S+)\s+(\S+))");
         if (std::regex_search(line, m, reqRe)) {
             if (inRequire || line.find("require") != std::string::npos) {
                 info.require.push_back({m[1], m[2]});
@@ -506,7 +506,7 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
         }
         
         // Replace
-        std::regex replRe(R"(^replace\s+(.+)$)");
+        static const std::regex replRe(R"(^replace\s+(.+)$)");
         if (std::regex_search(line, m, replRe)) info.replace.push_back(m[1]);
     }
     return info;
@@ -539,7 +539,7 @@ std::vector<GoDependencyInfo> UCGoPlugin::CheckUpdates() {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code, "", GetBuildEnv()) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex updateRe(R"((\S+)\s+(\S+)\s+\[(\S+)\])");
+        static const std::regex updateRe(R"((\S+)\s+(\S+)\s+\[(\S+)\])");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, updateRe)) {
@@ -634,9 +634,9 @@ std::vector<GoTestResult> UCGoPlugin::ParseTestResults(const std::string& output
     std::vector<GoTestResult> results;
     std::istringstream iss(output); std::string line;
     
-    std::regex passRe(R"(^---\s+PASS:\s+(\S+)\s+\((\d+\.?\d*)s\))");
-    std::regex failRe(R"(^---\s+FAIL:\s+(\S+)\s+\((\d+\.?\d*)s\))");
-    std::regex skipRe(R"(^---\s+SKIP:\s+(\S+))");
+    static const std::regex passRe(R"(^---\s+PASS:\s+(\S+)\s+\((\d+\.?\d*)s\))");
+    static const std::regex failRe(R"(^---\s+FAIL:\s+(\S+)\s+\((\d+\.?\d*)s\))");
+    static const std::regex skipRe(R"(^---\s+SKIP:\s+(\S+))");
     
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -655,7 +655,7 @@ std::vector<GoBenchmarkResult> UCGoPlugin::ParseBenchmarkResults(const std::stri
     std::vector<GoBenchmarkResult> results;
     std::istringstream iss(output); std::string line;
     
-    std::regex benchRe(R"(^(Benchmark\S+)\s+(\d+)\s+(\d+\.?\d*)\s+ns/op)");
+    static const std::regex benchRe(R"(^(Benchmark\S+)\s+(\d+)\s+(\d+\.?\d*)\s+ns/op)");
     
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -767,9 +767,9 @@ std::vector<GoPackageInfo> UCGoPlugin::ListPackages(const std::string& pattern) 
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         // Parse JSON output - simplified
-        std::regex nameRe(R"re("Name":\s*"([^"]+)")re");
-        std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
-        std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
+        static const std::regex nameRe(R"re("Name":\s*"([^"]+)")re");
+        static const std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
+        static const std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
         
         std::smatch m;
         std::string::const_iterator searchStart(out.cbegin());
@@ -789,11 +789,11 @@ GoPackageInfo UCGoPlugin::GetPackageInfo(const std::string& pkg) {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         // Simple JSON parsing
-        std::regex nameRe(R"re("Name":\s*"([^"]+)")re"); std::smatch m;
+        static const std::regex nameRe(R"re("Name":\s*"([^"]+)")re"); std::smatch m;
         if (std::regex_search(out, m, nameRe)) info.name = m[1];
-        std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
+        static const std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
         if (std::regex_search(out, m, importRe)) info.importPath = m[1];
-        std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
+        static const std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
         if (std::regex_search(out, m, dirRe)) info.dir = m[1];
     }
     return info;
@@ -823,7 +823,7 @@ std::vector<GoFunctionInfo> UCGoPlugin::ParseFunctions(const std::string& file) 
     std::ifstream f(file); if (!f) return funcs;
     
     std::string line; int lineNum = 0;
-    std::regex funcRe(R"(^func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*\(([^)]*)\)(?:\s*\(([^)]*)\)|\s+(\w+))?)");
+    static const std::regex funcRe(R"(^func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*\(([^)]*)\)(?:\s*\(([^)]*)\)|\s+(\w+))?)");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -860,7 +860,7 @@ std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
     std::ifstream f(file); if (!f) return types;
     
     std::string line; int lineNum = 0;
-    std::regex typeRe(R"(^type\s+(\w+)\s+(struct|interface|\w+))");
+    static const std::regex typeRe(R"(^type\s+(\w+)\s+(struct|interface|\w+))");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -878,7 +878,7 @@ std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
 std::string UCGoPlugin::GetPackageName(const std::string& file) {
     std::ifstream f(file); if (!f) return "";
     std::string line;
-    std::regex pkgRe(R"(^package\s+(\w+))");
+    static const std::regex pkgRe(R"(^package\s+(\w+))");
     while (std::getline(f, line)) {
         std::smatch m;
         if (std::regex_search(line, m, pkgRe)) return m[1];
@@ -892,8 +892,8 @@ std::vector<std::string> UCGoPlugin::GetFileImports(const std::string& file) {
     
     std::string line;
     bool inImport = false;
-    std::regex importRe(R"re(^\s*"([^"]+)")re");
-    std::regex singleImportRe(R"re(^import\s+"([^"]+)")re");
+    static const std::regex importRe(R"re(^\s*"([^"]+)")re");
+    static const std::regex singleImportRe(R"re(^import\s+"([^"]+)")re");
     
     while (std::getline(f, line)) {
         if (line.find("import (") != std::string::npos) { inImport = true; continue; }
@@ -943,7 +943,7 @@ std::map<std::string, std::string> UCGoPlugin::GetEnv() {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex envRe(R"re((\w+)="?([^"]*)"?)re");
+        static const std::regex envRe(R"re((\w+)="?([^"]*)"?)re");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, envRe)) env[m[1]] = m[2];
@@ -1056,9 +1056,12 @@ bool UCGoPlugin::ExecuteCommand(const std::vector<std::string>& args, std::strin
     }
     close(op[1]); close(ep[1]);
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(op[0], ep[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     close(op[0]); close(ep[0]);
     int st; waitpid(pid, &st, 0);
     if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;

@@ -399,7 +399,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         
         // Parse file/line from traceback
         // Format: File "filename.py", line N, in <module>
-        std::regex fileLineRegex(R"re(File "([^"]+)", line (\d+))re");
+        static const std::regex fileLineRegex(R"re(File "([^"]+)", line (\d+))re");
         std::smatch match;
         if (std::regex_search(line, match, fileLineRegex)) {
             currentTracebackFile = match[1].str();
@@ -407,7 +407,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         }
         
         // Check for error line (ErrorType: message)
-        std::regex errorRegex(R"(^(\w+Error|\w+Exception): (.+)$)");
+        static const std::regex errorRegex(R"(^(\w+Error|\w+Exception): (.+)$)");
         if (std::regex_search(line, match, errorRegex)) {
             inTraceback = false;
             
@@ -435,13 +435,13 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     // A syntax error comes with no "Traceback" line: its location is the
     // File line before it, kept here for the error line that follows
     std::smatch match;
-    std::regex syntaxLocationRegex(R"re(^\s*File "([^"]+)", line (\d+))re");
+    static const std::regex syntaxLocationRegex(R"re(^\s*File "([^"]+)", line (\d+))re");
     if (std::regex_search(line, match, syntaxLocationRegex)) {
         currentTracebackFile = match[1].str();
         currentTracebackLine = std::stoi(match[2].str());
         return msg;
     }
-    std::regex syntaxErrorRegex(R"(^(SyntaxError|IndentationError|TabError): (.+)$)");
+    static const std::regex syntaxErrorRegex(R"(^(SyntaxError|IndentationError|TabError): (.+)$)");
     if (std::regex_search(line, match, syntaxErrorRegex)) {
         msg.type = CompilerMessageType::Error;
         msg.message = match[1].str() + ": " + match[2].str();
@@ -454,7 +454,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     
     // Parse warning format
     // filename.py:N: WarningType: message
-    std::regex warningRegex(R"(^(.+):(\d+): (\w+Warning): (.+)$)");
+    static const std::regex warningRegex(R"(^(.+):(\d+): (\w+Warning): (.+)$)");
     if (std::regex_search(line, match, warningRegex)) {
         msg.type = CompilerMessageType::Warning;
         msg.filePath = match[1].str();
@@ -464,7 +464,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Parse DeprecationWarning etc from stderr
-    std::regex deprecationRegex(R"(^(.+):(\d+): (\w+): (.+)$)");
+    static const std::regex deprecationRegex(R"(^(.+):(\d+): (\w+): (.+)$)");
     if (std::regex_search(line, match, deprecationRegex)) {
         std::string warningType = match[3].str();
         if (warningType.find("Warning") != std::string::npos || 
@@ -485,7 +485,7 @@ CompilerMessage UCPythonPlugin::ParsePylintMessage(const std::string& line) {
     msg.type = CompilerMessageType::Info;
     
     // Pylint format: filename.py:line:column: code: message
-    std::regex pylintRegex(R"(^(.+):(\d+):(\d+): ([CRWEF]\d+): (.+)$)");
+    static const std::regex pylintRegex(R"(^(.+):(\d+):(\d+): ([CRWEF]\d+): (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, pylintRegex)) {
@@ -522,7 +522,7 @@ CompilerMessage UCPythonPlugin::ParseMypyMessage(const std::string& line) {
     
     // Mypy format: filename.py:line: error: message
     //              filename.py:line: note: message
-    std::regex mypyRegex(R"(^(.+):(\d+): (error|warning|note): (.+)$)");
+    static const std::regex mypyRegex(R"(^(.+):(\d+): (error|warning|note): (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, mypyRegex)) {
@@ -548,7 +548,7 @@ CompilerMessage UCPythonPlugin::ParseFlake8Message(const std::string& line) {
     msg.type = CompilerMessageType::Info;
     
     // Flake8 format: filename.py:line:column: code message
-    std::regex flake8Regex(R"(^(.+):(\d+):(\d+): ([A-Z]\d+) (.+)$)");
+    static const std::regex flake8Regex(R"(^(.+):(\d+):(\d+): ([A-Z]\d+) (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, flake8Regex)) {
@@ -1006,7 +1006,7 @@ PythonLintResult UCPythonPlugin::RunPylint(const std::vector<std::string>& files
         
         // Parse score
         if (line.find("Your code has been rated at") != std::string::npos) {
-            std::regex scoreRegex(R"(rated at (-?\d+\.?\d*)/10)");
+            static const std::regex scoreRegex(R"(rated at (-?\d+\.?\d*)/10)");
             std::smatch match;
             if (std::regex_search(line, match, scoreRegex)) {
                 result.score = std::stof(match[1].str());
@@ -1154,7 +1154,7 @@ PythonLintResult UCPythonPlugin::CheckBlackFormatting(const std::vector<std::str
     result.passed = (exitCode == 0);
     
     // Parse "would reformat" messages
-    std::regex reformatRegex(R"(would reformat (.+)$)");
+    static const std::regex reformatRegex(R"(would reformat (.+)$)");
     std::istringstream iss(error);
     std::string line;
     
@@ -1242,8 +1242,8 @@ PythonTestSummary UCPythonPlugin::RunPytest(const std::string& testPath,
     std::istringstream iss(output);
     std::string line;
     
-    std::regex testResultRegex(R"(^(.+)::(.+)::(.+) (PASSED|FAILED|ERROR|SKIPPED).*$)");
-    std::regex summaryRegex(R"((\d+) passed.*?(\d+) failed.*?(\d+) error)");
+    static const std::regex testResultRegex(R"(^(.+)::(.+)::(.+) (PASSED|FAILED|ERROR|SKIPPED).*$)");
+    static const std::regex summaryRegex(R"((\d+) passed.*?(\d+) failed.*?(\d+) error)");
     
     while (std::getline(iss, line)) {
         std::smatch match;
@@ -1317,7 +1317,7 @@ PythonTestSummary UCPythonPlugin::RunUnittest(const std::string& testPath,
     std::istringstream iss(combined);
     std::string line;
     
-    std::regex testResultRegex(R"(^(.+) \((.+)\) \.\.\. (ok|FAIL|ERROR|skipped)$)");
+    static const std::regex testResultRegex(R"(^(.+) \((.+)\) \.\.\. (ok|FAIL|ERROR|skipped)$)");
     
     while (std::getline(iss, line)) {
         std::smatch match;
@@ -1600,18 +1600,12 @@ bool UCPythonPlugin::ExecuteCommand(const std::vector<std::string>& args,
     
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
     
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(stdoutPipe[0], stderrPipe[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     
     close(stdoutPipe[0]);
     close(stderrPipe[0]);

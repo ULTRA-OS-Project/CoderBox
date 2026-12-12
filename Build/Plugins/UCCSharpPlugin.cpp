@@ -154,7 +154,7 @@ bool UCCSharpPlugin::DetectMono() {
             if (out.find("Mono") != std::string::npos || err.find("Mono") != std::string::npos) {
                 pluginConfig.monoPath = path;
                 detectedDotNetType = DotNetType::Mono;
-                std::regex verRe(R"((\d+\.\d+\.\d+))"); std::smatch m;
+                static const std::regex verRe(R"((\d+\.\d+\.\d+))"); std::smatch m;
                 if (std::regex_search(out, m, verRe)) detectedVersionString = m[1];
                 return true;
             }
@@ -285,7 +285,7 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
     
     // C# error format: Program.cs(10,5): error CS1002: ; expected
     // Or: file.cs(10,5): warning CS0168: The variable 'x' is declared but never used
-    std::regex errRe(R"(^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
+    static const std::regex errRe(R"(^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
     std::smatch m;
     
     if (std::regex_search(line, m, errRe)) {
@@ -296,7 +296,7 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // MSBuild format: error CS1002: ; expected
-    std::regex msbuildRe(R"(^\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
+    static const std::regex msbuildRe(R"(^\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
     if (std::regex_search(line, m, msbuildRe)) {
         std::string level = m[1]; std::string code = m[2]; msg.message = code + ": " + m[3].str();
         msg.type = (level == "error") ? CompilerMessageType::Error : CompilerMessageType::Warning;
@@ -308,7 +308,7 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
     if (line.find("Build succeeded") != std::string::npos) { msg.type = CompilerMessageType::Info; msg.message = line; return msg; }
     
     // Restore errors
-    std::regex restoreRe(R"(error\s*:\s*(.+)$)");
+    static const std::regex restoreRe(R"(error\s*:\s*(.+)$)");
     if (std::regex_search(line, m, restoreRe)) { msg.type = CompilerMessageType::Error; msg.message = m[1]; return msg; }
     
     msg.message = line;
@@ -577,7 +577,7 @@ BuildResult UCCSharpPlugin::Test(const std::string& proj, const std::string& fil
     
     // Parse test results
     if (out.find("Failed:") != std::string::npos) {
-        std::regex failRe(R"(Failed:\s*(\d+))"); std::smatch m;
+        static const std::regex failRe(R"(Failed:\s*(\d+))"); std::smatch m;
         if (std::regex_search(out, m, failRe)) result.errorCount = std::stoi(m[1]);
     }
     result.success = (code == 0);
@@ -627,7 +627,7 @@ std::vector<NuGetPackageInfo> UCCSharpPlugin::ListPackages(const std::string& pr
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex pkgRe(R"(>\s+(\S+)\s+(\S+)\s+(\S+))");
+        static const std::regex pkgRe(R"(>\s+(\S+)\s+(\S+)\s+(\S+))");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, pkgRe)) {
@@ -693,7 +693,7 @@ CSharpProjectInfo UCCSharpPlugin::ParseProjectFile(const std::string& csproj) {
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     
     // Parse target framework
-    std::regex tfRe(R"(<TargetFramework>([^<]+)</TargetFramework>)"); std::smatch m;
+    static const std::regex tfRe(R"(<TargetFramework>([^<]+)</TargetFramework>)"); std::smatch m;
     if (std::regex_search(content, m, tfRe)) {
         std::string tf = m[1];
         if (tf == "net8.0") info.targetFramework = TargetFramework::Net80;
@@ -703,7 +703,7 @@ CSharpProjectInfo UCCSharpPlugin::ParseProjectFile(const std::string& csproj) {
     }
     
     // Parse output type
-    std::regex otRe(R"(<OutputType>([^<]+)</OutputType>)");
+    static const std::regex otRe(R"(<OutputType>([^<]+)</OutputType>)");
     if (std::regex_search(content, m, otRe)) {
         std::string ot = m[1];
         if (ot == "Exe") info.outputType = DotNetOutputType::Exe;
@@ -712,23 +712,23 @@ CSharpProjectInfo UCCSharpPlugin::ParseProjectFile(const std::string& csproj) {
     }
     
     // Parse nullable
-    std::regex nullRe(R"(<Nullable>enable</Nullable>)");
+    static const std::regex nullRe(R"(<Nullable>enable</Nullable>)");
     info.nullable = std::regex_search(content, nullRe);
     
     // Parse implicit usings
-    std::regex usingsRe(R"(<ImplicitUsings>enable</ImplicitUsings>)");
+    static const std::regex usingsRe(R"(<ImplicitUsings>enable</ImplicitUsings>)");
     info.implicitUsings = std::regex_search(content, usingsRe);
     
     // Parse assembly name
-    std::regex asmRe(R"(<AssemblyName>([^<]+)</AssemblyName>)");
+    static const std::regex asmRe(R"(<AssemblyName>([^<]+)</AssemblyName>)");
     if (std::regex_search(content, m, asmRe)) info.assemblyName = m[1];
     
     // Parse root namespace
-    std::regex nsRe(R"(<RootNamespace>([^<]+)</RootNamespace>)");
+    static const std::regex nsRe(R"(<RootNamespace>([^<]+)</RootNamespace>)");
     if (std::regex_search(content, m, nsRe)) info.rootNamespace = m[1];
     
     // Parse package references
-    std::regex pkgRe(R"re(<PackageReference\s+Include="([^"]+)"\s+Version="([^"]+)")re");
+    static const std::regex pkgRe(R"re(<PackageReference\s+Include="([^"]+)"\s+Version="([^"]+)")re");
     std::sregex_iterator it(content.begin(), content.end(), pkgRe), end;
     while (it != end) { info.packageReferences.push_back((*it)[1].str() + " " + (*it)[2].str()); ++it; }
     
@@ -740,7 +740,7 @@ SolutionInfo UCCSharpPlugin::ParseSolutionFile(const std::string& sln) {
     
     std::ifstream f(sln); if (!f) return info;
     std::string line;
-    std::regex projRe(R"re(Project\("[^"]+"\)\s*=\s*"[^"]+",\s*"([^"]+\.csproj)")re");
+    static const std::regex projRe(R"re(Project\("[^"]+"\)\s*=\s*"[^"]+",\s*"([^"]+\.csproj)")re");
     
     while (std::getline(f, line)) {
         std::smatch m;
@@ -761,7 +761,7 @@ std::vector<CSharpTypeInfo> UCCSharpPlugin::ParseTypes(const std::string& srcFil
     std::ifstream f(srcFile); if (!f) return types;
     
     std::string line; int lineNum = 0;
-    std::regex typeRe(R"((public|private|internal|protected)?\s*(abstract|sealed|static|partial)?\s*(class|struct|interface|enum|record)\s+(\w+))");
+    static const std::regex typeRe(R"((public|private|internal|protected)?\s*(abstract|sealed|static|partial)?\s*(class|struct|interface|enum|record)\s+(\w+))");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -794,7 +794,7 @@ std::vector<CSharpMethodInfo> UCCSharpPlugin::GetMethods(const std::string& srcF
     std::ifstream f(srcFile); if (!f) return methods;
     
     std::string line; int lineNum = 0;
-    std::regex methRe(R"((public|private|protected|internal)?\s*(static|virtual|override|abstract|async)?\s*(\w+(?:<[^>]+>)?)\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex methRe(R"((public|private|protected|internal)?\s*(static|virtual|override|abstract|async)?\s*(\w+(?:<[^>]+>)?)\s+(\w+)\s*\(([^)]*)\))");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -833,7 +833,7 @@ std::vector<CSharpPropertyInfo> UCCSharpPlugin::GetProperties(const std::string&
     std::ifstream f(srcFile); if (!f) return props;
     
     std::string line; int lineNum = 0;
-    std::regex propRe(R"((public|private|protected)?\s*(static|virtual)?\s*(\w+(?:<[^>]+>)?)\s+(\w+)\s*\{)");
+    static const std::regex propRe(R"((public|private|protected)?\s*(static|virtual)?\s*(\w+(?:<[^>]+>)?)\s+(\w+)\s*\{)");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -857,7 +857,7 @@ std::vector<std::string> UCCSharpPlugin::GetUsings(const std::string& srcFile) {
     std::ifstream f(srcFile); if (!f) return usings;
     
     std::string line;
-    std::regex usingRe(R"(using\s+(static\s+)?([\w.]+)\s*;)");
+    static const std::regex usingRe(R"(using\s+(static\s+)?([\w.]+)\s*;)");
     
     while (std::getline(f, line)) {
         std::smatch m;
@@ -873,7 +873,7 @@ std::string UCCSharpPlugin::GetNamespace(const std::string& srcFile) {
     std::ifstream f(srcFile); if (!f) return "";
     
     std::string line;
-    std::regex nsRe(R"(namespace\s+([\w.]+))");
+    static const std::regex nsRe(R"(namespace\s+([\w.]+))");
     
     while (std::getline(f, line)) {
         std::smatch m;
@@ -1016,9 +1016,12 @@ bool UCCSharpPlugin::ExecuteCommand(const std::vector<std::string>& args, std::s
     }
     close(op[1]); close(ep[1]);
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(op[0], ep[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     close(op[0]); close(ep[0]);
     int st; waitpid(pid, &st, 0);
     if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;

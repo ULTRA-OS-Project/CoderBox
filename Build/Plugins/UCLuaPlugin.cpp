@@ -228,7 +228,7 @@ bool UCLuaPlugin::DetectImplementation(LuaImplementation impl, const std::string
             detectedImpls[impl] = path;
             
             // Parse version
-            std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
+            static const std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
             std::smatch match;
             if (std::regex_search(combined, match, versionRegex)) {
                 implVersions[impl] = match[1].str();
@@ -447,7 +447,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     // Lua error format: lua: file.lua:10: message
     // Or: file.lua:10: message. The interpreter names itself as it was
     // started ("/usr/bin/lua:", "luajit:")
-    std::regex luaErrorRegex(R"(^(?:\S*lua[^:\s]*:\s+)?([^:]+):(\d+):\s*(.+)$)");
+    static const std::regex luaErrorRegex(R"(^(?:\S*lua[^:\s]*:\s+)?([^:]+):(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, luaErrorRegex)) {
@@ -476,7 +476,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Teal error format: file.tl:10:5: error message
-    std::regex tealErrorRegex(R"(^([^:]+):(\d+):(\d+):\s*(.+)$)");
+    static const std::regex tealErrorRegex(R"(^([^:]+):(\d+):(\d+):\s*(.+)$)");
     if (std::regex_search(line, match, tealErrorRegex)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
@@ -494,7 +494,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Traceback entry: [C]: in function 'xxx' or file.lua:10: in function 'xxx'
-    std::regex traceRegex(R"(^\s*([^:]+):(\d+):\s*in\s+(.+)$)");
+    static const std::regex traceRegex(R"(^\s*([^:]+):(\d+):\s*in\s+(.+)$)");
     if (std::regex_search(line, match, traceRegex)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
@@ -510,7 +510,7 @@ LuaSyntaxError UCLuaPlugin::ParseSyntaxError(const std::string& output) {
     LuaSyntaxError err;
     
     // lua: file.lua:10: syntax error near 'end'
-    std::regex syntaxRegex(R"(([^:]+):(\d+):\s*(.+?)(?:\s+near\s+'([^']+)')?$)");
+    static const std::regex syntaxRegex(R"(([^:]+):(\d+):\s*(.+?)(?:\s+near\s+'([^']+)')?$)");
     std::smatch match;
     
     if (std::regex_search(output, match, syntaxRegex)) {
@@ -544,7 +544,7 @@ LuaRuntimeError UCLuaPlugin::ParseRuntimeError(const std::string& output) {
             }
         } else {
             // First error line
-            std::regex errRegex(R"(([^:]+):(\d+):\s*(.+)$)");
+            static const std::regex errRegex(R"(([^:]+):(\d+):\s*(.+)$)");
             std::smatch match;
             if (std::regex_search(line, match, errRegex)) {
                 err.file = match[1].str();
@@ -1045,11 +1045,11 @@ void UCLuaPlugin::ParseFunctionsFromSource(const std::string& source,
     int lineNum = 0;
     
     // Patterns for function definitions
-    std::regex globalFuncRegex(R"(^\s*function\s+(\w+)\s*\(([^)]*)\))");
-    std::regex localFuncRegex(R"(^\s*local\s+function\s+(\w+)\s*\(([^)]*)\))");
-    std::regex methodRegex(R"(^\s*function\s+(\w+):(\w+)\s*\(([^)]*)\))");
-    std::regex tableFuncRegex(R"(^\s*function\s+(\w+)\.(\w+)\s*\(([^)]*)\))");
-    std::regex localAssignRegex(R"(^\s*local\s+(\w+)\s*=\s*function\s*\(([^)]*)\))");
+    static const std::regex globalFuncRegex(R"(^\s*function\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex localFuncRegex(R"(^\s*local\s+function\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex methodRegex(R"(^\s*function\s+(\w+):(\w+)\s*\(([^)]*)\))");
+    static const std::regex tableFuncRegex(R"(^\s*function\s+(\w+)\.(\w+)\s*\(([^)]*)\))");
+    static const std::regex localAssignRegex(R"(^\s*local\s+(\w+)\s*=\s*function\s*\(([^)]*)\))");
     
     while (std::getline(iss, line)) {
         lineNum++;
@@ -1153,8 +1153,8 @@ std::vector<LuaGlobalInfo> UCLuaPlugin::ScanGlobals(const std::string& sourceFil
     int lineNum = 0;
     
     // Simple pattern: global assignment at start of line (not local)
-    std::regex globalRegex(R"(^(\w+)\s*=)");
-    std::regex localRegex(R"(^\s*local\s)");
+    static const std::regex globalRegex(R"(^(\w+)\s*=)");
+    static const std::regex localRegex(R"(^\s*local\s)");
     
     while (std::getline(file, line)) {
         lineNum++;
@@ -1182,7 +1182,7 @@ std::vector<std::string> UCLuaPlugin::ScanRequires(const std::string& sourceFile
     if (!file) return requiredModules;
     
     std::string line;
-    std::regex requireRegex(R"(require\s*[\(\s]["']([^"']+)["']\s*\)?)");
+    static const std::regex requireRegex(R"(require\s*[\(\s]["']([^"']+)["']\s*\)?)");
     
     while (std::getline(file, line)) {
         std::smatch match;
@@ -1216,11 +1216,11 @@ LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
                             std::istreambuf_iterator<char>());
         
         // Look for "return { ... }" or "return M" pattern
-        std::regex returnTableRegex(R"(return\s*\{([^}]+)\})");
+        static const std::regex returnTableRegex(R"(return\s*\{([^}]+)\})");
         std::smatch match;
         if (std::regex_search(content, match, returnTableRegex)) {
             std::string exports = match[1].str();
-            std::regex keyRegex(R"((\w+)\s*=)");
+            static const std::regex keyRegex(R"((\w+)\s*=)");
             std::sregex_iterator iter(exports.begin(), exports.end(), keyRegex);
             std::sregex_iterator end;
             while (iter != end) {
@@ -1769,18 +1769,12 @@ bool UCLuaPlugin::ExecuteCommand(const std::vector<std::string>& args,
     
     currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
     
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that fills its error pipe (a few dozen KB of errors) waits on
+    // it and never closes its output, and the build never ends
+    ReadPipesTogether(stdoutPipe[0], stderrPipe[0],
+        [&](const char* data, size_t size) { output.append(data, size); },
+        [&](const char* data, size_t size) { error.append(data, size); });
     
     close(stdoutPipe[0]);
     close(stderrPipe[0]);

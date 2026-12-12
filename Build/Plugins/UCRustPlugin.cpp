@@ -107,7 +107,7 @@ std::string UCRustPlugin::GetCompilerVersion() {
     if (!cachedVersion.empty()) return cachedVersion;
     std::string output, error; int exitCode;
     if (ExecuteCommand({GetRustcExecutable(), "--version"}, output, error, exitCode)) {
-        std::regex re(R"(rustc (\d+\.\d+\.\d+))");
+        static const std::regex re(R"(rustc (\d+\.\d+\.\d+))");
         std::smatch m;
         if (std::regex_search(output, m, re)) cachedVersion = m[1].str();
     }
