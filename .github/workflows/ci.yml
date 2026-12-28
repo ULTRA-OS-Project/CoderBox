@@ -69,7 +69,7 @@ jobs:
 
       - name: Output parsers
         shell: bash
-        run: ctest --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
       # bash puts Git's /usr/bin before Visual C++'s folders, and its
       # link.exe (GNU's, which makes file links) before MSVC's linker: rustc,
@@ -84,7 +84,7 @@ jobs:
         shell: bash
         env:
           CODERBOX_REQUIRE_TOOLCHAINS: ${{ matrix.require }}
-        run: ctest --test-dir cmake-build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
 
       - name: Report the failure
         if: failure()
@@ -142,7 +142,7 @@ jobs:
           ccache --show-stats
 
       - name: Output parsers
-        run: ctest --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+        run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
       - name: Report the failure
         if: failure()
