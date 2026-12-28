@@ -71,6 +71,15 @@ jobs:
         shell: bash
         run: ctest --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
+      # bash puts Git's /usr/bin before Visual C++'s folders, and its
+      # link.exe (GNU's, which makes file links) before MSVC's linker: rustc,
+      # which takes "link.exe" from the PATH, then fails to link ("link.exe
+      # returned an unexpected error"). Renamed out of the way on the runner.
+      - name: Git's link.exe out of the linker's way (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: if [ -f /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/gnu-link.exe; fi; which -a link || true
+
       - name: Real toolchains
         shell: bash
         env:

@@ -212,8 +212,11 @@ void RunPluginCase(Case& c, const PluginCase& pc, IUCCompilerPlugin& plugin, con
 }
 
 const char* kGoodCpp = "#include <cstdio>\nint main() {\n    std::puts(\"hello from c++\");\n    return 0;\n}\n";
-// The error on line 3; an unused variable on line 2 (a warning)
+// The error on line 3
 const char* kBadCpp = "int main() {\n    int unused;\n    return x;\n}\n";
+// A warning and no error: an unused variable on line 2 (cl's C4101 - which
+// it leaves out of a function that has an error)
+const char* kWarnCpp = "int main() {\n    int unused;\n    return 0;\n}\n";
 
 } // namespace
 
@@ -343,9 +346,23 @@ int main(int argc, char** argv) {
             printed.clear();
             code = Run({"cl", "/nologo", "/c", "/W4", "/EHsc", U8(dir / "bad.cpp")}, dir, printed);
             if (code == 0) c->Fail("the file with an error built");
-            const Reading reading = ReadLines(CompilerType::GPlusPlus, printed);
-            ExpectErrors(*c, reading, 1, dir / "bad.cpp", 3, printed);
-            if (reading.warnings < 1) c->Fail("the unused variable's warning (C4101) was not read");
+            ExpectErrors(*c, ReadLines(CompilerType::GPlusPlus, printed), 1, dir / "bad.cpp", 3, printed);
+
+            // A warning is read as one, and not as an error
+            Write(dir / "warn.cpp", kWarnCpp);
+            printed.clear();
+            code = Run({"cl", "/nologo", "/c", "/W4", "/EHsc", "/Fo" + U8(dir / "warn.obj"), U8(dir / "warn.cpp")}, dir, printed);
+            const Reading warned = ReadLines(CompilerType::GPlusPlus, printed);
+            const CompilerMessage* warning = nullptr;
+            for (const auto& m : warned.messages) {
+                if (m.type == CompilerMessageType::Warning && !warning) warning = &m;
+            }
+            if (code != 0 || warned.errors != 0 || warned.warnings != 1 || !warning || warning->line != 2) {
+                c->Fail("the unused variable (C4101): exit " + std::to_string(code) + ", " + std::to_string(warned.errors) +
+                        " errors and " + std::to_string(warned.warnings) + " warnings read, not 0 and 1 on line 2; cl printed:\n" + printed);
+            } else {
+                std::cout << "    warning read: " << warning->Format() << "\n";
+            }
         }
     }
 
