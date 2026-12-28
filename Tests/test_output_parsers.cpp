@@ -217,6 +217,26 @@ int main() {
         auto show = [](const std::string& s) { std::string r; for (char c : s) r += c == '\r' ? "\\r" : c == '\n' ? "\\n" : std::string(1, c); return r; };
         std::cout << (ok ? "  ok   " : "  FAIL ") << "out <" << show(o) << "> err <" << show(e) << ">\n";
     }
+    std::cout << "== A program's own environment variables\n";
+    {
+        // One added, one in place of CoderBox's (PATH stays: the shell is found)
+        SetEnvVar("CODERBOX_TEST_REPLACED", "before");
+        std::string seen;
+        const ProcessEnvironment extra = {{"CODERBOX_TEST_ADDED", "1 2"}, {"CODERBOX_TEST_REPLACED", "after"}};
+#ifdef _WIN32
+        const int code = ExecuteProcess("cmd", {"/d", "/c", "echo %CODERBOX_TEST_ADDED%/%CODERBOX_TEST_REPLACED%"}, "",
+                                        [&](const std::string& l) { seen += l; }, nullptr, nullptr, extra);
+#else
+        const int code = ExecuteProcess("sh", {"-c", "echo \"$CODERBOX_TEST_ADDED/$CODERBOX_TEST_REPLACED\""}, "",
+                                        [&](const std::string& l) { seen += l; }, nullptr, nullptr, extra);
+#endif
+        while (!seen.empty() && (seen.back() == ' ' || seen.back() == '\r')) seen.pop_back();
+        const bool ok = code == 0 && seen == "1 2/after" && GetEnvVar("CODERBOX_TEST_REPLACED") == "before" &&
+                        GetEnvVar("CODERBOX_TEST_ADDED").empty();
+        if (!ok) ++failures;
+        std::cout << (ok ? "  ok   " : "  FAIL ") << "the program saw <" << seen << "> (exit " << code << "), CoderBox kept <"
+                  << GetEnvVar("CODERBOX_TEST_REPLACED") << ">\n";
+    }
     std::cout << (failures ? "FAILURES: " + std::to_string(failures) : std::string("all passed")) << "\n";
     return failures ? 1 : 0;
 }

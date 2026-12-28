@@ -1013,11 +1013,14 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
             ? "CoderBox found no " + language + " compiler on this computer: name the one to use here."
             : "Leave it empty for the one CoderBox found: " + found + ".";
         kinds = plugin->GetCompilerKinds();
+        if (!kinds.empty() && !found.empty()) {
+            hint = "Leave it empty for the one CoderBox found (" + found + "), or for the one it finds of the Kind chosen.";
+        }
     } else {
         hint = "This CoderBox was built without " + language + ".";
     }
     hint += " A relative path is taken from the project folder.";
-    if (!kinds.empty()) hint += " Kind says which compiler it is, for one that does not say so itself.";
+    if (!kinds.empty()) hint += " Kind also says what a compiler named here is.";
 
     projectPropertiesDialog_ = std::make_shared<UCProjectPropertiesDialog>();
     projectPropertiesDialog_->SetFacts({
@@ -1033,8 +1036,7 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
 
     projectPropertiesDialog_->onSave = [this, project, language]() -> bool {
         const std::string wanted = projectPropertiesDialog_->GetCompilerPath();
-        // The kind is of the compiler named here: none named, none kept
-        const std::string kind = wanted.empty() ? std::string() : projectPropertiesDialog_->GetCompilerKind();
+        const std::string kind = projectPropertiesDialog_->GetCompilerKind();
         if (wanted == project->compilerPath && kind == project->compilerKind) return true;   // nothing changed
 
         // Tried before it is saved: a path that is not there, or not a
@@ -1058,8 +1060,15 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
                                                 "Project Properties", mainWindow.get());
             return false;
         }
-        SetStatus(wanted.empty() ? project->name + " builds with the " + language + " compiler CoderBox found"
-                                 : project->name + " builds with " + wanted);
+        std::string kindLabel;
+        if (auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(project->primaryCompiler)) {
+            for (const auto& [id, label] : plugin->GetCompilerKinds()) {
+                if (id == kind) kindLabel = label;
+            }
+        }
+        if (!wanted.empty()) SetStatus(project->name + " builds with " + wanted);
+        else if (!kindLabel.empty()) SetStatus(project->name + " builds with " + kindLabel + ", as CoderBox finds it");
+        else SetStatus(project->name + " builds with the " + language + " compiler CoderBox found");
         return true;
     };
     projectPropertiesDialog_->ShowModal(mainWindow.get());

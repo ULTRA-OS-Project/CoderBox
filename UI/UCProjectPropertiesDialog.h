@@ -36,7 +36,8 @@ public:
     // Under the field: what an empty field means ("the one CoderBox found: ...")
     void SetCompilerHint(const std::string& hint) { hint_ = hint; }
     // A language with several kinds of compiler (C#): {id, label} of each,
-    // and the project's ("" = Automatic: the compiler is asked what it is)
+    // and the project's ("" = Automatic: the one CoderBox finds, or what the
+    // compiler named says it is)
     void SetCompilerKinds(std::vector<std::pair<std::string, std::string>> kinds, const std::string& selected) {
         kinds_ = std::move(kinds);
         pendingKind_ = selected;

@@ -61,7 +61,7 @@ void UCProjectPropertiesDialog::Build(UltraCanvasWindowBase* parentWindow) {
 
     if (!kinds_.empty()) {
         kindDropdown_ = std::make_shared<UltraCanvasDropdown>("pp-kind", 0, 0, 410, 28);
-        kindDropdown_->AddItem("Automatic (the compiler says what it is)");
+        kindDropdown_->AddItem("Automatic");
         int selected = 0;
         for (size_t i = 0; i < kinds_.size(); ++i) {
             kindDropdown_->AddItem(kinds_[i].second);

@@ -91,6 +91,20 @@ std::vector<std::pair<std::string, std::string>> UCCSharpPlugin::GetCompilerKind
 // one, the kind its name says): dotnet (the .NET SDK), Mono's compiler or
 // runtime (mcs, mono, each looking for the other in the same folder), or csc
 void UCCSharpPlugin::SetCompilerPath(const std::string& path) {
+    if (path.empty()) {
+        // None named: looked for where they are at startup, the kind
+        // SetCompilerKind gave first (Mono where the .NET SDK is found too)
+        const CSharpPluginConfig defaults = CSharpPluginConfig::Default();
+        pluginConfig.dotnetPath = defaults.dotnetPath;
+        pluginConfig.cscPath = defaults.cscPath;
+        pluginConfig.monoPath = defaults.monoPath;
+        pluginConfig.mcsPath = defaults.mcsPath;
+        preferredTool = toolKind;
+        kindNamed = false;
+        installationDetected = false;
+        DetectInstallation();
+        return;
+    }
     const std::filesystem::path file(std::u8string(path.begin(), path.end()));
     std::string name = file.filename().string();
     std::transform(name.begin(), name.end(), name.begin(), ::tolower);
@@ -199,13 +213,17 @@ bool UCCSharpPlugin::DetectDotNetSDK() {
 }
 
 bool UCCSharpPlugin::DetectMono() {
-    // The one named first (the runtime when mono was), then those on the PATH
-    const std::string named = preferredTool == "mono" ? pluginConfig.monoPath : pluginConfig.mcsPath;
-    std::vector<std::string> paths = {named, pluginConfig.mcsPath, "mcs", pluginConfig.monoPath, "mono",
+    // The one named first, then those on the PATH: the runtime first when
+    // mono is the kind wanted, the compiler first otherwise
+    const bool runtimeFirst = preferredTool == "mono";
+    const std::string named = runtimeFirst ? pluginConfig.monoPath : pluginConfig.mcsPath;
+    std::vector<std::string> paths = runtimeFirst
+        ? std::vector<std::string>{pluginConfig.monoPath, "mono", pluginConfig.mcsPath, "mcs"}
+        : std::vector<std::string>{pluginConfig.mcsPath, "mcs", pluginConfig.monoPath, "mono"};
 #ifndef _WIN32
-        "/usr/bin/mcs", "/usr/bin/mono"
+    if (runtimeFirst) paths.insert(paths.end(), {"/usr/bin/mono", "/usr/bin/mcs"});
+    else paths.insert(paths.end(), {"/usr/bin/mcs", "/usr/bin/mono"});
 #endif
-    };
     
     for (const auto& path : paths) {
         if (path.empty()) continue;
@@ -235,21 +253,27 @@ bool UCCSharpPlugin::DetectMono() {
 // banner instead ("Visual C# Compiler version 4.8.9037.0 ... only supports
 // language versions up to C# 5")
 bool UCCSharpPlugin::DetectCsc() {
-    const std::string csc = GetCscExecutable();
-    if (csc.empty()) return false;
-    std::string out, err; int code = -1;
-    if (!ExecuteCommand({csc, "-version"}, out, err, code)) return false;
-    const std::string text = out + err;
+    // The one named or set, then the one on the PATH
+    std::vector<std::string> paths = {GetCscExecutable()};
+    if (!kindNamed && paths[0] != "csc") paths.push_back("csc");
     static const std::regex bannerRe(R"(Visual C# Compiler version (\d+\.\d+[\w.\-]*))");
     static const std::regex versionRe(R"(^\s*(\d+\.\d+\.\d+[\w.\-]*))");
-    std::smatch m;
-    if (std::regex_search(text, m, bannerRe)) detectedVersionString = m[1];
-    else if (code == 0 && std::regex_search(text, m, versionRe)) detectedVersionString = m[1];
-    else if (!(kindNamed && preferredTool == "csc")) return false;
-    legacyCsc = text.find("up to C# 5") != std::string::npos;
-    activeTool = "csc";
-    detectedDotNetType = DotNetType::Csc;
-    return true;
+    for (const auto& csc : paths) {
+        if (csc.empty()) continue;
+        std::string out, err; int code = -1;
+        if (!ExecuteCommand({csc, "-version"}, out, err, code)) continue;
+        const std::string text = out + err;
+        std::smatch m;
+        if (std::regex_search(text, m, bannerRe)) detectedVersionString = m[1];
+        else if (code == 0 && std::regex_search(text, m, versionRe)) detectedVersionString = m[1];
+        else if (!(kindNamed && preferredTool == "csc")) continue;
+        pluginConfig.cscPath = csc;
+        legacyCsc = text.find("up to C# 5") != std::string::npos;
+        activeTool = "csc";
+        detectedDotNetType = DotNetType::Csc;
+        return true;
+    }
+    return false;
 }
 
 DotNetVersion UCCSharpPlugin::ParseDotNetVersion(const std::string& ver) {
@@ -274,6 +298,7 @@ std::string UCCSharpPlugin::GetMcsExecutable() const {
 // The runtime that starts what mcs built: the mono set or found, else the one on the PATH
 std::string UCCSharpPlugin::GetMonoRuntime() const {
     const std::string& mono = pluginConfig.monoPath;
+    if (activeTool == "mono" && !mono.empty()) return mono;   // the one named as the runtime, whatever its name
     const bool isRuntime = !mono.empty() &&
         std::filesystem::path(std::u8string(mono.begin(), mono.end())).filename().string().rfind("mono", 0) == 0;
     return isRuntime ? mono : std::string("mono");
@@ -1208,19 +1233,30 @@ void UCCSharpPlugin::SetConfig(const CSharpPluginConfig& cfg) {
 // COMMAND EXECUTION
 // ============================================================================
 
+// What each command the plugin starts gets on top of CoderBox's environment.
+// The .NET SDK's first command on a machine (or for a user) writes a welcome
+// first - telemetry, the HTTPS certificate, "Use 'dotnet --help' ..." - which
+// opened the Build tab of the first C# build
+static const ProcessEnvironment& CommandEnvironment() {
+    static const ProcessEnvironment environment = {{"DOTNET_NOLOGO", "1"}};
+    return environment;
+}
+
 bool UCCSharpPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error, int& exitCode, const std::string& cwd) {
     if (args.empty()) return false;
     
     std::string cmd = WindowsCommandLine(args);   // each argument quoted as Windows splits it again
     
 #ifdef _WIN32
+    std::wstring environment = WindowsEnvironmentBlock(CommandEnvironment());
     SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
     HANDLE oR, oW, eR, eW;
     CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
     SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
+    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                        environment.data(), cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
     CloseHandle(oW); CloseHandle(eW);
     currentProcess = pi.hProcess;
     // Both pipes at once (ReadPipesTogether): read one after the other, a
@@ -1236,12 +1272,15 @@ bool UCCSharpPlugin::ExecuteCommand(const std::vector<std::string>& args, std::s
 #else
     int op[2], ep[2];
     if (pipe(op) == -1 || pipe(ep) == -1) return false;
+    std::vector<std::string> environment = ChildEnvironment(CommandEnvironment());   // made before fork
+    std::vector<char*> environmentPointers = EnvironmentPointers(environment);
     pid_t pid = fork();
     if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
     if (pid == 0) {
         close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
         if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
         std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
+        UseChildEnvironment(environmentPointers.data());
         execvp(ca[0], ca.data()); _exit(127);
     }
     close(op[1]); close(ep[1]);

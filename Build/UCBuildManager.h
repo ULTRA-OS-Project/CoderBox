@@ -16,6 +16,7 @@
 #include <memory>
 #include <functional>
 #include <atomic>
+#include <utility>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -71,6 +72,38 @@ int ExecuteProcess(
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback,
     ProcessStopper* stopper);
+
+// Variables a child process gets on top of CoderBox's own environment, each
+// in place of one of the same name: {{"DOTNET_NOLOGO", "1"}}. CoderBox's own
+// environment does not change (SetEnvVar's would, for every child and every
+// thread).
+using ProcessEnvironment = std::vector<std::pair<std::string, std::string>>;
+
+// ExecuteProcess with variables of its own for the program (empty: CoderBox's).
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper,
+    const ProcessEnvironment& environment);
+
+#ifdef _WIN32
+// The environment block CreateProcess takes with CREATE_UNICODE_ENVIRONMENT:
+// CoderBox's own with @p extra on top (names in any case, as Windows has
+// them), sorted by name as Windows keeps it. Empty when @p extra is: pass
+// NULL then, and the child gets CoderBox's.
+std::wstring WindowsEnvironmentBlock(const ProcessEnvironment& extra);
+#else
+// CoderBox's environment with @p extra on top, as NAME=VALUE strings: made
+// before fork(), and set as the child's environ just before it execs.
+std::vector<std::string> ChildEnvironment(const ProcessEnvironment& extra);
+// Each string's pointer, then nullptr: what environ is
+std::vector<char*> EnvironmentPointers(std::vector<std::string>& entries);
+// In the child, between fork() and exec: the environment exec passes on
+void UseChildEnvironment(char** entries);
+#endif
 
 // ============================================================================
 // BUILD STATE
@@ -290,8 +323,9 @@ public:
 
     /**
      * @brief Point @p plugin at the compiler @p project names, or back at the
-     *        one CoderBox found when it names none. Plugins are shared, so
-     *        this runs before each build and run.
+     *        one CoderBox found when it names none. A project that names only
+     *        a kind (C#: "mcs") gets the compiler of that kind CoderBox finds.
+     *        Plugins are shared, so this runs before each build and run.
      * @return Empty, or why the project's compiler cannot be used (it names a
      *         file that is not there)
      */

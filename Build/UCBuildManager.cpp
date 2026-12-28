@@ -30,10 +30,28 @@
     #include <signal.h>
     #include <poll.h>
     #include <cerrno>
+    #ifdef __APPLE__
+        #include <crt_externs.h>   // _NSGetEnviron: environ is not linked into every image on macOS
+    #else
+extern char** environ;
+    #endif
 #endif
 
 namespace UltraCanvas {
 namespace CoderBox {
+
+#ifndef _WIN32
+namespace {
+// The process's environment (environ), which exec*p passes to a program
+char**& CurrentEnvironment() {
+#ifdef __APPLE__
+    return *_NSGetEnviron();
+#else
+    return environ;
+#endif
+}
+} // namespace
+#endif
 
 // Number of parallel compiler jobs to pass to `cmake --build -j`. Leaves one
 // core free so the IDE/desktop stays responsive; floors at 1 on single-core
@@ -830,11 +848,51 @@ std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const 
     const std::string wanted = project.ResolveCompilerPath();
     auto set = setPaths.find(type);
 
-    if (wanted.empty()) {   // the compiler CoderBox found
-        if (set != setPaths.end()) {
-            plugin.SetCompilerKind(foundKinds[type]);
-            plugin.SetCompilerPath(foundPaths[type]);
-            setPaths.erase(set);
+    // A language with several kinds of compiler (C#): the kind the project
+    // names, or the one the program says it is - not what its file is called
+    const auto kinds = plugin.GetCompilerKinds();
+    auto label = [&kinds](const std::string& id) {
+        for (const auto& k : kinds) {
+            if (k.first == id) return k.second;
+        }
+        return std::string();
+    };
+    const std::string named = kinds.empty() ? std::string() : project.compilerKind;   // one kind: nothing to name
+    if (!named.empty() && label(named).empty()) {
+        return "The kind of compiler this project names is not one CoderBox knows: " + named +
+               " (the project's compiler, in Project > Properties)";
+    }
+    // What CoderBox found, kept the first time a project names another
+    auto keepFound = [&] {
+        if (foundPaths.find(type) == foundPaths.end()) {
+            foundPaths[type] = plugin.GetCompilerPath();
+            foundKinds[type] = plugin.GetCompilerKind();
+        }
+    };
+    auto restoreFound = [&] {
+        plugin.SetCompilerKind(foundKinds[type]);
+        plugin.SetCompilerPath(foundPaths[type]);
+        setPaths.erase(type);
+    };
+
+    if (wanted.empty() && named.empty()) {   // the compiler CoderBox found
+        if (set != setPaths.end()) restoreFound();
+        return {};
+    }
+
+    if (wanted.empty()) {
+        // A kind and no compiler: the one of that kind CoderBox finds (Mono's
+        // mcs on a computer where it finds the .NET SDK first)
+        const std::string setting = std::string(1, '\x1f') + named;
+        if (set != setPaths.end() && set->second == setting) return {};
+        keepFound();
+        plugin.SetCompilerKind(named);
+        plugin.SetCompilerPath("");
+        setPaths[type] = setting;
+        if (!plugin.IsAvailable() || plugin.GetCompilerKind() != named) {
+            restoreFound();
+            return "CoderBox found no " + LanguageName(type) + " compiler of the kind this project names, " + label(named) +
+                   ": name its path, or choose another Kind (the project's compiler, in Project > Properties)";
         }
         return {};
     }
@@ -847,36 +905,21 @@ std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const 
         return "The compiler this project names was not found: " + wanted +
                " (Project > Properties sets it; leave it empty for the one CoderBox finds)";
     }
-    const std::string setting = wanted + '\x1f' + project.compilerKind;
+    const std::string setting = wanted + '\x1f' + named;
     if (set != setPaths.end() && set->second == setting) return {};
 
-    // A language with several kinds of compiler (C#): the kind the project
-    // names, or the one the program says it is - not what its file is called
-    const auto kinds = plugin.GetCompilerKinds();
-    std::string kind = project.compilerKind;
+    std::string kind = named;
     if (!kinds.empty()) {
-        const bool known = kind.empty() ||
-            std::any_of(kinds.begin(), kinds.end(), [&kind](const auto& k) { return k.first == kind; });
-        if (!known) {
-            return "The kind of compiler this project names is not one CoderBox knows: " + kind +
-                   " (the project's compiler, in Project > Properties)";
-        }
         if (kind.empty()) kind = IdentifyCompilerKind(type, wanted);
         if (kind.empty()) {
             return wanted + " did not say which " + LanguageName(type) + " compiler it is: choose its Kind "
                    "(the project's compiler, in Project > Properties)";
         }
-    } else {
-        kind.clear();   // one kind: nothing to name
-        if (!IsCompilerOfKind(type, wanted)) {
-            return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
-        }
+    } else if (!IsCompilerOfKind(type, wanted)) {
+        return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
     }
 
-    if (foundPaths.find(type) == foundPaths.end()) {
-        foundPaths[type] = plugin.GetCompilerPath();
-        foundKinds[type] = plugin.GetCompilerKind();
-    }
+    keepFound();
     plugin.SetCompilerKind(kind);
     plugin.SetCompilerPath(wanted);
     setPaths[type] = setting;
@@ -885,15 +928,9 @@ std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const 
     // it finds itself: say so rather than build with another compiler
     if (!plugin.IsAvailable() || plugin.GetCompilerPath() != wanted || plugin.GetCompilerKind() != kind) {
         // Another kind than the one named, by its own answer
-        std::string said;
-        if (plugin.IsAvailable() && plugin.GetCompilerPath() == wanted) {
-            for (const auto& k : kinds) {
-                if (k.first == plugin.GetCompilerKind()) said = k.second;
-            }
-        }
-        plugin.SetCompilerKind(foundKinds[type]);
-        plugin.SetCompilerPath(foundPaths[type]);
-        setPaths.erase(type);
+        const std::string said = plugin.IsAvailable() && plugin.GetCompilerPath() == wanted
+                                 ? label(plugin.GetCompilerKind()) : std::string();
+        restoreFound();
         if (!said.empty()) {
             return wanted + " says it is " + said + ", not the kind this project names: choose its Kind "
                    "(the project's compiler, in Project > Properties)";
@@ -984,7 +1021,18 @@ int ExecuteProcess(
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback
 ) {
-    return ExecuteProcess(command, args, workDir, std::move(outputCallback), std::move(errorCallback), nullptr);
+    return ExecuteProcess(command, args, workDir, std::move(outputCallback), std::move(errorCallback), nullptr, {});
+}
+
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper
+) {
+    return ExecuteProcess(command, args, workDir, std::move(outputCallback), std::move(errorCallback), stopper, {});
 }
 
 void ProcessStopper::Detach() {
@@ -1052,13 +1100,61 @@ void ReadPipesTogether(void* outputPipe, void* errorPipe,
     }
 }
 
+namespace {
+std::wstring WideFromUtf8(const std::string& text) {
+    if (text.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), NULL, 0);
+    std::wstring wide(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), size);
+    return wide;
+}
+// An entry's name: up to its first '=' after the first character (the
+// current folder of each drive is kept as "=C:=C:\\...")
+std::wstring EntryName(const std::wstring& entry) {
+    const size_t equals = entry.find(L'=', 1);
+    return equals == std::wstring::npos ? entry : entry.substr(0, equals);
+}
+bool SameName(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+} // namespace
+
+std::wstring WindowsEnvironmentBlock(const ProcessEnvironment& extra) {
+    if (extra.empty()) return {};
+    std::vector<std::wstring> entries;
+    if (wchar_t* block = GetEnvironmentStringsW()) {
+        for (const wchar_t* entry = block; *entry; entry += wcslen(entry) + 1) entries.emplace_back(entry);
+        FreeEnvironmentStringsW(block);
+    }
+    for (const auto& [name, value] : extra) {
+        const std::wstring wideName = WideFromUtf8(name);
+        const std::wstring entry = wideName + L"=" + WideFromUtf8(value);
+        auto same = std::find_if(entries.begin(), entries.end(),
+                                 [&wideName](const std::wstring& e) { return SameName(EntryName(e), wideName); });
+        if (same != entries.end()) *same = entry;
+        else entries.push_back(entry);
+    }
+    std::stable_sort(entries.begin(), entries.end(), [](const std::wstring& a, const std::wstring& b) {
+        const std::wstring na = EntryName(a), nb = EntryName(b);
+        return CompareStringOrdinal(na.c_str(), static_cast<int>(na.size()), nb.c_str(), static_cast<int>(nb.size()), TRUE) == CSTR_LESS_THAN;
+    });
+    std::wstring result;
+    for (const auto& entry : entries) {
+        result += entry;
+        result += L'\0';
+    }
+    result += L'\0';
+    return result;
+}
+
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper
+    ProcessStopper* stopper,
+    const ProcessEnvironment& environment
 ) {
     // Build command line: the program too, which may be in a folder with a
     // space ("C:\Program Files\...")
@@ -1098,6 +1194,7 @@ int ExecuteProcess(
     // ends them all, as the process group does on POSIX. That also matters
     // for the reads below: a compiler left running would hold the pipes open.
     HANDLE job = stopper ? CreateJobObjectA(NULL, NULL) : NULL;
+    std::wstring environmentBlock = WindowsEnvironmentBlock(environment);
 
     BOOL success = CreateProcessA(
         NULL,
@@ -1105,8 +1202,8 @@ int ExecuteProcess(
         NULL,
         NULL,
         TRUE,
-        CREATE_NO_WINDOW | (job ? CREATE_SUSPENDED : 0),
-        NULL,
+        CREATE_NO_WINDOW | (job ? CREATE_SUSPENDED : 0) | (environmentBlock.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
+        environmentBlock.empty() ? NULL : environmentBlock.data(),
         workDir.empty() ? NULL : workDir.c_str(),
         &si,
         &pi
@@ -1288,19 +1385,53 @@ void ProcessStopper::Stop() {
     if (pid > 0) kill(-pid, SIGTERM);
 }
 
+std::vector<std::string> ChildEnvironment(const ProcessEnvironment& extra) {
+    std::vector<std::string> entries;
+    for (char** entry = CurrentEnvironment(); entry && *entry; ++entry) entries.emplace_back(*entry);
+    for (const auto& [name, value] : extra) {
+        const std::string prefix = name + "=";
+        auto same = std::find_if(entries.begin(), entries.end(),
+                                 [&prefix](const std::string& e) { return e.compare(0, prefix.size(), prefix) == 0; });
+        if (same != entries.end()) *same = prefix + value;
+        else entries.push_back(prefix + value);
+    }
+    return entries;
+}
+
+std::vector<char*> EnvironmentPointers(std::vector<std::string>& entries) {
+    std::vector<char*> pointers;
+    pointers.reserve(entries.size() + 1);
+    for (auto& entry : entries) pointers.push_back(entry.data());
+    pointers.push_back(nullptr);
+    return pointers;
+}
+
+void UseChildEnvironment(char** entries) {
+    if (entries) CurrentEnvironment() = entries;   // exec*p passes environ on
+}
+
 int ExecuteProcess(
     const std::string& command,
     const std::vector<std::string>& args,
     const std::string& workDir,
     std::function<void(const std::string&)> outputCallback,
     std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper
+    ProcessStopper* stopper,
+    const ProcessEnvironment& environment
 ) {
     int pipeOut[2];
     int pipeErr[2];
     
     if (pipe(pipeOut) == -1 || pipe(pipeErr) == -1) {
         return -1;
+    }
+    
+    // Made before fork: the child only points environ at it
+    std::vector<std::string> childEnvironment;
+    std::vector<char*> childEnvironmentPointers;
+    if (!environment.empty()) {
+        childEnvironment = ChildEnvironment(environment);
+        childEnvironmentPointers = EnvironmentPointers(childEnvironment);
     }
     
     pid_t pid = fork();
@@ -1341,6 +1472,7 @@ int ExecuteProcess(
         }
         argv.push_back(nullptr);
         
+        if (!childEnvironmentPointers.empty()) UseChildEnvironment(childEnvironmentPointers.data());
         execvp(command.c_str(), argv.data());
         _exit(127);
     }

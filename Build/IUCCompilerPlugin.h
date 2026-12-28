@@ -728,7 +728,9 @@ public:
 
     /**
      * @brief The kind of compiler the next SetCompilerPath names, one of
-     *        GetCompilerKinds()'s ids; empty: the plugin tells it by its name
+     *        GetCompilerKinds()'s ids; empty: the plugin tells it by its name.
+     *        SetCompilerPath("") after it: the plugin looks for a compiler of
+     *        that kind itself, where it looks at startup
      */
     virtual void SetCompilerKind(const std::string& kind) { (void)kind; }
 
