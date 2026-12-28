@@ -11,8 +11,9 @@ namespace CoderBox {
 void UCProjectPropertiesDialog::Build(UltraCanvasWindowBase* parentWindow) {
     parentWindow_ = parentWindow;
 
-    // The facts, the compiler row, two lines of hint and the buttons
-    const int height = 14 + static_cast<int>(facts_.size()) * 34 + 38 + 52 + 44 + 14;
+    // The facts, the compiler row (and its kind), two lines of hint and the buttons
+    const int hintHeight = kinds_.empty() ? 44 : 66;   // three lines with the kind's
+    const int height = 14 + static_cast<int>(facts_.size()) * 34 + 38 + (kinds_.empty() ? 0 : 38) + hintHeight + 8 + 44 + 14;
 
     DialogConfig cfg;
     cfg.title      = "Project Properties";
@@ -58,7 +59,19 @@ void UCProjectPropertiesDialog::Build(UltraCanvasWindowBase* parentWindow) {
     };
     AddChild(MakeRow("pp-compiler", "Compiler", {compilerInput_, browse}));
 
-    auto hint = CreateLabel("pp-hint", 0, 0, kW - 28, 44, hint_);
+    if (!kinds_.empty()) {
+        kindDropdown_ = std::make_shared<UltraCanvasDropdown>("pp-kind", 0, 0, 410, 28);
+        kindDropdown_->AddItem("Automatic (the compiler says what it is)");
+        int selected = 0;
+        for (size_t i = 0; i < kinds_.size(); ++i) {
+            kindDropdown_->AddItem(kinds_[i].second);
+            if (kinds_[i].first == pendingKind_) selected = static_cast<int>(i) + 1;
+        }
+        kindDropdown_->SetSelectedIndex(selected, false);
+        AddChild(MakeRow("pp-kind", "Kind", {kindDropdown_}));
+    }
+
+    auto hint = CreateLabel("pp-hint", 0, 0, kW - 28, hintHeight, hint_);
     hint->SetWrap(TextWrap::WrapWord);
     AddChild(hint);
     hint->layoutItem.SetFlexGrow(1);
@@ -97,6 +110,12 @@ UCProjectPropertiesDialog::MakeRow(const std::string& id, const std::string& lab
         row->AddChild(control);
     }
     return row;
+}
+
+std::string UCProjectPropertiesDialog::GetCompilerKind() const {
+    if (!kindDropdown_) return pendingKind_;
+    const int index = kindDropdown_->GetSelectedIndex();
+    return index >= 1 && index <= static_cast<int>(kinds_.size()) ? kinds_[index - 1].first : std::string();
 }
 
 // The path as typed, without the spaces around it

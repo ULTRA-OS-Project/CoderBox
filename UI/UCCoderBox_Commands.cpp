@@ -1004,6 +1004,7 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
 
     auto& registry = UCCompilerPluginRegistry::Instance();
     std::string hint;
+    std::vector<std::pair<std::string, std::string>> kinds;
     if (registry.IsDetecting()) {
         hint = "Leave it empty for the compiler CoderBox finds (it is still looking).";
     } else if (auto plugin = registry.GetPlugin(project->primaryCompiler)) {
@@ -1011,10 +1012,12 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
         hint = found.empty()
             ? "CoderBox found no " + language + " compiler on this computer: name the one to use here."
             : "Leave it empty for the one CoderBox found: " + found + ".";
+        kinds = plugin->GetCompilerKinds();
     } else {
         hint = "This CoderBox was built without " + language + ".";
     }
     hint += " A relative path is taken from the project folder.";
+    if (!kinds.empty()) hint += " Kind says which compiler it is, for one that does not say so itself.";
 
     projectPropertiesDialog_ = std::make_shared<UCProjectPropertiesDialog>();
     projectPropertiesDialog_->SetFacts({
@@ -1025,20 +1028,26 @@ void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCode
     });
     projectPropertiesDialog_->SetCompilerPath(project->compilerPath);
     projectPropertiesDialog_->SetCompilerHint(hint);
+    projectPropertiesDialog_->SetCompilerKinds(kinds, project->compilerKind);
     projectPropertiesDialog_->Build(mainWindow.get());
 
     projectPropertiesDialog_->onSave = [this, project, language]() -> bool {
         const std::string wanted = projectPropertiesDialog_->GetCompilerPath();
-        if (wanted == project->compilerPath) return true;   // nothing changed
+        // The kind is of the compiler named here: none named, none kept
+        const std::string kind = wanted.empty() ? std::string() : projectPropertiesDialog_->GetCompilerKind();
+        if (wanted == project->compilerPath && kind == project->compilerKind) return true;   // nothing changed
 
         // Tried before it is saved: a path that is not there, or not a
         // compiler for this language, keeps the dialog open
         const std::string before = project->compilerPath;
+        const std::string kindBefore = project->compilerKind;
         project->compilerPath = wanted;
+        project->compilerKind = kind;
         if (auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(project->primaryCompiler)) {
             const std::string problem = UCBuildManager::UseProjectCompiler(*plugin, *project);
             if (!problem.empty()) {
                 project->compilerPath = before;
+                project->compilerKind = kindBefore;
                 UCBuildManager::UseProjectCompiler(*plugin, *project);
                 UltraCanvasNativeDialogs::ShowError(problem, "Project Properties", mainWindow.get());
                 return false;

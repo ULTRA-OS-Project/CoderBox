@@ -7,6 +7,7 @@
 
 #include <string>
 #include <vector>
+#include <utility>
 #include <map>
 #include <memory>
 #include <functional>
@@ -710,7 +711,27 @@ public:
      * @brief Set custom compiler path
      */
     virtual void SetCompilerPath(const std::string& path) = 0;
-    
+
+    /**
+     * @brief The kinds of compiler this plugin drives, when it drives more
+     *        than one (C#: the .NET SDK, Mono's mcs, Roslyn's csc ...)
+     * @return Each kind's id, as a project's "kind" names it, and a label for
+     *         people; empty when there is one kind
+     */
+    virtual std::vector<std::pair<std::string, std::string>> GetCompilerKinds() const { return {}; }
+
+    /**
+     * @brief The kind the compiler in use is: one of GetCompilerKinds()'s ids,
+     *        empty when there is one kind
+     */
+    virtual std::string GetCompilerKind() const { return {}; }
+
+    /**
+     * @brief The kind of compiler the next SetCompilerPath names, one of
+     *        GetCompilerKinds()'s ids; empty: the plugin tells it by its name
+     */
+    virtual void SetCompilerKind(const std::string& kind) { (void)kind; }
+
     /**
      * @brief Get compiler version string
      */

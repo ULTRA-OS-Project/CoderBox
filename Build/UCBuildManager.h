@@ -298,6 +298,14 @@ public:
     static std::string UseProjectCompiler(IUCCompilerPlugin& plugin, const UCCoderBoxProject& project);
 
     /**
+     * @brief Which kind of compiler the program at @p path is, by its own
+     *        answer: for C#, "dotnet", "mcs", "csc" or "mono" (a plugin's
+     *        GetCompilerKinds()); empty when it does not say, or when the
+     *        language has one kind
+     */
+    static std::string IdentifyCompilerKind(CompilerType type, const std::string& path);
+
+    /**
      * @brief The compiler @p plugin found on this computer, whatever a project
      *        set since; empty when it found none
      */

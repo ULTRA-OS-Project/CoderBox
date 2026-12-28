@@ -134,6 +134,7 @@ public:
     // ===== COMPILER SETTINGS =====
     CompilerType primaryCompiler = CompilerType::GPlusPlus;
     std::string compilerPath;           // Custom compiler path (empty = auto-detect)
+    std::string compilerKind;           // Which kind compilerPath is, for a language with several (C#: "dotnet", "mcs", "csc", "mono"); empty = ask the program
     
     // ===== BUILD CONFIGURATIONS =====
     std::vector<BuildConfiguration> configurations;

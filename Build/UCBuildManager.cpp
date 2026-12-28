@@ -738,13 +738,44 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     currentProject = nullptr;
 }
 
+// What the program at @p path answers to @p args (its output and error
+// output, at most 8 KB), within 10 seconds: a program that waits for input
+// instead is stopped
+static std::string AskProgram(const std::string& path, const std::vector<std::string>& args) {
+    std::string answer;
+    auto collect = [&answer](const std::string& line) { if (answer.size() < 8192) answer += line + "\n"; };
+    ProcessStopper stopper;
+    std::atomic<bool> done{false};
+    std::thread watchdog([&] {
+        for (int i = 0; i < 100 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!done) stopper.Stop();
+    });
+    ExecuteProcess(path, args, "", collect, collect, &stopper);
+    done = true;
+    watchdog.join();
+    std::transform(answer.begin(), answer.end(), answer.begin(), ::tolower);
+    return answer;
+}
+
+std::string UCBuildManager::IdentifyCompilerKind(CompilerType type, const std::string& path) {
+    if (type != CompilerType::CSharp) return {};
+    // mcs, mono and csc name themselves ("Mono C# compiler version 6.8.0",
+    // "Mono JIT compiler version ...", "Microsoft (R) Visual C# Compiler
+    // version 4.8.0", which csc writes before it turns --version down);
+    // dotnet answers with a version alone, and its --info lists its SDK
+    const std::string answer = AskProgram(path, {"--version"});
+    if (answer.find("mono c# compiler") != std::string::npos) return "mcs";
+    if (answer.find("visual c# compiler") != std::string::npos) return "csc";
+    if (answer.find("mono jit compiler") != std::string::npos) return "mono";
+    const std::string info = AskProgram(path, {"--info"});
+    if (info.find(".net sdk") != std::string::npos || info.find(".net core sdk") != std::string::npos) return "dotnet";
+    return {};
+}
+
 // Whether the program at @p path is a compiler (or interpreter) of the kind
 // @p type builds with: it is asked who it is (its version, which names it).
 // The plugins would take nearly any program that answers.
 static bool IsCompilerOfKind(CompilerType type, const std::string& path) {
-    std::string name = std::filesystem::path(std::u8string(path.begin(), path.end())).filename().string();
-    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
-
     std::vector<std::string> args = {"--version"};
     std::vector<std::string> names;   // one of them in the answer, any case
     switch (type) {
@@ -755,28 +786,13 @@ static bool IsCompilerOfKind(CompilerType type, const std::string& path) {
         case CompilerType::Python: names = {"python"}; break;
         case CompilerType::Java: args = {"-version"}; names = {"javac"}; break;
         case CompilerType::Go: args = {"version"}; names = {"go version"}; break;
-        case CompilerType::CSharp:
-            if (name.rfind("dotnet", 0) == 0) { args = {"--info"}; names = {".net"}; }
-            else names = {"mono"};
-            break;
+        case CompilerType::CSharp: return !UCBuildManager::IdentifyCompilerKind(type, path).empty();
         case CompilerType::Fortran: names = {"fortran", "ifort", "ifx", "flang"}; break;
         case CompilerType::Lua: args = {"-v"}; names = {"lua.org", "luajit", "luau", "moonscript"}; break;
         default: return true;   // a plugin from elsewhere: its own detection decides
     }
 
-    std::string answer;
-    auto collect = [&answer](const std::string& line) { if (answer.size() < 8192) answer += line + "\n"; };
-    ProcessStopper stopper;   // a program that waits for input is not a compiler
-    std::atomic<bool> done{false};
-    std::thread watchdog([&] {
-        for (int i = 0; i < 100 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (!done) stopper.Stop();
-    });
-    ExecuteProcess(path, args, "", collect, collect, &stopper);
-    done = true;
-    watchdog.join();
-
-    std::transform(answer.begin(), answer.end(), answer.begin(), ::tolower);
+    const std::string answer = AskProgram(path, args);
     for (const auto& n : names) {
         if (answer.find(n) != std::string::npos) return true;
     }
@@ -798,7 +814,7 @@ static std::string LanguageName(CompilerType type) {
 // What each plugin found itself, kept the first time a project sets one of
 // its own, and what was set last
 static std::mutex compilerPathsMutex;
-static std::map<CompilerType, std::string> foundPaths, setPaths;
+static std::map<CompilerType, std::string> foundPaths, foundKinds, setPaths;
 
 std::string UCBuildManager::FoundCompilerPath(IUCCompilerPlugin& plugin) {
     std::lock_guard<std::mutex> lock(compilerPathsMutex);
@@ -816,6 +832,7 @@ std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const 
 
     if (wanted.empty()) {   // the compiler CoderBox found
         if (set != setPaths.end()) {
+            plugin.SetCompilerKind(foundKinds[type]);
             plugin.SetCompilerPath(foundPaths[type]);
             setPaths.erase(set);
         }
@@ -830,21 +847,57 @@ std::string UCBuildManager::UseProjectCompiler(IUCCompilerPlugin& plugin, const 
         return "The compiler this project names was not found: " + wanted +
                " (Project > Properties sets it; leave it empty for the one CoderBox finds)";
     }
-    if (set != setPaths.end() && set->second == wanted) return {};
+    const std::string setting = wanted + '\x1f' + project.compilerKind;
+    if (set != setPaths.end() && set->second == setting) return {};
 
-    if (!IsCompilerOfKind(type, wanted)) {
-        return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
+    // A language with several kinds of compiler (C#): the kind the project
+    // names, or the one the program says it is - not what its file is called
+    const auto kinds = plugin.GetCompilerKinds();
+    std::string kind = project.compilerKind;
+    if (!kinds.empty()) {
+        const bool known = kind.empty() ||
+            std::any_of(kinds.begin(), kinds.end(), [&kind](const auto& k) { return k.first == kind; });
+        if (!known) {
+            return "The kind of compiler this project names is not one CoderBox knows: " + kind +
+                   " (the project's compiler, in Project > Properties)";
+        }
+        if (kind.empty()) kind = IdentifyCompilerKind(type, wanted);
+        if (kind.empty()) {
+            return wanted + " did not say which " + LanguageName(type) + " compiler it is: choose its Kind "
+                   "(the project's compiler, in Project > Properties)";
+        }
+    } else {
+        kind.clear();   // one kind: nothing to name
+        if (!IsCompilerOfKind(type, wanted)) {
+            return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
+        }
     }
 
-    if (foundPaths.find(type) == foundPaths.end()) foundPaths[type] = plugin.GetCompilerPath();
+    if (foundPaths.find(type) == foundPaths.end()) {
+        foundPaths[type] = plugin.GetCompilerPath();
+        foundKinds[type] = plugin.GetCompilerKind();
+    }
+    plugin.SetCompilerKind(kind);
     plugin.SetCompilerPath(wanted);
-    setPaths[type] = wanted;
+    setPaths[type] = setting;
 
     // A plugin that cannot use the file (not its compiler) falls back on one
     // it finds itself: say so rather than build with another compiler
-    if (!plugin.IsAvailable() || plugin.GetCompilerPath() != wanted) {
+    if (!plugin.IsAvailable() || plugin.GetCompilerPath() != wanted || plugin.GetCompilerKind() != kind) {
+        // Another kind than the one named, by its own answer
+        std::string said;
+        if (plugin.IsAvailable() && plugin.GetCompilerPath() == wanted) {
+            for (const auto& k : kinds) {
+                if (k.first == plugin.GetCompilerKind()) said = k.second;
+            }
+        }
+        plugin.SetCompilerKind(foundKinds[type]);
         plugin.SetCompilerPath(foundPaths[type]);
         setPaths.erase(type);
+        if (!said.empty()) {
+            return wanted + " says it is " + said + ", not the kind this project names: choose its Kind "
+                   "(the project's compiler, in Project > Properties)";
+        }
         return wanted + " is not a " + LanguageName(type) + " compiler CoderBox can use (the project's compiler, in Project > Properties)";
     }
     return {};

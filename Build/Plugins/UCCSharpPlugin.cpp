@@ -74,10 +74,22 @@ std::string UCCSharpPlugin::GetCompilerName() const { return DotNetTypeToString(
 
 bool UCCSharpPlugin::IsAvailable() { return installationDetected ? detectedDotNetType != DotNetType::Unknown : DetectInstallation(); }
 std::string UCCSharpPlugin::GetCompilerPath() {
-    return detectedDotNetType == DotNetType::Mono ? GetMcsExecutable() : GetDotNetExecutable();
+    if (activeTool == "dotnet") return GetDotNetExecutable();
+    if (activeTool == "mono") return pluginConfig.monoPath;
+    if (activeTool == "csc") return GetCscExecutable();
+    return GetMcsExecutable();
 }
-// The path names the toolchain: dotnet (the .NET SDK), or Mono's runtime or
-// compiler (mono, mcs), whose partner is looked for in the same folder
+
+std::vector<std::pair<std::string, std::string>> UCCSharpPlugin::GetCompilerKinds() const {
+    return {{"dotnet", ".NET SDK (dotnet)"},
+            {"mcs", "Mono's compiler (mcs)"},
+            {"csc", "C# compiler (csc)"},
+            {"mono", "Mono (mono, with mcs beside it)"}};
+}
+
+// The path names a toolchain of the kind SetCompilerKind gave (or, without
+// one, the kind its name says): dotnet (the .NET SDK), Mono's compiler or
+// runtime (mcs, mono, each looking for the other in the same folder), or csc
 void UCCSharpPlugin::SetCompilerPath(const std::string& path) {
     const std::filesystem::path file(std::u8string(path.begin(), path.end()));
     std::string name = file.filename().string();
@@ -93,18 +105,28 @@ void UCCSharpPlugin::SetCompilerPath(const std::string& path) {
         }
         return {};
     };
-    if (name.rfind("dotnet", 0) == 0) {
+    std::string kind = toolKind;
+    kindNamed = !kind.empty();
+    if (kind.empty()) {
+        kind = name.rfind("dotnet", 0) == 0 ? "dotnet"
+             : name.rfind("mono", 0) == 0   ? "mono"
+             : name.rfind("csc", 0) == 0    ? "csc"
+             : "mcs";
+    }
+    preferredTool = kind;
+    if (kind == "dotnet") {
         pluginConfig.dotnetPath = path;
-        preferMono = false;
-    } else if (name.rfind("mono", 0) == 0) {
+    } else if (kind == "mono") {
         pluginConfig.monoPath = path;
         pluginConfig.mcsPath = sibling("mcs");
-        preferMono = true;
-    } else {   // mcs (or csc, Mono's name for it on Windows)
+    } else if (kind == "csc") {
+        pluginConfig.cscPath = path;
+        const std::string mono = sibling("mono");   // what runs its programs off Windows
+        if (!mono.empty()) pluginConfig.monoPath = mono;
+    } else {
         pluginConfig.mcsPath = path;
         const std::string mono = sibling("mono");
         if (!mono.empty()) pluginConfig.monoPath = mono;
-        preferMono = true;
     }
     installationDetected = false;
     DetectInstallation();
@@ -126,9 +148,12 @@ bool UCCSharpPlugin::DetectInstallation() {
     detectedVersionString.clear();
     installedSDKs.clear();
     installedRuntimes.clear();
+    activeTool.clear();
+    legacyCsc = false;
     
-    if (preferMono) return DetectMono() || DetectDotNetSDK();
-    return DetectDotNetSDK() || DetectMono();
+    if (preferredTool == "csc") return DetectCsc() || DetectDotNetSDK() || DetectMono();
+    if (preferredTool == "mono" || preferredTool == "mcs") return DetectMono() || DetectDotNetSDK() || DetectCsc();
+    return DetectDotNetSDK() || DetectMono() || DetectCsc();
 }
 
 bool UCCSharpPlugin::DetectDotNetSDK() {
@@ -151,6 +176,7 @@ bool UCCSharpPlugin::DetectDotNetSDK() {
             detectedVersionString = out;
             detectedVersion = ParseDotNetVersion(out);
             detectedDotNetType = DotNetType::DotNetSDK;
+            activeTool = "dotnet";
             
             // Get installed SDKs
             std::string sdkOut, sdkErr; int sdkCode;
@@ -173,30 +199,57 @@ bool UCCSharpPlugin::DetectDotNetSDK() {
 }
 
 bool UCCSharpPlugin::DetectMono() {
-    std::vector<std::string> paths = {pluginConfig.mcsPath, pluginConfig.monoPath, "mono", "mcs",
+    // The one named first (the runtime when mono was), then those on the PATH
+    const std::string named = preferredTool == "mono" ? pluginConfig.monoPath : pluginConfig.mcsPath;
+    std::vector<std::string> paths = {named, pluginConfig.mcsPath, "mcs", pluginConfig.monoPath, "mono",
 #ifndef _WIN32
-        "/usr/bin/mono", "/usr/bin/mcs"
+        "/usr/bin/mcs", "/usr/bin/mono"
 #endif
     };
     
     for (const auto& path : paths) {
         if (path.empty()) continue;
         std::string out, err; int code;
-        if (ExecuteCommand({path, "--version"}, out, err, code)) {
-            if (out.find("Mono") != std::string::npos || err.find("Mono") != std::string::npos) {
-                // mcs answers too ("Mono C# compiler"): it is the compiler, not the runtime
-                std::string found = std::filesystem::path(std::u8string(path.begin(), path.end())).filename().string();
-                std::transform(found.begin(), found.end(), found.begin(), ::tolower);
-                if (found.rfind("mono", 0) == 0) pluginConfig.monoPath = path;
-                else pluginConfig.mcsPath = path;
-                detectedDotNetType = DotNetType::Mono;
-                static const std::regex verRe(R"((\d+\.\d+\.\d+))"); std::smatch m;
-                if (std::regex_search(out, m, verRe)) detectedVersionString = m[1];
-                return true;
-            }
-        }
+        if (!ExecuteCommand({path, "--version"}, out, err, code)) continue;
+        const std::string text = out + err;
+        // A kind the project named is taken as it is, if it runs at all
+        const bool named_ = kindNamed && path == named;
+        if (text.find("Mono") == std::string::npos && !named_) continue;
+        // mcs answers too ("Mono C# compiler"): it is the compiler, not the runtime
+        // (a program that says which it is is taken at its word)
+        const bool runtime = text.find("Mono JIT") != std::string::npos ||
+                             (named_ && preferredTool == "mono" && text.find("Mono C#") == std::string::npos);
+        if (runtime) pluginConfig.monoPath = path;
+        else pluginConfig.mcsPath = path;
+        activeTool = runtime ? "mono" : "mcs";
+        detectedDotNetType = DotNetType::Mono;
+        static const std::regex verRe(R"((\d+\.\d+\.\d+))"); std::smatch m;
+        if (std::regex_search(text, m, verRe)) detectedVersionString = m[1];
+        return true;
     }
     return false;
+}
+
+// csc on its own: Roslyn's (Visual Studio's, Mono's: "-version" answers
+// "4.8.0-7.23558.1 (e0917286)"), or the .NET Framework's, which writes its
+// banner instead ("Visual C# Compiler version 4.8.9037.0 ... only supports
+// language versions up to C# 5")
+bool UCCSharpPlugin::DetectCsc() {
+    const std::string csc = GetCscExecutable();
+    if (csc.empty()) return false;
+    std::string out, err; int code = -1;
+    if (!ExecuteCommand({csc, "-version"}, out, err, code)) return false;
+    const std::string text = out + err;
+    static const std::regex bannerRe(R"(Visual C# Compiler version (\d+\.\d+[\w.\-]*))");
+    static const std::regex versionRe(R"(^\s*(\d+\.\d+\.\d+[\w.\-]*))");
+    std::smatch m;
+    if (std::regex_search(text, m, bannerRe)) detectedVersionString = m[1];
+    else if (code == 0 && std::regex_search(text, m, versionRe)) detectedVersionString = m[1];
+    else if (!(kindNamed && preferredTool == "csc")) return false;
+    legacyCsc = text.find("up to C# 5") != std::string::npos;
+    activeTool = "csc";
+    detectedDotNetType = DotNetType::Csc;
+    return true;
 }
 
 DotNetVersion UCCSharpPlugin::ParseDotNetVersion(const std::string& ver) {
@@ -254,7 +307,10 @@ BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, c
         return Build(first, cfg.optimizationLevel > 0 ? "Release" : "Debug");
     }
     
-    // Direct compilation with csc/Roslyn
+    // The .NET SDK compiles projects: loose files get one of their own
+    if (activeTool == "dotnet") return BuildSourcesWithDotNet(files, cfg);
+
+    // Direct compilation with mcs or csc
     auto cmd = GenerateCommandLine(files, cfg);
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
@@ -265,27 +321,144 @@ BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, c
     
     if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to execute compiler"}); result.errorCount = 1; return result; }
     
-    std::set<std::string> seenPlaces;   // the file, line, column and text of each message counted
-    auto IsRepeat = [&seenPlaces](const CompilerMessage& m) {
-        if (m.filePath.empty() || m.line <= 0) return false;
-        return !seenPlaces.insert(m.filePath + '\x1f' + std::to_string(m.line) + '\x1f' + std::to_string(m.column) +
-                                  '\x1f' + std::to_string(static_cast<int>(m.type)) + '\x1f' + m.message).second;
-    };
-    std::string combined = out + "\n" + err;
-    std::istringstream iss(combined); std::string line;
-    while (std::getline(iss, line)) {
-        if (line.empty()) continue;
-        auto msg = ParseOutputLine(line);
-        if (IsRepeat(msg)) continue;   // MSBuild lists each error again at the end
-        if (!msg.message.empty() || msg.line > 0) {
-            result.messages.push_back(msg);
-            if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) result.errorCount++;
-            else if (msg.type == CompilerMessageType::Warning) result.warningCount++;
-        }
-    }
+    CollectMessages(out, err, result);
     result.success = (code == 0);
     for (const auto& arg : cmd) {   // the program Run starts, once it was built
         if (result.success && arg.rfind("-out:", 0) == 0) result.outputFile = arg.substr(5);
+    }
+    return result;
+}
+
+void UCCSharpPlugin::CollectMessages(const std::string& out, const std::string& err, BuildResult& result) {
+    std::set<std::string> seenPlaces;   // the file, line, column and text of each message counted
+    std::istringstream iss(out + "\n" + err); std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty()) continue;
+        auto msg = ParseOutputLine(line);
+        // MSBuild lists each error again at the end
+        if (!msg.filePath.empty() && msg.line > 0 &&
+            !seenPlaces.insert(msg.filePath + '\x1f' + std::to_string(msg.line) + '\x1f' + std::to_string(msg.column) +
+                               '\x1f' + std::to_string(static_cast<int>(msg.type)) + '\x1f' + msg.message).second) {
+            continue;
+        }
+        // Every line is kept (the build manager shows the plugin's own
+        // reading when it has one), errors and warnings counted
+        if (msg.message.empty() && msg.line <= 0) continue;
+        result.messages.push_back(msg);
+        if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) result.errorCount++;
+        else if (msg.type == CompilerMessageType::Warning) result.warningCount++;
+    }
+}
+
+namespace {
+// A path as an MSBuild item names it: ; % $ @ ' stand for something there
+std::string MsBuildItem(const std::string& path) {
+    std::string item;
+    for (char c : path) {
+        switch (c) {
+            case '%': item += "%25"; break;
+            case ';': item += "%3B"; break;
+            case '$': item += "%24"; break;
+            case '@': item += "%40"; break;
+            case '\'': item += "%27"; break;
+            default: item += c;
+        }
+    }
+    return item;
+}
+// Text in an XML attribute or element
+std::string XmlText(const std::string& text) {
+    std::string x;
+    for (char c : text) {
+        switch (c) {
+            case '&': x += "&amp;"; break;
+            case '<': x += "&lt;"; break;
+            case '>': x += "&gt;"; break;
+            case '"': x += "&quot;"; break;
+            default: x += c;
+        }
+    }
+    return x;
+}
+std::string U8(const std::filesystem::path& p) { const auto u = p.u8string(); return std::string(u.begin(), u.end()); }
+std::filesystem::path PathOf(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
+} // namespace
+
+// The project dotnet build gets for loose sources, as `dotnet new console`
+// writes one (implicit usings, nullable), listing these files alone. It is
+// written in the output folder (".dotnet/<name>.csproj", its obj beside it),
+// and the program goes into the output folder itself
+BuildResult UCCSharpPlugin::BuildSourcesWithDotNet(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
+    BuildResult result; result.success = false;
+    const std::filesystem::path first = PathOf(files[0]);
+    const std::filesystem::path outDir = cfg.outputDirectory.empty() ? first.parent_path() / "bin" : PathOf(cfg.outputDirectory);
+    std::string name = cfg.outputName.empty() ? first.stem().string() : cfg.outputName;
+    for (const char* ext : {".exe", ".dll"}) {
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ext) == 0) name.resize(name.size() - 4);
+    }
+    // The newest framework this SDK targets: its own ("8.0.134" -> net8.0)
+    std::string framework = TargetFrameworkToString(pluginConfig.targetFramework);
+    static const std::regex sdkRe(R"(^(\d+)\.(\d+)\.)"); std::smatch m;
+    if (std::regex_search(detectedVersionString, m, sdkRe) && std::stoi(m[1]) >= 5) {
+        framework = "net" + m[1].str() + "." + m[2].str();
+    }
+    const bool library = pluginConfig.outputType == DotNetOutputType::Library;
+
+    std::ostringstream xml;
+    xml << "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+        << "  <!-- Written by CoderBox for its project's C# files: rewritten on every build -->\n"
+        << "  <PropertyGroup>\n"
+        << "    <OutputType>" << (library ? "Library" : "Exe") << "</OutputType>\n"
+        << "    <TargetFramework>" << framework << "</TargetFramework>\n"
+        << "    <AssemblyName>" << XmlText(name) << "</AssemblyName>\n"
+        << "    <RootNamespace>" << XmlText(name) << "</RootNamespace>\n"
+        << "    <ImplicitUsings>" << (pluginConfig.implicitUsings ? "enable" : "disable") << "</ImplicitUsings>\n"
+        << "    <Nullable>" << (pluginConfig.nullable ? "enable" : "disable") << "</Nullable>\n"
+        << "    <EnableDefaultItems>false</EnableDefaultItems>\n"
+        << "  </PropertyGroup>\n"
+        << "  <ItemGroup>\n";
+    for (const auto& f : files) {
+        std::error_code ec;
+        const auto full = std::filesystem::absolute(PathOf(f), ec);
+        xml << "    <Compile Include=\"" << XmlText(MsBuildItem(U8(ec ? PathOf(f) : full))) << "\" />\n";
+    }
+    for (const auto& ref : pluginConfig.references) xml << "    <Reference Include=\"" << XmlText(MsBuildItem(ref)) << "\" />\n";
+    xml << "  </ItemGroup>\n</Project>\n";
+
+    const std::filesystem::path projectDir = outDir / ".dotnet";
+    const std::filesystem::path project = projectDir / (name + ".csproj");
+    std::error_code ec;
+    std::filesystem::create_directories(projectDir, ec);
+    {
+        std::ofstream f(project, std::ios::binary | std::ios::trunc);
+        f << xml.str();
+        if (!f) {
+            result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Could not write " + U8(project)});
+            result.errorCount = 1;
+            return result;
+        }
+    }
+
+    const bool release = cfg.optimizationLevel > 0;
+    std::vector<std::string> args = {GetDotNetExecutable(), "build", U8(project), "-c", release ? "Release" : "Debug",
+                                     "-o", U8(outDir), "-nologo"};
+    std::string out, err; int code = -1;
+    auto t1 = std::chrono::steady_clock::now();
+    const bool ok = ExecuteCommand(args, out, err, code);
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = out + (!out.empty() && !err.empty() && out.back() != '\n' ? "\n" : "") + err;
+    result.exitCode = code;
+    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run " + GetDotNetExecutable()}); result.errorCount = 1; return result; }
+    CollectMessages(out, err, result);
+    result.success = code == 0;
+    // Run starts the program: its own launcher on Windows, dotnet with the
+    // assembly elsewhere (GetRunCommand)
+    if (result.success && !library) {
+#ifdef _WIN32
+        result.outputFile = U8(outDir / (name + ".exe"));
+#else
+        result.outputFile = U8(outDir / (name + ".dll"));
+#endif
     }
     return result;
 }
@@ -313,10 +486,10 @@ std::vector<std::string> UCCSharpPlugin::GetRunCommand(
     if (lastBuild.outputFile.empty()) return {};
     std::vector<std::string> args;
 #ifndef _WIN32
-    if (detectedDotNetType == DotNetType::Mono) {
-        args.push_back(GetMonoRuntime());
-    } else {
+    if (activeTool == "dotnet") {
         args.push_back(GetDotNetExecutable());
+    } else {   // mcs's and csc's programs are .NET Framework programs: Mono runs them
+        args.push_back(GetMonoRuntime());
     }
 #endif
     args.push_back(lastBuild.outputFile);
@@ -396,28 +569,20 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
 std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
     std::vector<std::string> args;
     
-    if (detectedDotNetType == DotNetType::DotNetSDK) {
-        // Use dotnet build for project files, csc for direct compilation
-        bool isProject = false;
-        for (const auto& f : files) {
-            if (f.find(".csproj") != std::string::npos || f.find(".sln") != std::string::npos) { isProject = true; break; }
-        }
-        
-        if (isProject) {
-            args.push_back(GetDotNetExecutable());
-            args.push_back("build");
-            args.push_back(files[0]);
-            args.push_back("-c");
-            args.push_back(cfg.optimizationLevel > 0 ? "Release" : "Debug");
-            if (!cfg.outputDirectory.empty()) { args.push_back("-o"); args.push_back(cfg.outputDirectory); }
-        } else {
-            // Direct Roslyn compilation
-            args.push_back(GetDotNetExecutable());
-            args.push_back("exec");
-            // Find csc.dll in SDK
-            args.push_back(GetCscExecutable());
-        }
-    } else if (detectedDotNetType == DotNetType::Mono) {
+    if (activeTool == "dotnet") {
+        // dotnet builds projects (loose files get one: BuildSourcesWithDotNet)
+        args.push_back(GetDotNetExecutable());
+        args.push_back("build");
+        args.push_back(files[0]);
+        args.push_back("-c");
+        args.push_back(cfg.optimizationLevel > 0 ? "Release" : "Debug");
+        if (!cfg.outputDirectory.empty()) { args.push_back("-o"); args.push_back(cfg.outputDirectory); }
+        return args;
+    } else if (activeTool == "csc") {
+        args.push_back(GetCscExecutable());
+        args.push_back("-nologo");
+        args.push_back("-fullpaths");   // not relative to the folder it runs in: the Errors tab opens them
+    } else {
         args.push_back(GetMcsExecutable());
     }
     
@@ -443,8 +608,9 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     // Target type
     args.push_back("-target:" + OutputTypeToString(pluginConfig.outputType));
     
-    // Language version
-    if (pluginConfig.langVersion != CSharpVersion::Unknown) {
+    // Language version (the .NET Framework's own csc knows C# 5 at most, and
+    // turns "latest" down)
+    if (pluginConfig.langVersion != CSharpVersion::Unknown && !legacyCsc) {
         args.push_back("-langversion:" + CSharpVersionToString(pluginConfig.langVersion));
     }
     
@@ -455,7 +621,7 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     // Debug
     if (cfg.debugSymbols || pluginConfig.debug) {
         args.push_back("-debug+");
-        args.push_back("-debug:" + pluginConfig.debugType);
+        args.push_back("-debug:" + std::string(legacyCsc && pluginConfig.debugType == "portable" ? "full" : pluginConfig.debugType));
     }
     
     // Warnings
@@ -463,9 +629,9 @@ std::vector<std::string> UCCSharpPlugin::GenerateCommandLine(const std::vector<s
     if (pluginConfig.warningsAsErrors) args.push_back("-warnaserror+");
     for (const auto& w : pluginConfig.disabledWarnings) args.push_back("-nowarn:" + w);
     
-    // Nullable
-    // Roslyn only: Mono's mcs stops on the option it does not know
-    if (pluginConfig.nullable && detectedDotNetType == DotNetType::DotNetSDK) args.push_back("-nullable:enable");
+    // Nullable: Roslyn's csc (C# 8 on); Mono's mcs and the .NET Framework's
+    // csc stop on the option they do not know
+    if (pluginConfig.nullable && activeTool == "csc" && !legacyCsc) args.push_back("-nullable:enable");
     
     // References
     for (const auto& ref : pluginConfig.references) args.push_back("-reference:" + ref);
@@ -567,23 +733,7 @@ BuildResult UCCSharpPlugin::Build(const std::string& proj, const std::string& co
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onBuildOutput) { if (!out.empty()) onBuildOutput(out); }
     
-    std::set<std::string> seenPlaces;   // the file, line, column and text of each message counted
-    auto IsRepeat = [&seenPlaces](const CompilerMessage& m) {
-        if (m.filePath.empty() || m.line <= 0) return false;
-        return !seenPlaces.insert(m.filePath + '\x1f' + std::to_string(m.line) + '\x1f' + std::to_string(m.column) +
-                                  '\x1f' + std::to_string(static_cast<int>(m.type)) + '\x1f' + m.message).second;
-    };
-    std::string combined = out + err;
-    std::istringstream iss(combined); std::string line;
-    while (std::getline(iss, line)) {
-        auto msg = ParseOutputLine(line);
-        if (IsRepeat(msg)) continue;   // MSBuild lists each error again at the end
-        if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
-            result.messages.push_back(msg); result.errorCount++;
-        } else if (msg.type == CompilerMessageType::Warning) {
-            result.messages.push_back(msg); result.warningCount++;
-        }
-    }
+    CollectMessages(out, err, result);
     result.success = (code == 0);
     return result;
 }

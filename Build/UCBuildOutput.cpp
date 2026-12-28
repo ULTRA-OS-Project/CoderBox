@@ -12,6 +12,17 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+namespace {
+// Counts of what came before, not more of it: clang's "1 warning and 1 error
+// generated.", MSBuild's "0 Warning(s)" / "1 Error(s)" / "Build FAILED."
+bool IsBuildSummary(const std::string& trimmedLine) {
+    static const std::regex summaryPattern(
+        R"(^(\d+ (warning|error)s?( and \d+ (warning|error)s?)? generated\.|\d+ (warning|error)\(s\)|build (failed|succeeded)\.?)$)",
+        std::regex::icase);
+    return std::regex_match(trimmedLine, summaryPattern);
+}
+} // namespace
+
 // ============================================================================
 // GCC OUTPUT PARSER IMPLEMENTATION
 // ============================================================================
@@ -147,12 +158,7 @@ CompilerMessage GCCOutputParser::ParseLine(const std::string& line) {
         return msg;
     }
 
-    // Counts of what came before, not more of it: clang's "1 warning and 1
-    // error generated.", MSBuild's "0 Warning(s)" / "1 Error(s)"
-    static const std::regex summaryPattern(
-        R"(^(\d+ (warning|error)s?( and \d+ (warning|error)s?)? generated\.|\d+ (warning|error)\(s\)|build (failed|succeeded)\.?)$)",
-        std::regex::icase);
-    if (std::regex_match(trimmedLine, summaryPattern)) {
+    if (IsBuildSummary(trimmedLine)) {
         msg.message = trimmedLine;
         return msg;
     }
@@ -436,6 +442,7 @@ CompilerMessage GenericOutputParser::ParseLine(const std::string& line) {
     
     // Fallback: just store the line
     msg.message = trimmedLine;
+    if (IsBuildSummary(trimmedLine)) return msg;
     
     // Check for error/warning keywords
     std::string lowerLine = trimmedLine;

@@ -902,6 +902,7 @@ std::string UCCoderBoxProject::ToJSON() const {
     ss << Indent(1) << "\"compiler\": {\n";
     ss << Indent(2) << "\"type\": " << JsonString(CompilerTypeToString(primaryCompiler)) << ",\n";
     ss << Indent(2) << "\"path\": " << JsonString(compilerPath) << ",\n";
+    if (!compilerKind.empty()) ss << Indent(2) << "\"kind\": " << JsonString(compilerKind) << ",\n";
     ss << Indent(2) << "\"defaultConfiguration\": " << JsonString(
         activeConfigurationIndex >= 0 && activeConfigurationIndex < static_cast<int>(configurations.size()) ?
         configurations[activeConfigurationIndex].name : "Debug") << "\n";
@@ -977,6 +978,7 @@ bool UCCoderBoxProject::FromJSON(const std::string& json) {
         if (!compilerSection.empty()) {
             primaryCompiler = StringToCompilerType(ExtractJsonString(compilerSection, "type"));
             compilerPath = ExtractJsonString(compilerSection, "path");
+            compilerKind = ExtractJsonString(compilerSection, "kind");
             std::string defaultConfig = ExtractJsonString(compilerSection, "defaultConfiguration");
             // Will set active config after parsing configurations
         }
