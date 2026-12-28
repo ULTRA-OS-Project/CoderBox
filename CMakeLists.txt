@@ -21,6 +21,10 @@ project(CoderBox
 # ============================================================================
 
 option(CODERBOX_BUILD_TESTS      "Build unit tests"                    OFF)
+# OFF: only the tests of the build code (Build/, the plugins, the project
+# file), which need no UltraCanvas - a compiler and CMake are enough (CI's
+# Visual C++ leg; UltraCanvas itself builds with MinGW / Clang on Windows)
+option(CODERBOX_BUILD_APP        "Build CoderBox itself (needs UltraCanvas)" ON)
 option(CODERBOX_BUILD_DOCS       "Build documentation"                 OFF)
 option(CODERBOX_ENABLE_SANITIZERS "Enable address/undefined sanitizers" OFF)
 option(CODERBOX_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
@@ -120,6 +124,7 @@ endif()
 # Threading support
 find_package(Threads REQUIRED)
 
+if(CODERBOX_BUILD_APP)
 # fmt — used by UltraCanvas' public interface
 include(FetchContent)
 FetchContent_Declare(
@@ -156,6 +161,7 @@ if(APPLE)
     find_library(COCOA_LIBRARY Cocoa)
     find_library(COREGRAPHICS_LIBRARY CoreGraphics)
 endif()
+endif() # CODERBOX_BUILD_APP
 
 # ============================================================================
 # SOURCE FILES
@@ -372,6 +378,7 @@ set(CODERBOX_ALL_HEADERS
 # BUILD TARGETS
 # ============================================================================
 
+if(CODERBOX_BUILD_APP)
 # Main executable
 add_executable(CoderBox
     ${CODERBOX_ALL_SOURCES}
@@ -500,6 +507,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
     )
 endif()
 
+endif() # CODERBOX_BUILD_APP
+
 # ============================================================================
 # TESTING
 # ============================================================================
@@ -507,15 +516,32 @@ endif()
 if(CODERBOX_BUILD_TESTS)
     enable_testing()
 
+    # The build code alone - the build manager, the output parsers, the
+    # plugins and the project file - which includes nothing of UltraCanvas
+    add_library(CoderBoxBuildCore STATIC
+        Project/UCCoderBoxProject.cpp
+        ${CODERBOX_BUILD_SOURCES}
+        ${CODERBOX_PLUGIN_SOURCES}
+    )
+    target_include_directories(CoderBoxBuildCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(CoderBoxBuildCore PUBLIC Threads::Threads)
+
     # The compiler-output parsers against lines real toolchains print (Windows
     # paths, MSVC, MSBuild, dotnet, fpc, CR LF ...): runs without any compiler
     add_executable(CoderBoxParserTests
         Tests/test_output_parsers.cpp
     )
-    target_link_libraries(CoderBoxParserTests PRIVATE
-        CoderBoxLib
-    )
+    target_link_libraries(CoderBoxParserTests PRIVATE CoderBoxBuildCore)
     add_test(NAME OutputParsers COMMAND CoderBoxParserTests)
+
+    # The compilers on this computer, run for real (each one skipped when it
+    # is not installed, unless CODERBOX_REQUIRE_TOOLCHAINS names it)
+    add_executable(CoderBoxToolchainTests
+        Tests/test_toolchains.cpp
+    )
+    target_link_libraries(CoderBoxToolchainTests PRIVATE CoderBoxBuildCore)
+    add_test(NAME Toolchains COMMAND CoderBoxToolchainTests)
+    set_tests_properties(Toolchains PROPERTIES TIMEOUT 1800)
 endif()
 
 # ============================================================================

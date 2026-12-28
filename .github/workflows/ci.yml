@@ -1,0 +1,120 @@
+# CoderBox CI
+#
+# tests: the build code (Build/, the plugins, the project file) and its
+#   tests, without UltraCanvas, on Linux with GCC and on Windows with Visual
+#   C++. CoderBoxParserTests reads lines real toolchains print;
+#   CoderBoxToolchainTests runs the compilers each runner has - Visual C++
+#   (cl), a CMake build (make; MSBuild), the .NET SDK, Python, Java, Go,
+#   Rust, gfortran, Lua, Free Pascal - and checks each error arrives where
+#   the build manager reads it. CODERBOX_REQUIRE_TOOLCHAINS names the ones a
+#   runner must have: one missing fails the job instead of being skipped.
+#
+# app: CoderBox itself on Linux, with the UltraCanvas submodule (its Windows
+#   build is MinGW / Clang through MSYS2, as UltraCanvas's own CI builds it,
+#   which Visual C++ cannot build).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux, GCC
+            os: ubuntu-24.04
+            require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
+          - name: Windows, Visual C++
+            os: windows-2022
+            require: msvc,cmake,python,java,go,rust,csharp
+    steps:
+      # No submodule: the build code needs nothing of UltraCanvas
+      - uses: actions/checkout@v5
+
+      - name: Install gfortran, Lua and Free Pascal (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler
+
+      # cl, link and the Windows SDK on the PATH, as a Visual Studio
+      # developer prompt has them (the "msvc" case runs cl itself)
+      - name: Visual C++ on the PATH (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake -S . -B build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build --config Debug --parallel
+
+      - name: Output parsers
+        run: ctest --test-dir build -C Debug -R OutputParsers --output-on-failure
+
+      - name: Real toolchains
+        env:
+          CODERBOX_REQUIRE_TOOLCHAINS: ${{ matrix.require }}
+        run: ctest --test-dir build -C Debug -R Toolchains --output-on-failure
+
+  app:
+    name: CoderBox (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # What UltraCanvas requires on Linux (its CMakeLists' REQUIRED
+      # packages; UltraNet's libcurl and OpenSSL). The rest is optional and
+      # left out: what CoderBox builds against is the same.
+      - name: Install UltraCanvas's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build ccache pkg-config \
+            libcairo2-dev libpango1.0-dev libharfbuzz-dev libglib2.0-dev \
+            libfreetype6-dev libfontconfig1-dev libtinyxml2-dev libvips-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxext-dev \
+            libgl1-mesa-dev libgtk-3-dev libcurl4-openssl-dev libssl-dev
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-app-linux-${{ github.sha }}
+          restore-keys: ccache-app-linux-
+
+      # Off: the parts of UltraCanvas built with cargo or wasmtime (the
+      # vectorizer, Matrix encryption, the WebAssembly host), which CoderBox
+      # does not use and which would download and build Rust crates
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          -DCODERBOX_BUILD_TESTS=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          cmake --build build --target CoderBox CoderBoxParserTests
+          ccache --show-stats
+
+      - name: Output parsers
+        run: ctest --test-dir build -R OutputParsers --output-on-failure
