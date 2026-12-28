@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <regex>
+#include <unordered_set>
 #include <memory>
 #include <functional>
 
@@ -309,6 +310,7 @@ public:
 private:
     std::shared_ptr<IOutputParser> parser;
     std::vector<CompilerMessage> messages;
+    std::unordered_set<std::string> seenPlaces;   // file, line, column, kind and text of each one counted
     std::vector<std::string> rawOutput;
     int errorCount = 0;
     int warningCount = 0;

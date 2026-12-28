@@ -8,6 +8,7 @@
 #include <sstream>
 #include <fstream>
 #include <regex>
+#include <set>
 #include <filesystem>
 #include <cstdlib>
 #include <chrono>
@@ -264,11 +265,18 @@ BuildResult UCCSharpPlugin::CompileSync(const std::vector<std::string>& files, c
     
     if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to execute compiler"}); result.errorCount = 1; return result; }
     
+    std::set<std::string> seenPlaces;   // the file, line, column and text of each message counted
+    auto IsRepeat = [&seenPlaces](const CompilerMessage& m) {
+        if (m.filePath.empty() || m.line <= 0) return false;
+        return !seenPlaces.insert(m.filePath + '\x1f' + std::to_string(m.line) + '\x1f' + std::to_string(m.column) +
+                                  '\x1f' + std::to_string(static_cast<int>(m.type)) + '\x1f' + m.message).second;
+    };
     std::string combined = out + "\n" + err;
     std::istringstream iss(combined); std::string line;
     while (std::getline(iss, line)) {
         if (line.empty()) continue;
         auto msg = ParseOutputLine(line);
+        if (IsRepeat(msg)) continue;   // MSBuild lists each error again at the end
         if (!msg.message.empty() || msg.line > 0) {
             result.messages.push_back(msg);
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) result.errorCount++;
@@ -327,27 +335,51 @@ CompilerMessage UCCSharpPlugin::ParseOutputLine(const std::string& line) {
     
     // C# error format: Program.cs(10,5): error CS1002: ; expected
     // Or: file.cs(10,5): warning CS0168: The variable 'x' is declared but never used
-    static const std::regex errRe(R"(^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
+    // dotnet build (MSBuild) adds the project it was building, and its own
+    // messages have other codes, or none:
+    //   C:\src\app\Program.cs(3,9): error CS0029: Cannot implicitly ... [C:\src\app\app.csproj]
+    //   C:\Program Files\dotnet\sdk\8.0.100\Microsoft.Common.CurrentVersion.targets(5,5): error MSB3021: ...
+    static const std::regex errRe(
+        R"(^\s*(.+?)\((\d+)(?:,(\d+))?(?:,\d+,\d+)?\)\s*:\s*(error|warning)(?:\s+([A-Za-z]+\d+))?\s*:\s*(.*?))"
+        R"((?:\s+\[[^\[\]]+\.(?:csproj|vbproj|fsproj|proj|sln|targets|props)\])?$)");
     std::smatch m;
     
-    if (std::regex_search(line, m, errRe)) {
-        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
-        std::string level = m[4]; std::string code = m[5]; msg.message = code + ": " + m[6].str();
+    if (std::regex_match(line, m, errRe)) {
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = m[3].matched ? std::stoi(m[3]) : 0;
+        std::string level = m[4]; msg.message = m[5].matched ? m[5].str() + ": " + m[6].str() : m[6].str();
         msg.type = (level == "error") ? CompilerMessageType::Error : CompilerMessageType::Warning;
         return msg;
     }
     
+    // A tool's or a project's message, with a space before the colon (where
+    // a path's drive letter has none): "CSC : error CS2001: Source file 'x.cs'
+    // could not be found.", "MSBUILD : error MSB1009: Project file does not
+    // exist.", "C:\src\app\app.csproj : error NU1101: Unable to find package Foo."
+    static const std::regex toolRe(
+        R"(^\s*((?:[A-Za-z]:)?[^\s:][^:]*?)\s+:\s*(error|warning)\s+([A-Za-z]+\d+)\s*:\s*(.*?))"
+        R"((?:\s+\[[^\[\]]+\.(?:csproj|vbproj|fsproj|proj|sln|targets|props)\])?$)");
+    if (std::regex_match(line, m, toolRe)) {
+        const std::string name = m[1];
+        if (name.find_first_of("\\/.") != std::string::npos) msg.filePath = name;   // a project, not a tool
+        std::string level = m[2]; msg.message = m[3].str() + ": " + m[4].str();
+        msg.type = (level == "error") ? CompilerMessageType::Error : CompilerMessageType::Warning;
+        return msg;
+    }
+
     // MSBuild format: error CS1002: ; expected
-    static const std::regex msbuildRe(R"(^\s*(error|warning)\s+(CS\d+):\s*(.+)$)");
+    static const std::regex msbuildRe(R"(^\s*(error|warning)\s+([A-Za-z]+\d+):\s*(.+)$)");
     if (std::regex_search(line, m, msbuildRe)) {
         std::string level = m[1]; std::string code = m[2]; msg.message = code + ": " + m[3].str();
         msg.type = (level == "error") ? CompilerMessageType::Error : CompilerMessageType::Warning;
         return msg;
     }
     
-    // dotnet build format
-    if (line.find("Build FAILED") != std::string::npos) { msg.type = CompilerMessageType::Error; msg.message = line; return msg; }
-    if (line.find("Build succeeded") != std::string::npos) { msg.type = CompilerMessageType::Info; msg.message = line; return msg; }
+    // dotnet build's summary of the errors it has shown ("Build FAILED.",
+    // "    1 Error(s)", "Build failed with 1 error(s) in 1.8s"): not more of them
+    static const std::regex summaryRe(
+        R"(^\s*(Build (FAILED|succeeded)\b.*|Build failed with .*|\d+ (Warning|Error)\(s\)|.* (failed|succeeded) with \d+ (warning|error)\(s\).*)$)",
+        std::regex::icase);
+    if (std::regex_match(line, summaryRe)) { msg.type = CompilerMessageType::Info; msg.message = line; return msg; }
     
     // Restore errors
     static const std::regex restoreRe(R"(error\s*:\s*(.+)$)");
@@ -535,10 +567,17 @@ BuildResult UCCSharpPlugin::Build(const std::string& proj, const std::string& co
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onBuildOutput) { if (!out.empty()) onBuildOutput(out); }
     
+    std::set<std::string> seenPlaces;   // the file, line, column and text of each message counted
+    auto IsRepeat = [&seenPlaces](const CompilerMessage& m) {
+        if (m.filePath.empty() || m.line <= 0) return false;
+        return !seenPlaces.insert(m.filePath + '\x1f' + std::to_string(m.line) + '\x1f' + std::to_string(m.column) +
+                                  '\x1f' + std::to_string(static_cast<int>(m.type)) + '\x1f' + m.message).second;
+    };
     std::string combined = out + err;
     std::istringstream iss(combined); std::string line;
     while (std::getline(iss, line)) {
         auto msg = ParseOutputLine(line);
+        if (IsRepeat(msg)) continue;   // MSBuild lists each error again at the end
         if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
             result.messages.push_back(msg); result.errorCount++;
         } else if (msg.type == CompilerMessageType::Warning) {

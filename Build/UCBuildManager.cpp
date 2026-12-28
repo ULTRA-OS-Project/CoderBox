@@ -43,6 +43,45 @@ static int ComputeBuildJobs() {
     return (hc >= 2) ? static_cast<int>(hc - 1) : 1;
 }
 
+namespace {
+// Windows programs end their lines with CR LF, and the parsers read lines
+// that end with LF alone (a CR left on "SyntaxError: ..." keeps it from being
+// read as an error): ReadPipesTogether hands each piece over with its CR LFs
+// made LFs. A CR at the end of a piece waits for what the next one starts with
+class LineEndFilter {
+public:
+    explicit LineEndFilter(const std::function<void(const char*, size_t)>& sink) : sink(sink) {}
+
+    void Feed(const char* data, size_t size) {
+        if (!sink || size == 0) return;
+        piece.clear();
+        if (heldReturn) {
+            heldReturn = false;
+            if (data[0] != '\n') piece.push_back('\r');
+        }
+        for (size_t i = 0; i < size; ++i) {
+            if (data[i] == '\r') {
+                if (i + 1 == size) { heldReturn = true; break; }
+                if (data[i + 1] == '\n') continue;
+            }
+            piece.push_back(data[i]);
+        }
+        if (!piece.empty()) sink(piece.data(), piece.size());
+    }
+
+    // The pipe closed: a CR still held was a CR on its own
+    void Finish() {
+        if (heldReturn && sink) sink("\r", 1);
+        heldReturn = false;
+    }
+
+private:
+    const std::function<void(const char*, size_t)>& sink;
+    std::string piece;
+    bool heldReturn = false;
+};
+} // namespace
+
 std::string QuoteWindowsArgument(const std::string& arg) {
     if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) return arg;
     std::string quoted = "\"";
@@ -936,11 +975,14 @@ void ReadPipesTogether(void* outputPipe, void* errorPipe,
     auto pump = [&deliver](HANDLE pipe, const std::function<void(const char*, size_t)>& sink) {
         char buffer[4096];
         DWORD bytesRead = 0;
+        LineEndFilter filter(sink);
         while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0) {
             if (!sink) continue;   // still drained, or the program would stall
             std::lock_guard<std::mutex> lock(deliver);
-            sink(buffer, static_cast<size_t>(bytesRead));
+            filter.Feed(buffer, static_cast<size_t>(bytesRead));
         }
+        std::lock_guard<std::mutex> lock(deliver);
+        filter.Finish();
     };
     // The error pipe on a thread of its own, the output pipe on this one.
     // Without a thread (none to be had), one after the other as before.
@@ -1155,12 +1197,12 @@ void ReadPipesTogether(int outputFd, int errorFd,
                        const std::function<void(const char* data, size_t size)>& onOutput,
                        const std::function<void(const char* data, size_t size)>& onError) {
     pollfd fds[2] = {{outputFd, POLLIN, 0}, {errorFd, POLLIN, 0}};
-    const std::function<void(const char*, size_t)>* sinks[2] = {&onOutput, &onError};
     int open = 0;
     for (auto& f : fds) {
         if (f.fd >= 0) ++open; else f.events = 0;
     }
     char buffer[4096];
+    LineEndFilter filters[2] = {LineEndFilter(onOutput), LineEndFilter(onError)};
     while (open > 0) {
         if (poll(fds, 2, -1) < 0) {
             if (errno == EINTR) continue;
@@ -1170,13 +1212,14 @@ void ReadPipesTogether(int outputFd, int errorFd,
             if (fds[i].fd < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             const ssize_t n = read(fds[i].fd, buffer, sizeof(buffer));
             if (n > 0) {
-                if (*sinks[i]) (*sinks[i])(buffer, static_cast<size_t>(n));   // still drained without one
+                filters[i].Feed(buffer, static_cast<size_t>(n));   // still drained without a sink
             } else if (n == 0 || errno != EINTR) {
                 fds[i].fd = -1;   // closed: poll leaves it out from now on
                 --open;
             }
         }
     }
+    for (auto& filter : filters) filter.Finish();
 }
 
 void ProcessStopper::Attach(int processId) {

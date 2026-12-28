@@ -556,20 +556,22 @@ std::string UCFreePascalPlugin::GetSyntaxModeFlag() const {
     }
 }
 
+// "b": messages name the file with its full path ("C:\src\app\hello.pas(3,5)
+// Error: ..."), not its name alone, so the Errors tab finds it in any folder
 std::string UCFreePascalPlugin::GetVerbosityFlag() const {
     switch (pluginConfig.verbosity) {
         case FreePascalPluginConfig::Verbosity::Quiet:
             return "-v0";
         case FreePascalPluginConfig::Verbosity::Errors:
-            return "-ve";
+            return "-veb";
         case FreePascalPluginConfig::Verbosity::ErrorsWarnings:
-            return "-vew";
+            return "-vewb";
         case FreePascalPluginConfig::Verbosity::All:
-            return "-vewnh";
+            return "-vewnhb";
         case FreePascalPluginConfig::Verbosity::Debug:
-            return "-va";
+            return "-vab";
         default:
-            return "-vewnh";
+            return "-vewnhb";
     }
 }
 

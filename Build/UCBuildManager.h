@@ -518,7 +518,8 @@ int ExecuteProcess(
  * the output pipe on the calling thread - and hands each piece over as it
  * arrives. The two callbacks are never called at once, so they may share
  * state without a lock. Reading one pipe to its end before the other stalls
- * a program that fills the other one (a pipe holds a few KB).
+ * a program that fills the other one (a pipe holds a few KB). Each CR LF
+ * (the line end of Windows programs) arrives as an LF.
  * @param outputPipe, errorPipe The pipes' read ends (HANDLEs)
  * @param onOutput, onError Each piece read (either may be empty: still read)
  */
@@ -529,7 +530,7 @@ void ReadPipesTogether(void* outputPipe, void* errorPipe,
 /**
  * @brief The same on POSIX: reads a child's output and error pipes (file
  * descriptors) with poll() until both are closed, handing each piece over
- * as it arrives, on the calling thread
+ * as it arrives, on the calling thread, each CR LF as an LF
  */
 void ReadPipesTogether(int outputFd, int errorFd,
                        const std::function<void(const char* data, size_t size)>& onOutput,

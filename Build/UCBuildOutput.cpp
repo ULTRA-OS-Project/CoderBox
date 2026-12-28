@@ -85,6 +85,43 @@ CompilerMessage GCCOutputParser::ParseLine(const std::string& line) {
         return msg;
     }
     
+    // MSVC and clang-cl, which CMake builds use on Windows: the place in
+    // brackets, then a code (none from clang-cl), and MSBuild names the
+    // project it was building at the end
+    //   C:\src\main.cpp(12,5): error C2065: 'x': undeclared identifier [C:\build\app.vcxproj]
+    //   C:\src\main.cpp(12): warning C4189: 'y': local variable is initialized but not referenced
+    //   src\main.cpp(6,12): error: use of undeclared identifier 'x'
+    static const std::regex msvcPattern(
+        R"(^(.+?)\((\d+)(?:,(\d+))?\)\s*:\s*(fatal error|error|warning|note)(?:\s+([A-Za-z]+\d+))?\s*:\s*(.*?))"
+        R"((?:\s+\[[^\[\]]+\.(?:vcxproj|vcproj|csproj|vbproj|fsproj|proj|sln|targets|props)\])?$)",
+        std::regex::icase);
+    if (std::regex_match(trimmedLine, match, msvcPattern)) {
+        msg.filePath = match[1].str();
+        msg.line = std::stoi(match[2].str());
+        msg.column = match[3].matched ? std::stoi(match[3].str()) : 0;
+        msg.type = ParseMessageType(match[4].str());
+        msg.code = match[5].matched ? match[5].str() : ExtractWarningCode(match[6].str());
+        msg.message = match[6].str();
+        return msg;
+    }
+
+    // MSVC's linker and command-line messages name a tool or an object file,
+    // with a space before the colon (where a path's drive letter has none)
+    //   main.obj : error LNK2019: unresolved external symbol "int __cdecl f(void)" ...
+    //   libcmt.lib(exe_main.obj) : error LNK2019: ...
+    //   LINK : fatal error LNK1104: cannot open file 'foo.lib'
+    //   cl : command line warning D9002: ignoring unknown option '/foo'
+    static const std::regex msvcToolPattern(
+        R"(^((?:[A-Za-z]:)?[^\s:][^:]*?)\s+:\s*(?:command line\s+)?(fatal error|error|warning)\s+([A-Za-z]+\d+)\s*:\s*(.*?))"
+        R"((?:\s+\[[^\[\]]+\.(?:vcxproj|vcproj|csproj|vbproj|fsproj|proj|sln|targets|props)\])?$)",
+        std::regex::icase);
+    if (std::regex_match(trimmedLine, match, msvcToolPattern)) {
+        msg.type = ParseMessageType(match[2].str());
+        msg.code = match[3].str();
+        msg.message = match[1].str() + ": " + match[4].str();
+        return msg;
+    }
+
     // Try "In file included from" pattern
     if (std::regex_match(trimmedLine, match, includePattern)) {
         msg.filePath = match[1].str();
@@ -106,6 +143,16 @@ CompilerMessage GCCOutputParser::ParseLine(const std::string& line) {
     // came before, and is the one error
     static const std::regex buildToolPattern(R"(^(g?make|mingw32-make|ninja)(\[\d+\])?: )");
     if (std::regex_search(trimmedLine, buildToolPattern)) {
+        msg.message = trimmedLine;
+        return msg;
+    }
+
+    // Counts of what came before, not more of it: clang's "1 warning and 1
+    // error generated.", MSBuild's "0 Warning(s)" / "1 Error(s)"
+    static const std::regex summaryPattern(
+        R"(^(\d+ (warning|error)s?( and \d+ (warning|error)s?)? generated\.|\d+ (warning|error)\(s\)|build (failed|succeeded)\.?)$)",
+        std::regex::icase);
+    if (std::regex_match(trimmedLine, summaryPattern)) {
         msg.message = trimmedLine;
         return msg;
     }
@@ -204,12 +251,20 @@ CompilerMessage FreePascalOutputParser::ParseLine(const std::string& line) {
     
     std::smatch match;
     
+    // What fpc says once it has shown the errors - "There were 1 errors
+    // compiling module, stopping", "Compilation aborted", "...ppcx64 returned
+    // an error exitcode" - is not one more of them
+    static const std::regex summaryPattern(
+        R"((There were \d+ errors? compiling module, stopping|Compilation aborted|.* returned an error exitcode)\s*$)",
+        std::regex::icase);
+    const bool summary = std::regex_search(trimmedLine, summaryPattern);
+
     // Try primary pattern (with column)
     if (std::regex_match(trimmedLine, match, primaryPattern)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
-        msg.type = ParseMessageType(match[4].str());
+        msg.type = summary ? CompilerMessageType::Info : ParseMessageType(match[4].str());
         msg.message = match[5].str();
         return msg;
     }
@@ -219,8 +274,13 @@ CompilerMessage FreePascalOutputParser::ParseLine(const std::string& line) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = 0;
-        msg.type = ParseMessageType(match[3].str());
+        msg.type = summary ? CompilerMessageType::Info : ParseMessageType(match[3].str());
         msg.message = match[4].str();
+        return msg;
+    }
+
+    if (summary) {
+        msg.message = trimmedLine;
         return msg;
     }
     
@@ -289,7 +349,7 @@ GenericOutputParser::GenericOutputParser() {
     
     // Pattern 2: file(line,column): type: message (MSVC-style)
     commonPatterns.push_back(std::regex(
-        R"(^(.+)\((\d+),(\d+)\):\s*(error|warning):\s*(.+)$)",
+        R"(^(.+)\((\d+),(\d+)\):\s*(error|warning)(?:\s+[A-Za-z]+\d+)?:\s*(.+)$)",
         std::regex::icase
     ));
     
@@ -452,7 +512,17 @@ void UCBuildOutput::ProcessLine(const std::string& rawLine) {
     
     if (parser) {
         auto msg = parser->ParseLine(line);
-        
+
+        // MSBuild lists every error and warning again at the end of a build
+        // (and a header's error comes once for each file that includes it):
+        // the same message at the same place is counted and listed once
+        if ((msg.IsError() || msg.IsWarning()) && !msg.filePath.empty() && msg.line > 0) {
+            const std::string place = msg.filePath + '\x1f' + std::to_string(msg.line) + '\x1f' +
+                std::to_string(msg.column) + '\x1f' + std::to_string(static_cast<int>(msg.type)) + '\x1f' +
+                msg.code + '\x1f' + msg.message;
+            if (!seenPlaces.insert(place).second) return;
+        }
+
         if (!msg.message.empty() || msg.IsError() || msg.IsWarning()) {
             messages.push_back(msg);
             
@@ -484,6 +554,7 @@ void UCBuildOutput::ProcessOutput(const std::string& output) {
 
 void UCBuildOutput::Clear() {
     messages.clear();
+    seenPlaces.clear();
     rawOutput.clear();
     errorCount = 0;
     warningCount = 0;

@@ -189,8 +189,9 @@ bool UCGoPlugin::IsBuildInProgress() const { return buildInProgress; }
 CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     CompilerMessage msg; msg.type = CompilerMessageType::Info; msg.line = 0; msg.column = 0;
     
-    // Go error format: file.go:10:5: error message
-    static const std::regex errRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
+    // Go error format: file.go:10:5: error message. On Windows the path may
+    // start with a drive ("C:\src\main.go:10:5: ...")
+    static const std::regex errRe(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
     if (std::regex_search(line, m, errRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Error;
@@ -198,7 +199,7 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Without column: file.go:10: error message
-    static const std::regex errRe2(R"(^([^:]+\.go):(\d+):\s*(.+)$)");
+    static const std::regex errRe2(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):\s*(.+)$)");
     if (std::regex_search(line, m, errRe2)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]);
         msg.message = m[3]; msg.type = CompilerMessageType::Error;
@@ -212,7 +213,7 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // go vet output
-    static const std::regex vetRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
+    static const std::regex vetRe(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
     if (std::regex_search(line, m, vetRe)) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Warning;

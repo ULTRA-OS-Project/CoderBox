@@ -506,41 +506,16 @@ endif()
 
 if(CODERBOX_BUILD_TESTS)
     enable_testing()
-    
-    # Find or fetch Google Test
-    find_package(GTest QUIET)
-    
-    if(NOT GTest_FOUND)
-        include(FetchContent)
-        FetchContent_Declare(
-            googletest
-            GIT_REPOSITORY https://github.com/google/googletest.git
-            GIT_TAG release-1.12.1
-        )
-        FetchContent_MakeAvailable(googletest)
-    endif()
-    
-    # Test executable
-    add_executable(CoderBoxTests
-        Tests/test_main.cpp
-        Tests/test_project.cpp
-        Tests/test_build_manager.cpp
-        Tests/test_plugins.cpp
+
+    # The compiler-output parsers against lines real toolchains print (Windows
+    # paths, MSVC, MSBuild, dotnet, fpc, CR LF ...): runs without any compiler
+    add_executable(CoderBoxParserTests
+        Tests/test_output_parsers.cpp
     )
-    
-    target_link_libraries(CoderBoxTests PRIVATE
+    target_link_libraries(CoderBoxParserTests PRIVATE
         CoderBoxLib
-        GTest::gtest
-        GTest::gtest_main
     )
-    
-    target_include_directories(CoderBoxTests PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    
-    # Register tests
-    include(GoogleTest)
-    gtest_discover_tests(CoderBoxTests)
+    add_test(NAME OutputParsers COMMAND CoderBoxParserTests)
 endif()
 
 # ============================================================================

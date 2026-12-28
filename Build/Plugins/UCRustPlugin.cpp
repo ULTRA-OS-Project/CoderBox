@@ -22,6 +22,77 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+namespace {
+// The text of the first string value under `key` in a line of rustc's or
+// cargo's JSON (or of the first string in an array there), unescaped: a
+// Windows path comes as "src\\main.rs", a quote as \", a character as \u00e9
+bool JsonString(const std::string& json, const std::string& key, std::string& value) {
+    const std::string quotedKey = "\"" + key + "\"";
+    auto skipSpace = [&json](size_t i) {
+        while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+        return i;
+    };
+    for (size_t pos = json.find(quotedKey); pos != std::string::npos; pos = json.find(quotedKey, pos + 1)) {
+        size_t i = skipSpace(pos + quotedKey.size());
+        if (i >= json.size() || json[i] != ':') continue;
+        i = skipSpace(i + 1);
+        if (i < json.size() && json[i] == '[') i = skipSpace(i + 1);
+        if (i >= json.size() || json[i] != '"') continue;
+        value.clear();
+        for (++i; i < json.size() && json[i] != '"'; ++i) {
+            if (json[i] != '\\' || i + 1 >= json.size()) { value.push_back(json[i]); continue; }
+            const char e = json[++i];
+            switch (e) {
+                case 'n': value.push_back('\n'); break;
+                case 't': value.push_back('\t'); break;
+                case 'r': value.push_back('\r'); break;
+                case 'b': value.push_back('\b'); break;
+                case 'f': value.push_back('\f'); break;
+                case 'u': {
+                    auto hex = [&json](size_t at, unsigned& code) {
+                        if (at + 4 > json.size()) return false;
+                        code = 0;
+                        for (size_t k = at; k < at + 4; ++k) {
+                            const char c = json[k];
+                            code <<= 4;
+                            if (c >= '0' && c <= '9') code |= static_cast<unsigned>(c - '0');
+                            else if (c >= 'a' && c <= 'f') code |= static_cast<unsigned>(c - 'a' + 10);
+                            else if (c >= 'A' && c <= 'F') code |= static_cast<unsigned>(c - 'A' + 10);
+                            else return false;
+                        }
+                        return true;
+                    };
+                    unsigned code = 0;
+                    if (!hex(i + 1, code)) { value.push_back('u'); break; }
+                    i += 4;
+                    unsigned low = 0;
+                    if (code >= 0xD800 && code < 0xDC00 && i + 6 < json.size() && json[i + 1] == '\\' &&
+                        json[i + 2] == 'u' && hex(i + 3, low) && low >= 0xDC00 && low < 0xE000) {
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                        i += 6;
+                    }
+                    if (code < 0x80) value.push_back(static_cast<char>(code));
+                    else if (code < 0x800) { value.push_back(static_cast<char>(0xC0 | (code >> 6))); value.push_back(static_cast<char>(0x80 | (code & 0x3F))); }
+                    else if (code < 0x10000) { value.push_back(static_cast<char>(0xE0 | (code >> 12))); value.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F))); value.push_back(static_cast<char>(0x80 | (code & 0x3F))); }
+                    else { value.push_back(static_cast<char>(0xF0 | (code >> 18))); value.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F))); value.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F))); value.push_back(static_cast<char>(0x80 | (code & 0x3F))); }
+                    break;
+                }
+                default: value.push_back(e); break;   // \" \\ \/
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+// rustc's and cargo's count of the errors it has just shown ("aborting due
+// to 1 previous error", "could not compile `app` ... due to 1 previous
+// error"): not one more
+bool IsRustSummary(const std::string& message) {
+    return message.rfind("aborting due to", 0) == 0 || message.rfind("could not compile", 0) == 0;
+}
+} // namespace
+
 // ============================================================================
 // UTILITY IMPLEMENTATIONS
 // ============================================================================
@@ -256,6 +327,7 @@ CompilerMessage UCRustPlugin::ParseOutputLine(const std::string& line) {
     } else if (std::regex_search(line, m, std::regex(R"(^(error|warning|note|help): (.+)$)"))) {
         msg.message = m[2]; std::string lvl = m[1];
         msg.type = lvl == "error" ? CompilerMessageType::Error : lvl == "warning" ? CompilerMessageType::Warning : CompilerMessageType::Note;
+        if (IsRustSummary(msg.message)) msg.type = CompilerMessageType::Info;
     } else if (std::regex_search(line, m, std::regex(R"(^\s*--> (.+):(\d+):(\d+)$)"))) {
         msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]); msg.message = "";
     }
@@ -267,9 +339,10 @@ void UCRustPlugin::ParseJsonDiagnostic(const std::string& json, std::vector<Comp
     if (std::regex_search(json, m, std::regex(R"re("level"\s*:\s*"(\w+)")re"))) {
         std::string l = m[1]; msg.type = l == "error" ? CompilerMessageType::Error : l == "warning" ? CompilerMessageType::Warning : CompilerMessageType::Note;
     }
-    if (std::regex_search(json, m, std::regex(R"re("message"\s*:\s*"([^"]+)")re"))) msg.message = m[1];
+    JsonString(json, "message", msg.message);
+    if (IsRustSummary(msg.message)) return;
     if (std::regex_search(json, m, std::regex(R"re("code"\s*:\s*\{\s*"code"\s*:\s*"([^"]+)")re"))) msg.message = "[" + m[1].str() + "] " + msg.message;
-    if (std::regex_search(json, m, std::regex(R"re("file_name"\s*:\s*"([^"]+)")re"))) msg.filePath = m[1];
+    JsonString(json, "file_name", msg.filePath);
     if (std::regex_search(json, m, std::regex(R"("line_start"\s*:\s*(\d+))"))) msg.line = std::stoi(m[1]);
     if (std::regex_search(json, m, std::regex(R"("column_start"\s*:\s*(\d+))"))) msg.column = std::stoi(m[1]);
     if (!msg.message.empty()) msgs.push_back(msg);
@@ -280,7 +353,7 @@ CargoBuildArtifact UCRustPlugin::ParseArtifact(const std::string& json) {
     if (std::regex_search(json, m, std::regex(R"("package_id"\s*:\s*"([^"]+))"))) { a.packageName = m[1]; size_t sp = a.packageName.find(' '); if (sp != std::string::npos) a.packageName = a.packageName.substr(0, sp); }
     if (std::regex_search(json, m, std::regex(R"re("target"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)")re"))) a.targetName = m[1];
     if (std::regex_search(json, m, std::regex(R"re("kind"\s*:\s*\[\s*"([^"]+)"\s*\])re"))) a.targetKind = m[1];
-    if (std::regex_search(json, m, std::regex(R"re("filenames"\s*:\s*\[\s*"([^"]+)"\s*\])re"))) a.filePath = m[1];
+    JsonString(json, "filenames", a.filePath);   // the first: the program, or the library
     if (std::regex_search(json, m, std::regex(R"("fresh"\s*:\s*(true|false))"))) a.fresh = m[1] == "true";
     return a;
 }

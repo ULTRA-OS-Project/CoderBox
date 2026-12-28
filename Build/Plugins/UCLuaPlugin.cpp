@@ -446,8 +446,10 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     
     // Lua error format: lua: file.lua:10: message
     // Or: file.lua:10: message. The interpreter names itself as it was
-    // started ("/usr/bin/lua:", "luajit:")
-    static const std::regex luaErrorRegex(R"(^(?:\S*lua[^:\s]*:\s+)?([^:]+):(\d+):\s*(.+)$)");
+    // started ("/usr/bin/lua:", "luajit:", "C:\Program Files\Lua\lua.exe:"),
+    // and on Windows the file's path may start with a drive ("C:\src\a.lua:10:")
+    static const std::regex luaErrorRegex(
+        R"(^(?:(?:[A-Za-z]:)?[^:]*?[Ll]ua[^:\\/]*:\s+)?((?:[A-Za-z]:)?[^:]+):(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, luaErrorRegex)) {
@@ -476,7 +478,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Teal error format: file.tl:10:5: error message
-    static const std::regex tealErrorRegex(R"(^([^:]+):(\d+):(\d+):\s*(.+)$)");
+    static const std::regex tealErrorRegex(R"(^((?:[A-Za-z]:)?[^:]+):(\d+):(\d+):\s*(.+)$)");
     if (std::regex_search(line, match, tealErrorRegex)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
@@ -494,7 +496,7 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Traceback entry: [C]: in function 'xxx' or file.lua:10: in function 'xxx'
-    static const std::regex traceRegex(R"(^\s*([^:]+):(\d+):\s*in\s+(.+)$)");
+    static const std::regex traceRegex(R"(^\s*((?:[A-Za-z]:)?[^:]+):(\d+):\s*in\s+(.+)$)");
     if (std::regex_search(line, match, traceRegex)) {
         msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
