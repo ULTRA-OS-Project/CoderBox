@@ -66,8 +66,10 @@ struct JavaPluginConfig {
     std::string jdepsPath;              // Path to jdeps
     
     // Compilation options
-    JavaVersion sourceVersion = JavaVersion::Java21;    // -source
-    JavaVersion targetVersion = JavaVersion::Java21;    // -target
+    // -source / -target; Unknown: the JDK's own (a newer one than the JDK
+    // has, javac refuses: "invalid source release")
+    JavaVersion sourceVersion = JavaVersion::Unknown;
+    JavaVersion targetVersion = JavaVersion::Unknown;
     bool enablePreview = false;         // --enable-preview
     std::string encoding = "UTF-8";     // -encoding
     

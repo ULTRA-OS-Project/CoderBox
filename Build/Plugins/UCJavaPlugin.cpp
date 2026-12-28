@@ -48,7 +48,7 @@ JavaPluginConfig JavaPluginConfig::Default() {
         config.javacPath = "javac"; config.javaPath = "java"; config.jarPath = "jar";
         config.javadocPath = "javadoc"; config.jdepsPath = "jdeps";
     }
-    config.sourceVersion = JavaVersion::Java21; config.targetVersion = JavaVersion::Java21;
+    config.sourceVersion = JavaVersion::Unknown; config.targetVersion = JavaVersion::Unknown;   // the JDK's own
     config.encoding = "UTF-8"; config.debugInfo = true; config.showAllWarnings = true;
     return config;
 }
@@ -326,8 +326,14 @@ CompilerMessage UCJavaPlugin::ParseOutputLine(const std::string& line) {
 std::vector<std::string> UCJavaPlugin::GenerateCommandLine(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
     std::vector<std::string> args; args.push_back(GetJavacExecutable());
     
-    args.push_back("-source"); args.push_back(JavaVersionToSourceString(pluginConfig.sourceVersion));
-    args.push_back("-target"); args.push_back(JavaVersionToSourceString(pluginConfig.targetVersion));
+    // A language level only when one is set: the JDK's own otherwise, so
+    // that any JDK builds (a fixed 21 stopped every JDK 17 build)
+    if (pluginConfig.sourceVersion != JavaVersion::Unknown) {
+        args.push_back("-source"); args.push_back(JavaVersionToSourceString(pluginConfig.sourceVersion));
+    }
+    if (pluginConfig.targetVersion != JavaVersion::Unknown) {
+        args.push_back("-target"); args.push_back(JavaVersionToSourceString(pluginConfig.targetVersion));
+    }
     
     if (pluginConfig.enablePreview) args.push_back("--enable-preview");
     if (!pluginConfig.encoding.empty()) { args.push_back("-encoding"); args.push_back(pluginConfig.encoding); }
