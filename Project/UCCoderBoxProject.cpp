@@ -568,7 +568,7 @@ void UCCoderBoxProject::RemoveConfiguration(int index) {
         configurations.erase(configurations.begin() + index);
         
         if (activeConfigurationIndex >= static_cast<int>(configurations.size())) {
-            activeConfigurationIndex = std::max(0, static_cast<int>(configurations.size()) - 1);
+            activeConfigurationIndex = (std::max)(0, static_cast<int>(configurations.size()) - 1);
         }
         isModified = true;
     }

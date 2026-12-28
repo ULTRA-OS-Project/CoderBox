@@ -61,21 +61,21 @@ jobs:
 
       - name: Configure
         shell: bash
-        run: cmake -S . -B build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee configure.log; exit ${PIPESTATUS[0]}
+        run: cmake -S . -B cmake-build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee configure.log; exit ${PIPESTATUS[0]}
 
       - name: Build
         shell: bash
-        run: cmake --build build --config Debug --parallel 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+        run: cmake --build cmake-build --config Debug --parallel 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
 
       - name: Output parsers
         shell: bash
-        run: ctest --test-dir build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+        run: ctest --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
       - name: Real toolchains
         shell: bash
         env:
           CODERBOX_REQUIRE_TOOLCHAINS: ${{ matrix.require }}
-        run: ctest --test-dir build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+        run: ctest --test-dir cmake-build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
 
       - name: Report the failure
         if: failure()
@@ -117,7 +117,7 @@ jobs:
       - name: Configure
         run: |
           set -o pipefail
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+          cmake -S . -B cmake-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCODERBOX_BUILD_TESTS=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
@@ -127,11 +127,11 @@ jobs:
         run: |
           ccache --zero-stats
           set -o pipefail
-          cmake --build build --target CoderBox CoderBoxParserTests 2>&1 | tee build.log
+          cmake --build cmake-build --target CoderBox CoderBoxParserTests 2>&1 | tee build.log
           ccache --show-stats
 
       - name: Output parsers
-        run: ctest --test-dir build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+        run: ctest --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
       - name: Report the failure
         if: failure()

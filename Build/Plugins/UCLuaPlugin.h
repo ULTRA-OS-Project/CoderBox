@@ -13,6 +13,9 @@
 #include <thread>
 #include <map>
 #include <functional>
+#ifndef _WIN32
+#include <sys/types.h>   // pid_t
+#endif
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -196,7 +199,11 @@ public:
     // Pipe communication (Unix)
     int inputFd = -1;
     int outputFd = -1;
+#ifdef _WIN32
+    int pid = 0;   // POSIX only (Visual C++ has no pid_t)
+#else
     pid_t pid = 0;
+#endif
     std::thread readerThread;
 };
 

@@ -11,6 +11,9 @@
 #include <vector>
 #include <memory>
 #include <thread>
+#ifndef _WIN32
+#include <sys/types.h>   // pid_t
+#endif
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -233,7 +236,11 @@ private:
     std::unique_ptr<FreePascalOutputParser> outputParser;
     
     std::thread buildThread;
+#ifdef _WIN32
+    int currentProcessId = 0;   // POSIX only (Visual C++ has no pid_t)
+#else
     pid_t currentProcessId = 0;
+#endif
     
     // Callbacks for async build
     std::function<void(const BuildResult&)> asyncOnComplete;
