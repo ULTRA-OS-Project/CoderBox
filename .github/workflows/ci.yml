@@ -92,8 +92,10 @@ jobs:
           submodules: true
 
       # What UltraCanvas requires on Linux (its CMakeLists' REQUIRED
-      # packages; UltraNet's libcurl and OpenSSL). The rest is optional and
-      # left out: what CoderBox builds against is the same.
+      # packages; UltraNet's libcurl and OpenSSL, and libpsl for the curl it
+      # builds when the system's lacks WebSockets - curl's CMake requires
+      # it). The rest is optional and left out: what CoderBox builds
+      # against is the same.
       - name: Install UltraCanvas's libraries
         run: |
           sudo apt-get update
@@ -102,7 +104,7 @@ jobs:
             libcairo2-dev libpango1.0-dev libharfbuzz-dev libglib2.0-dev \
             libfreetype6-dev libfontconfig1-dev libtinyxml2-dev libvips-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxext-dev \
-            libgl1-mesa-dev libgtk-3-dev libcurl4-openssl-dev libssl-dev
+            libgl1-mesa-dev libgtk-3-dev libcurl4-openssl-dev libpsl-dev libssl-dev
 
       - name: Restore the compiler cache
         uses: actions/cache@v5
