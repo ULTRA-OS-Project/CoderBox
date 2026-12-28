@@ -58,18 +58,27 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Configure
-        run: cmake -S . -B build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+        shell: bash
+        run: cmake -S . -B build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee configure.log; exit ${PIPESTATUS[0]}
 
       - name: Build
-        run: cmake --build build --config Debug --parallel
+        shell: bash
+        run: cmake --build build --config Debug --parallel 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
 
       - name: Output parsers
-        run: ctest --test-dir build -C Debug -R OutputParsers --output-on-failure
+        shell: bash
+        run: ctest --test-dir build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
       - name: Real toolchains
+        shell: bash
         env:
           CODERBOX_REQUIRE_TOOLCHAINS: ${{ matrix.require }}
-        run: ctest --test-dir build -C Debug -R Toolchains --output-on-failure
+        run: ctest --test-dir build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+
+      - name: Report the failure
+        if: failure()
+        shell: bash
+        run: bash .github/report-failure.sh configure.log build.log parsers.log toolchains.log
 
   app:
     name: CoderBox (Linux)
@@ -104,17 +113,24 @@ jobs:
       # vectorizer, Matrix encryption, the WebAssembly host), which CoderBox
       # does not use and which would download and build Rust crates
       - name: Configure
-        run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-          -DCODERBOX_BUILD_TESTS=ON
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF
+        run: |
+          set -o pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCODERBOX_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
+            2>&1 | tee configure.log
 
       - name: Build
         run: |
           ccache --zero-stats
-          cmake --build build --target CoderBox CoderBoxParserTests
+          set -o pipefail
+          cmake --build build --target CoderBox CoderBoxParserTests 2>&1 | tee build.log
           ccache --show-stats
 
       - name: Output parsers
-        run: ctest --test-dir build -R OutputParsers --output-on-failure
+        run: ctest --test-dir build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      - name: Report the failure
+        if: failure()
+        run: bash .github/report-failure.sh configure.log build.log parsers.log
