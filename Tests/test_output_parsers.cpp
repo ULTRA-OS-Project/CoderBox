@@ -278,6 +278,18 @@ int main() {
         report(run.started && run.exitCode == 0 && run.output == expectedOutput && run.error == "oops\nlast\n",
                "output <" + run.output + "> error <" + run.error + "> exit code " + std::to_string(run.exitCode));
     }
+    std::cout << "== A line in the console's code page (cl, MSBuild, Free Pascal)\n";
+    {
+#ifdef _WIN32
+        // cmd writes what it echoes into a pipe in the console's code page,
+        // the OEM one: "\xC3\xA9" (é) is 0x82 in 437, which the ANSI code page
+        // (1252) reads as a low quotation mark
+        const ProgramRun run = RunProgram({"cmd", "/d", "/c", "echo", "dir", "\xC3\xA9"});
+#else
+        const ProgramRun run = RunProgram({"sh", "-c", "echo 'dir \xC3\xA9'"});
+#endif
+        report(run.started && run.exitCode == 0 && run.output == "dir \xC3\xA9\n", "read <" + run.output + ">");
+    }
     std::cout << "== A time limit\n";
     {
         RunOptions limited;
@@ -363,6 +375,34 @@ int main() {
                    std::to_string(run.exitCode) + (std::filesystem::exists(PathFromUtf8(folder + "/" + file), error) ? "" : " (no file)"));
         std::filesystem::remove_all(PathFromUtf8(folder).parent_path(), error);
     }
+#ifdef _WIN32
+    std::cout << "== A line's code page: the one its program was given the letters in\n";
+    {
+        // `type` prints a file's bytes as they are: a file named with "é"
+        // holding a path in the OEM code page (cl, MSBuild, Free Pascal) and
+        // one holding it in the ANSI one (gcc, lua). The OEM file's second
+        // line has no letter of the command line: the program's code page,
+        // as the first line showed it, stays.
+        if ((GetOEMCP() == 437 || GetOEMCP() == 850) && GetACP() == 1252) {
+            const std::filesystem::path folder = std::filesystem::temp_directory_path() / "CoderBox code page test";
+            std::error_code error;
+            std::filesystem::create_directories(folder, error);
+            const std::string oemFile = "oem \xC3\xA9.txt";
+            const std::string ansiFile = "ansi \xC3\xA9.txt";
+            { std::ofstream(folder / PathFromUtf8(oemFile), std::ios::binary) << "C:\\src dir \x82\\bad.cpp(3)\r\nk\x81" "che\r\n"; }
+            { std::ofstream(folder / PathFromUtf8(ansiFile), std::ios::binary) << "C:\\src dir \xE9\\bad.c:3\r\n"; }
+            RunOptions there;
+            there.workDir = PathToUtf8(folder);
+            const ProgramRun oem = RunProgram({"cmd", "/d", "/c", "type", oemFile}, there);
+            report(oem.output == "C:\\src dir \xC3\xA9\\bad.cpp(3)\nk\xC3\xBC" "che\n", "OEM: <" + oem.output + ">");
+            const ProgramRun ansi = RunProgram({"cmd", "/d", "/c", "type", ansiFile}, there);
+            report(ansi.output == "C:\\src dir \xC3\xA9\\bad.c:3\n", "ANSI: <" + ansi.output + ">");
+            std::filesystem::remove_all(folder, error);
+        } else {
+            std::cout << "  skipped: code pages " << GetACP() << " / " << GetOEMCP() << ", not 1252 / 437 or 850\n";
+        }
+    }
+#endif
     std::cout << (failures ? "FAILURES: " + std::to_string(failures) : std::string("all passed")) << "\n";
     return failures ? 1 : 0;
 }

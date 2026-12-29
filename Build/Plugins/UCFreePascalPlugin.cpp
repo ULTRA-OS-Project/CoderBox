@@ -549,9 +549,11 @@ std::vector<std::string> UCFreePascalPlugin::BuildCompileArgs(
         args.push_back("-FU" + config.outputDirectory);  // Units output dir
     }
     
-    // Output filename
+    // Output filename: the one GetOutputPath() names, extension and all, so
+    // the file run is the file written - fpc took "-ohello" as it is, and
+    // on Windows the run looked for hello.exe
     if (!config.outputName.empty()) {
-        args.push_back("-o" + config.outputName);
+        args.push_back("-o" + PathToUtf8(PathFromUtf8(config.GetOutputPath()).filename()));
     }
     
     // Additional compiler flags

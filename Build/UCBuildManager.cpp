@@ -113,29 +113,77 @@ std::string Utf8FromWide(const std::wstring& wide) {
 }
 #endif
 
-// A line a program printed, as UTF-8. On Windows a line that is not UTF-8 is
-// in the ANSI code page, which Windows programs (MinGW's gcc, Free Pascal,
-// ...) write a path in: "C:\Users\José\a.c" arrives as "Jos\xE9", which
-// matched no file the Errors tab could open
-std::string ProgramTextToUtf8(const std::string& line) {
 #ifdef _WIN32
-    if (IsUtf8(line)) return line;
-    const int size = MultiByteToWideChar(CP_ACP, 0, line.data(), static_cast<int>(line.size()), NULL, 0);
-    if (size <= 0) return line;
+std::wstring WideFromCodePage(const std::string& text, UINT codePage) {
+    const int size = MultiByteToWideChar(codePage, 0, text.data(), static_cast<int>(text.size()), NULL, 0);
+    if (size <= 0) return {};
     std::wstring wide(static_cast<size_t>(size), L'\0');
-    MultiByteToWideChar(CP_ACP, 0, line.data(), static_cast<int>(line.size()), wide.data(), size);
-    return Utf8FromWide(wide);
-#else
-    return line;
-#endif
+    MultiByteToWideChar(codePage, 0, text.data(), static_cast<int>(text.size()), wide.data(), size);
+    return wide;
 }
+#endif
+
+// The lines one program prints, as UTF-8. A line that is UTF-8 stays as it
+// is. On Windows one that is not is in one of two code pages, by program:
+// the ANSI code page (MinGW's gcc, javac, lua: what their C library writes)
+// or the console's, the OEM one (cl, link, MSBuild, Free Pascal). The same
+// path reads differently in each - "José" is "Jos\xE9" in 1252, "Jos\x82"
+// in 437 - and a compiler prints the paths it was given: the reading that
+// has the non-ASCII letters of the program's command line and folder wins,
+// and stays for the lines with none of them. With nothing to go by, ANSI.
+// Read as ANSI, cl's "src dir é\bad.cpp" was "src dir ‚\bad.cpp", a file
+// the Errors tab could not open.
+class ProgramText {
+public:
+    ProgramText() = default;
+#ifdef _WIN32
+    // what the program was given: its command line and its folder
+    explicit ProgramText(const std::wstring& given) {
+        for (wchar_t c : given) {
+            if (c > 0x7F && knownLetters.find(c) == std::wstring::npos) knownLetters += c;
+        }
+    }
+#endif
+
+    std::string ToUtf8(const std::string& line) {
+#ifdef _WIN32
+        if (IsUtf8(line)) return line;
+        const std::wstring ansi = WideFromCodePage(line, CP_ACP);
+        if (knownLetters.empty() || GetACP() == GetOEMCP()) return ansi.empty() ? line : Utf8FromWide(ansi);
+        const std::wstring oem = WideFromCodePage(line, CP_OEMCP);
+        const size_t inAnsi = Known(ansi);
+        const size_t inOem = Known(oem);
+        if (inOem > inAnsi) chosen = CP_OEMCP;
+        else if (inAnsi > inOem) chosen = CP_ACP;
+        const std::wstring& wide = chosen == CP_OEMCP ? oem : ansi;
+        return wide.empty() ? line : Utf8FromWide(wide);
+#else
+        return line;
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    size_t Known(const std::wstring& text) const {
+        size_t count = 0;
+        for (wchar_t c : text) {
+            if (c > 0x7F && knownLetters.find(c) != std::wstring::npos) ++count;
+        }
+        return count;
+    }
+
+    std::wstring knownLetters;
+    UINT chosen = CP_ACP;
+#endif
+};
 
 // A stream's lines out of the pieces a pipe gives: each one handed over
 // without its line end as soon as it is whole, however the reads split it;
 // Finish() the last one, ended by the pipe instead of a newline
 class LineSplitter {
 public:
-    explicit LineSplitter(std::function<void(const std::string&)> emit) : emit(std::move(emit)) {}
+    LineSplitter(std::function<void(const std::string&)> emit, ProgramText& text)
+        : emit(std::move(emit)), text(text) {}
 
     void Feed(const char* data, size_t size) {
         pending.append(data, size);
@@ -156,10 +204,11 @@ public:
 private:
     void Emit(std::string line) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (emit) emit(ProgramTextToUtf8(line));
+        if (emit) emit(text.ToUtf8(line));
     }
 
     std::function<void(const std::string&)> emit;
+    ProgramText& text;   // the program's, for both its streams
     std::string pending;
 };
 } // namespace
@@ -1239,6 +1288,17 @@ int StartAndRead(const std::string& command, const std::vector<std::string>& arg
     }
     std::wstring wideCommandLine = WideFromUtf8(cmdLine);   // CreateProcessW may write to it
     const std::wstring wideWorkDir = WideFromUtf8(workDir);
+    // The paths the program can print back: its command line and its folder
+    // (this process's, when it is given none)
+    std::wstring folder = wideWorkDir;
+    if (folder.empty()) {
+        const DWORD length = GetCurrentDirectoryW(0, NULL);
+        if (length > 0) {
+            folder.resize(length);
+            folder.resize(GetCurrentDirectoryW(length, folder.data()));
+        }
+    }
+    ProgramText text(wideCommandLine + L"\n" + folder);
     
     SECURITY_ATTRIBUTES saAttr;
     saAttr.nLength = sizeof(SECURITY_ATTRIBUTES);
@@ -1315,8 +1375,8 @@ int StartAndRead(const std::string& command, const std::vector<std::string>& arg
     // waited for room that only came once its normal output had ended - which
     // was never. The error output goes to outputCallback when there is no
     // errorCallback; the two are never called at once.
-    LineSplitter outputLines(outputCallback);
-    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback);
+    LineSplitter outputLines(outputCallback, text);
+    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback, text);
     ReadPipesTogether(
         hStdOutRead, hStdErrRead,
         [&](const char* data, size_t size) { outputLines.Feed(data, size); },
@@ -1620,8 +1680,9 @@ int StartAndRead(const std::string& command, const std::vector<std::string>& arg
     // Both pipes at once, a line at a time: each one whole however the reads
     // split it, the last one too when no newline ends it. The error output
     // goes to outputCallback when there is no errorCallback.
-    LineSplitter outputLines(outputCallback);
-    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback);
+    ProgramText text;   // UTF-8 as it comes
+    LineSplitter outputLines(outputCallback, text);
+    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback, text);
     ReadPipesUntilClosed(
         pipeOut[0], pipeErr[0],
         [&](const char* data, size_t size) { outputLines.Feed(data, size); },
