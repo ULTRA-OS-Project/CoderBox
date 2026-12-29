@@ -267,15 +267,16 @@ int main() {
     std::cout << "== Lines whole however the pipe splits them, the last one without a newline\n";
     {
 #ifdef _WIN32
-        // <nul set /p writes without a line end
-        const ProgramRun run = RunProgram({"cmd", "/d", "/c", "echo first& echo oops>&2& <nul set /p =last>&2"});
+        // <nul set /p writes without a line end (and sets error level 1 on
+        // Windows, with nothing to read: the exit 0 after it)
+        const ProgramRun run = RunProgram({"cmd", "/d", "/c", "echo first& echo oops>&2& <nul set /p =last>&2& exit 0"});
         const std::string expectedOutput = "first\n";
 #else
         const ProgramRun run = RunProgram({"sh", "-c", "printf 'fi'; sleep 0.2; printf 'rst\\r\\n'; echo oops >&2; printf 'la' >&2; sleep 0.2; printf 'st' >&2"});
         const std::string expectedOutput = "first\n";
 #endif
         report(run.started && run.exitCode == 0 && run.output == expectedOutput && run.error == "oops\nlast\n",
-               "output <" + run.output + "> error <" + run.error + ">");
+               "output <" + run.output + "> error <" + run.error + "> exit code " + std::to_string(run.exitCode));
     }
     std::cout << "== A time limit\n";
     {
