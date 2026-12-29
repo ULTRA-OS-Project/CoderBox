@@ -9,9 +9,10 @@
 #   the build manager reads it. CODERBOX_REQUIRE_TOOLCHAINS names the ones a
 #   runner must have: one missing fails the job instead of being skipped.
 #
-# app: CoderBox itself on Linux, with the UltraCanvas submodule (its Windows
-#   build is MinGW / Clang through MSYS2, as UltraCanvas's own CI builds it,
-#   which Visual C++ cannot build).
+# app: CoderBox itself, with the UltraCanvas submodule - on Linux, and on
+#   Windows as it is built there: MinGW GCC through MSYS2 (UCRT64), which
+#   Visual C++ cannot build. The Windows job also runs both test programs as
+#   MinGW builds them, the gcc case with MinGW's own g++.
 name: CI
 
 on:
@@ -42,7 +43,7 @@ jobs:
             require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
           - name: Windows, Visual C++
             os: windows-2022
-            require: msvc,cmake,python,java,go,rust,csharp
+            require: msvc,cmake,python,java,go,rust,csharp,lua,freepascal
     steps:
       # No submodule: the build code needs nothing of UltraCanvas
       - uses: actions/checkout@v5
@@ -53,11 +54,82 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler
 
-      # cl, link and the Windows SDK on the PATH, as a Visual Studio
-      # developer prompt has them (the "msvc" case runs cl itself)
+      # Lua from the MSYS2 the runner comes with (UCRT64's build: MINGW64 has
+      # none any more), copied with the DLLs it needs into a folder of its
+      # own - MSYS2's bin folder on the PATH would put its other programs
+      # before the runner's. Free Pascal from Chocolatey, left off the PATH:
+      # CoderBox finds it where the installers put it (C:\tools\freepascal,
+      # C:\FPC\<version>), and the test checks that it does.
+      - name: Install Lua (Windows)
+        if: runner.os == 'Windows'
+        shell: C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: 1
+        run: |
+          for attempt in 1 2 3; do
+            pacman --noconfirm -Sy --needed mingw-w64-ucrt-x86_64-lua && break
+            [ $attempt = 3 ] && exit 1; sleep $((attempt * 20))
+          done
+          dir="$(cygpath -u "$RUNNER_TEMP")/lua"
+          mkdir -p "$dir"
+          for exe in lua luac; do
+            cp "/ucrt64/bin/$exe.exe" "$dir/"
+            ldd "/ucrt64/bin/$exe.exe" | awk '$3 ~ /^\/ucrt64\// {print $3}' | xargs -r cp -u -t "$dir/"
+          done
+          ls "$dir"
+          "$dir/lua.exe" -v
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+
+      - name: Install Free Pascal (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install freepascal -y --no-progress
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw "choco install freepascal failed ($LASTEXITCODE)" }
+            Start-Sleep -Seconds (20 * $attempt)
+          }
+          $found = Get-ChildItem -Path C:\tools, C:\FPC -Recurse -Filter fpc.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+          if (-not $found) {
+            $elsewhere = Get-ChildItem -Path C:\ -Recurse -Depth 6 -Filter fpc.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Write-Host "::error::fpc.exe is in none of the folders CoderBox looks in; it is at: $($elsewhere -join ', ')"
+            exit 1
+          }
+          $found
+
+      # cl, link and the Windows SDK in the environment, as a Visual Studio
+      # developer prompt has them (the "msvc" case runs cl itself): what
+      # vcvars64.bat changes, handed to the later steps. Done here rather than
+      # by an action, whose Node.js version GitHub retires.
       - name: Visual C++ on the PATH (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          # A script of its own: no quoting of a path with spaces through cmd
+          $script = Join-Path $env:RUNNER_TEMP 'vcvars-environment.cmd'
+          Set-Content -LiteralPath $script -Encoding ascii -Value "@call `"$vcvars`" >nul || exit /b 1`r`n@set"
+          $lines = & cmd.exe /d /c $script
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed ($LASTEXITCODE)" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $changed = 0
+          foreach ($line in $lines) {
+            $eq = $line.IndexOf('=')
+            if ($eq -le 0) { continue }
+            $name = $line.Substring(0, $eq)
+            $value = $line.Substring($eq + 1)
+            if ($before[$name] -cne $value) {
+              Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "$name=$value"
+              $changed++
+            }
+          }
+          "$changed variables from $vcvars"
 
       - name: Configure
         shell: bash
@@ -147,3 +219,94 @@ jobs:
       - name: Report the failure
         if: failure()
         run: bash .github/report-failure.sh configure.log build.log parsers.log
+
+  app-windows:
+    name: CoderBox (Windows, MSYS2 UCRT64)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # What UltraCanvas requires on Windows (the packages its own CI's MSYS2
+      # job installs that the CoderBox build reaches), MinGW GCC, and git for
+      # CoderBox's fetched fmt. MSYS2's shell has a PATH of its own: nothing
+      # of the runner's (its Visual C++, Git, Python) is in it.
+      - name: Setup MSYS2 and install UltraCanvas's libraries
+        uses: msys2/setup-msys2@v2
+        timeout-minutes: 30
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-cairo
+            mingw-w64-ucrt-x86_64-pango
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-tinyxml2
+            mingw-w64-ucrt-x86_64-libiconv
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-libvips
+            mingw-w64-ucrt-x86_64-curl-winssl
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-app-windows-ucrt64-${{ github.sha }}
+          restore-keys: ccache-app-windows-ucrt64-
+
+      # Off as on Linux: the parts built with cargo or wasmtime
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S . -B cmake-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCODERBOX_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
+            2>&1 | tee configure.log
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          set -o pipefail
+          cmake --build cmake-build --target CoderBox CoderBoxParserTests CoderBoxToolchainTests 2>&1 | tee build.log
+          ccache --show-stats
+
+      - name: Output parsers
+        run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      # The compilers MSYS2's PATH has: MinGW's g++ (the gcc case, with the
+      # paths it prints in the ANSI code page) and its cmake (the cmake case)
+      - name: Real toolchains
+        env:
+          CODERBOX_REQUIRE_TOOLCHAINS: gcc,cmake
+        run: ctest --no-tests=error --test-dir cmake-build -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+
+      # The program starts: every DLL it links is found, its static
+      # initialisation runs (--version prints and exits before a window)
+      - name: CoderBox starts
+        run: |
+          set -o pipefail
+          exe=$(find cmake-build -name CoderBox.exe -print -quit)
+          [ -n "$exe" ] || { echo "::error::no CoderBox.exe in cmake-build"; exit 1; }
+          echo "$exe"
+          timeout 60 "$exe" --version 2>&1 | tee start.log
+
+      - name: Report the failure
+        if: failure()
+        run: bash .github/report-failure.sh configure.log build.log parsers.log toolchains.log start.log

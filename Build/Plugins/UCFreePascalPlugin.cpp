@@ -226,6 +226,50 @@ bool UCFreePascalPlugin::DetectInstallation() {
         }
     }
     
+#ifdef _WIN32
+    // Where the installers put it: a folder per version, then one per target
+    // - "C:\FPC\3.2.2\bin\i386-win32" (Free Pascal's),
+    // "C:\lazarus\fpc\3.2.2\bin\x86_64-win64" (Lazarus's),
+    // "C:\tools\freepascal\bin\i386-win32" (Chocolatey's). The newest version
+    // first, a 64-bit compiler before a 32-bit one.
+    {
+        namespace fs = std::filesystem;
+        std::vector<fs::path> binFolders;
+        auto targetsIn = [&binFolders](const fs::path& bin) {
+            std::error_code ec;
+            std::vector<fs::path> targets;
+            for (fs::directory_iterator it(bin, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code typeError;
+                if (it->is_directory(typeError)) targets.push_back(it->path());
+            }
+            std::sort(targets.begin(), targets.end(), [](const fs::path& a, const fs::path& b) {
+                const bool a64 = PathToUtf8(a.filename()).find("64") != std::string::npos;
+                const bool b64 = PathToUtf8(b.filename()).find("64") != std::string::npos;
+                return a64 != b64 ? a64 : a < b;
+            });
+            binFolders.insert(binFolders.end(), targets.begin(), targets.end());
+        };
+        for (const char* root : {"C:\\FPC", "C:\\lazarus\\fpc"}) {
+            std::error_code ec;
+            std::vector<fs::path> versions;
+            for (fs::directory_iterator it(fs::path(root), ec), end; !ec && it != end; it.increment(ec)) {
+                versions.push_back(it->path());
+            }
+            std::sort(versions.rbegin(), versions.rend());
+            for (const auto& version : versions) targetsIn(version / "bin");
+        }
+        targetsIn(fs::path("C:\\tools\\freepascal\\bin"));
+        for (const auto& folder : binFolders) {
+            std::error_code ec;
+            const fs::path fpc = folder / "fpc.exe";
+            if (fs::is_regular_file(fpc, ec)) {
+                pluginConfig.fpcPath = PathToUtf8(fpc);
+                return true;
+            }
+        }
+    }
+#endif
+
     // Try version-specific paths on Linux
 #ifndef _WIN32
     // Check /usr/lib/fpc/<version>/fpc
