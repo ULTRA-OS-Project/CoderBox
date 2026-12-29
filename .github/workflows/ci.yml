@@ -13,8 +13,7 @@
 #   Windows as it is built there, through MSYS2 (which Visual C++ cannot
 #   build): with Clang (CLANG64), as UltraCanvas's own CI builds it, since
 #   MSYS2's GCC (16) does not build UltraCanvas yet. The Windows job also runs
-#   both test programs as MSYS2 builds them, and the gcc case with MinGW's
-#   own g++ (UCRT64's).
+#   both test programs as MSYS2 builds them.
 name: CI
 
 on:
@@ -238,8 +237,8 @@ jobs:
           submodules: true
 
       # What UltraCanvas requires on Windows (the packages its own CI's MSYS2
-      # job installs that the CoderBox build reaches, fmt among them), git
-      # for anything a CMakeLists fetches, and UCRT64's GCC for the gcc case. MSYS2's shell has a
+      # job installs that the CoderBox build reaches, fmt among them), and git
+      # for anything a CMakeLists fetches. MSYS2's shell has a
       # PATH of its own: nothing of the runner's (its Visual C++, Git,
       # Python) is in it.
       - name: Setup MSYS2 and install UltraCanvas's libraries
@@ -266,7 +265,6 @@ jobs:
             mingw-w64-clang-x86_64-libvips
             mingw-w64-clang-x86_64-curl-winssl
             mingw-w64-clang-x86_64-fmt
-            mingw-w64-ucrt-x86_64-gcc
 
       - name: Restore the compiler cache
         uses: actions/cache@v5
@@ -295,15 +293,20 @@ jobs:
       - name: Output parsers
         run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
-      # MinGW's g++ (UCRT64's, first on the PATH here: the gcc case, with the
-      # paths it prints in the ANSI code page) and MSYS2's cmake
+      # MSYS2's cmake, and what the plugins find on the runner by themselves
+      # (Java, Rust, .NET). Not the gcc case: MSYS2's GCC 16 compiles in the
+      # test's folder named with "é", but its ld cannot create the program
+      # there ("cannot open output file"), where the runner's older MinGW,
+      # started the same way, does both - the Windows tests job runs the gcc
+      # case with that one.
       - name: Real toolchains
         env:
-          CODERBOX_REQUIRE_TOOLCHAINS: gcc,cmake
+          CODERBOX_REQUIRE_TOOLCHAINS: cmake
         run: |
-          export PATH="/ucrt64/bin:$PATH"
-          command -v g++ cmake
-          ctest --no-tests=error --test-dir cmake-build -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+          set -o pipefail
+          exe=$(find cmake-build -name CoderBoxToolchainTests.exe -print -quit)
+          [ -n "$exe" ] || { echo "::error::no CoderBoxToolchainTests.exe in cmake-build"; exit 1; }
+          "$exe" cmake python java go rust csharp fortran lua freepascal msvc 2>&1 | tee toolchains.log
 
       # The program starts: every DLL it links is found, its static
       # initialisation runs (--version prints and exits before a window)
