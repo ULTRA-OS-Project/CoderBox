@@ -507,7 +507,6 @@ private:
     std::map<std::string, std::string> environmentVariables;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     std::atomic<bool> debugServerRunning{false};
     std::atomic<bool> replRunning{false};
     
@@ -515,10 +514,8 @@ private:
     std::thread debugThread;
     std::thread replThread;
     
-    // Process handles (platform-specific)
-    void* currentProcess = nullptr;
-    void* debugProcess = nullptr;
-    void* replProcess = nullptr;
+    ProcessStopper debugStopper;   // ends the debug server
+    void* replProcess = nullptr;   // the REPL is not written yet: never set
     
     // Cached data
     bool installationDetected = false;

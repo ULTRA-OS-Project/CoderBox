@@ -5,6 +5,9 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCGDBProcess.h"
+#include "../../Build/UCProcess.h"
+#include "../../Build/UCPathUtf8.h"
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <cstring>
@@ -58,13 +61,15 @@ bool UCGDBProcess::Start(const std::string& gdbPath, const std::vector<std::stri
     SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(stderrRead, HANDLE_FLAG_INHERIT, 0);
     
-    // Build command line
-    std::string cmdLine = "\"" + gdbPath + "\" --interpreter=mi";
-    for (const auto& arg : args) {
-        cmdLine += " " + arg;
-    }
+    // The command line: each argument quoted as Windows splits it again (an
+    // argument with a space stayed one), as UTF-16 for CreateProcessW, which
+    // keeps a gdb under "C:\Users\José" (CreateProcessA read the UTF-8 bytes
+    // in the ANSI code page)
+    std::vector<std::string> commandLine = {gdbPath, "--interpreter=mi"};
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    std::wstring cmdLine = WideFromUtf8(WindowsCommandLine(commandLine));
     
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -74,7 +79,7 @@ bool UCGDBProcess::Start(const std::string& gdbPath, const std::vector<std::stri
     si.dwFlags |= STARTF_USESTDHANDLES;
     ZeroMemory(&pi, sizeof(pi));
     
-    if (!CreateProcessA(NULL, const_cast<char*>(cmdLine.c_str()),
+    if (!CreateProcessW(NULL, cmdLine.data(),
                         NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(stdinRead);
         CloseHandle(stdinWrite);
@@ -466,8 +471,8 @@ std::string FindGDBExecutable() {
     
     for (const auto& path : searchPaths) {
 #ifdef _WIN32
-        DWORD attrs = GetFileAttributesA(path.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(PathFromUtf8(path), ec)) {   // UTF-8, as every path
             return path;
         }
 #else
@@ -477,60 +482,19 @@ std::string FindGDBExecutable() {
 #endif
     }
     
-    // Try to find in PATH
-#ifndef _WIN32
-    FILE* pipe = popen("which gdb 2>/dev/null", "r");
-    if (pipe) {
-        char buffer[256];
-        if (fgets(buffer, sizeof(buffer), pipe)) {
-            std::string result(buffer);
-            // Remove trailing newline
-            while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-                result.pop_back();
-            }
-            pclose(pipe);
-            if (!result.empty()) {
-                return result;
-            }
-        }
-        pclose(pipe);
-    }
-#endif
-    
-    return "";
+    // On the PATH (Windows did not look there: only the current folder)
+    return FindCommand("gdb");
 }
 
 std::string GetGDBVersion(const std::string& gdbPath) {
     if (gdbPath.empty()) return "";
     
-    std::string command = "\"" + gdbPath + "\" --version";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return "";
-    
-    char buffer[256];
-    std::string result;
-    
-    if (fgets(buffer, sizeof(buffer), pipe)) {
-        result = buffer;
-        // Remove trailing newline
-        while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-            result.pop_back();
-        }
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
-    
-    return result;
+    // Started as the build tools are (RunProgram): not through the shell,
+    // whose _popen read the path in the ANSI code page
+    RunOptions options;
+    options.timeLimit = std::chrono::seconds(10);
+    const ProgramRun run = RunProgram({gdbPath, "--version"}, options);
+    return run.output.substr(0, run.output.find('\n'));   // "GNU gdb (GDB) 14.2"
 }
 
 bool CheckGDBMISupport(const std::string& gdbPath) {

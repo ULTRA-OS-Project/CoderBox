@@ -675,9 +675,7 @@ private:
     std::vector<std::string> installedRuntimes;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     bool installationDetected = false;
 };

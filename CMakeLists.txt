@@ -214,6 +214,8 @@ set(CODERBOX_BUILD_HEADERS
     Build/UCBuildManager.h
     Build/UCBuildOutput.h
     Build/UCCMakeParser.h
+    Build/UCPathUtf8.h
+    Build/UCProcess.h
 )
 
 # Compiler plugin sources - conditionally included

@@ -6,6 +6,8 @@
 
 #include "UCGCCPlugin.h"
 #include "../UCBuildManager.h"
+#include "../UCPathUtf8.h"
+#include <filesystem>
 #include <sstream>
 #include <algorithm>
 #include <cstdlib>
@@ -15,8 +17,6 @@
 // Platform-specific includes
 #ifdef _WIN32
     #include <windows.h>
-    #include <direct.h>
-    #define mkdir(path, mode) _mkdir(path)
 #else
     #include <unistd.h>
     #include <sys/stat.h>
@@ -285,7 +285,6 @@ void UCGCCPlugin::CompileAsync(
     asyncOnProgress = onProgress;
     
     buildInProgress = true;
-    cancelRequested = false;
     
     // Start build thread
     buildThread = std::thread([this, sourceFiles, config]() {
@@ -305,6 +304,7 @@ BuildResult UCGCCPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config
 ) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result;
     result.success = false;
     result.exitCode = -1;
@@ -373,7 +373,9 @@ BuildResult UCGCCPlugin::CompileSync(
             if (asyncOnOutputLine) {
                 asyncOnOutputLine(line);
             }
-        }
+        },
+        nullptr,          // error output: the same lines
+        runs.Stopper()    // Cancel ends it
     );
     
     auto endTime = std::chrono::steady_clock::now();
@@ -394,13 +396,7 @@ BuildResult UCGCCPlugin::CompileSync(
 // ============================================================================
 
 void UCGCCPlugin::Cancel() {
-    cancelRequested = true;
-    
-#ifndef _WIN32
-    if (currentProcessId > 0) {
-        kill(currentProcessId, SIGTERM);
-    }
-#endif
+    runs.Cancel();   // the build in progress, the compiler it runs included
 }
 
 bool UCGCCPlugin::IsBuildInProgress() const {
@@ -578,7 +574,7 @@ int UCGCCPlugin::ExecuteCompiler(
     std::function<void(const std::string&)> outputCallback
 ) {
     std::string compilerExe = GetCompilerPath();
-    return ExecuteProcess(compilerExe, args, workDir, outputCallback);
+    return ExecuteProcess(compilerExe, args, workDir, outputCallback, nullptr, runs.Stopper());
 }
 
 std::string UCGCCPlugin::GetObjectFilePath(const std::string& sourceFile, 
@@ -601,38 +597,11 @@ std::string UCGCCPlugin::GetObjectFilePath(const std::string& sourceFile,
 
 bool UCGCCPlugin::EnsureDirectoryExists(const std::string& path) {
     if (path.empty()) return true;
-    
-#ifdef _WIN32
-    // Windows - use _mkdir
-    std::string currentPath;
-    for (char c : path) {
-        if (c == '/' || c == '\\') {
-            if (!currentPath.empty()) {
-                _mkdir(currentPath.c_str());
-            }
-        }
-        currentPath += c;
-    }
-    if (!currentPath.empty()) {
-        _mkdir(currentPath.c_str());
-    }
-    return true;
-#else
-    // POSIX - use mkdir with mode 0755
-    std::string currentPath;
-    for (char c : path) {
-        if (c == '/') {
-            if (!currentPath.empty()) {
-                mkdir(currentPath.c_str(), 0755);
-            }
-        }
-        currentPath += c;
-    }
-    if (!currentPath.empty()) {
-        mkdir(currentPath.c_str(), 0755);
-    }
-    return true;
-#endif
+    // Every folder of it, as UTF-8: _mkdir read the name in the Windows code
+    // page, so a project under "C:\\Users\\José" wrote to a folder of another name
+    std::error_code error;
+    std::filesystem::create_directories(PathFromUtf8(path), error);
+    return !error;
 }
 
 std::vector<std::string> UCGCCPlugin::GetAvailableWarningFlags() const {

@@ -8,6 +8,7 @@
 #include "IUCCompilerPlugin.h"
 #include "UCBuildOutput.h"
 #include "../Project/UCCoderBoxProject.h"
+#include "UCProcess.h"
 #include <thread>
 #include <mutex>
 #include <queue>
@@ -20,90 +21,6 @@
 
 namespace UltraCanvas {
 namespace CoderBox {
-
-// Fork+exec a process and stream stdout/stderr line-by-line through callbacks.
-// Implemented in UCBuildManager.cpp (platform-specific). Returns exit code,
-// or -1 on spawn failure. Pass nullptr for errorCallback to merge stderr into
-// stdout (errorCallback unset -> outputCallback receives both streams).
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback);
-
-// Lets another thread end a process ExecuteProcess started: Build > Stop for a
-// running program or a build. Stop() ends the process (POSIX: its whole
-// process group, SIGTERM and SIGKILL two seconds later; Windows:
-// TerminateProcess); one asked to stop before it started is ended as it
-// starts. One stopper per run.
-class ProcessStopper {
-public:
-    void Stop();
-    bool StopRequested() const { return stopRequested.load(); }
-    void Reset() { stopRequested = false; }   // before the next run
-
-    // ExecuteProcess's side: the process it started, and when it ended.
-#ifdef _WIN32
-    // jobHandle: the job the process was put in, which Stop ends as a whole
-    // (nullptr: the process alone).
-    void Attach(void* processHandle, void* jobHandle);
-#else
-    void Attach(int processId);
-#endif
-    void Detach();
-
-private:
-    std::mutex mutex;
-    std::atomic<bool> stopRequested{false};
-#ifdef _WIN32
-    void* process = nullptr;
-    void* job = nullptr;
-#else
-    int pid = -1;
-#endif
-};
-
-// ExecuteProcess that a ProcessStopper can end (nullptr: like the one above).
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper);
-
-// Variables a child process gets on top of CoderBox's own environment, each
-// in place of one of the same name: {{"DOTNET_NOLOGO", "1"}}. CoderBox's own
-// environment does not change (SetEnvVar's would, for every child and every
-// thread).
-using ProcessEnvironment = std::vector<std::pair<std::string, std::string>>;
-
-// ExecuteProcess with variables of its own for the program (empty: CoderBox's).
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper,
-    const ProcessEnvironment& environment);
-
-#ifdef _WIN32
-// The environment block CreateProcess takes with CREATE_UNICODE_ENVIRONMENT:
-// CoderBox's own with @p extra on top (names in any case, as Windows has
-// them), sorted by name as Windows keeps it. Empty when @p extra is: pass
-// NULL then, and the child gets CoderBox's.
-std::wstring WindowsEnvironmentBlock(const ProcessEnvironment& extra);
-#else
-// CoderBox's environment with @p extra on top, as NAME=VALUE strings: made
-// before fork(), and set as the child's environ just before it execs.
-std::vector<std::string> ChildEnvironment(const ProcessEnvironment& extra);
-// Each string's pointer, then nullptr: what environ is
-std::vector<char*> EnvironmentPointers(std::vector<std::string>& entries);
-// In the child, between fork() and exec: the environment exec passes on
-void UseChildEnvironment(char** entries);
-#endif
 
 // ============================================================================
 // BUILD STATE
@@ -504,6 +421,9 @@ private:
     std::atomic<bool> buildInProgress{false};
     std::atomic<bool> cancelRequested{false};
     ProcessStopper buildStopper;   // ends the cmake run Cancel asks to stop
+    // The plugin whose CompileSync is running (its Cancel ends that build)
+    std::mutex compilingPluginMutex;
+    std::shared_ptr<IUCCompilerPlugin> compilingPlugin;
     std::atomic<bool> shutdownRequested{false};
     std::atomic<BuildState> currentState{BuildState::Idle};
     std::atomic<float> buildProgress{0.0f};
@@ -530,91 +450,6 @@ private:
     std::string workingDirectory;
     bool initialized = false;
 };
-
-// ============================================================================
-// PROCESS UTILITIES
-// ============================================================================
-
-/**
- * @brief Execute a process and capture output
- * @param command Command to execute
- * @param args Command arguments
- * @param workDir Working directory
- * @param outputCallback Callback for each line of output
- * @param errorCallback Callback for each line of error output
- * @return Process exit code
- */
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback = nullptr
-);
-
-#ifdef _WIN32
-/**
- * @brief Read a child process's output and error pipes at the same time
- *
- * Reads until both pipes are closed - the error pipe on a thread of its own,
- * the output pipe on the calling thread - and hands each piece over as it
- * arrives. The two callbacks are never called at once, so they may share
- * state without a lock. Reading one pipe to its end before the other stalls
- * a program that fills the other one (a pipe holds a few KB). Each CR LF
- * (the line end of Windows programs) arrives as an LF.
- * @param outputPipe, errorPipe The pipes' read ends (HANDLEs)
- * @param onOutput, onError Each piece read (either may be empty: still read)
- */
-void ReadPipesTogether(void* outputPipe, void* errorPipe,
-                       const std::function<void(const char* data, size_t size)>& onOutput,
-                       const std::function<void(const char* data, size_t size)>& onError);
-#else
-/**
- * @brief The same on POSIX: reads a child's output and error pipes (file
- * descriptors) with poll() until both are closed, handing each piece over
- * as it arrives, on the calling thread, each CR LF as an LF
- */
-void ReadPipesTogether(int outputFd, int errorFd,
-                       const std::function<void(const char* data, size_t size)>& onOutput,
-                       const std::function<void(const char* data, size_t size)>& onError);
-#endif
-
-/**
- * @brief One argument of a Windows command line, quoted so the program gets
- *        it back as it was
- *
- * Windows passes a program one string, which the program splits again
- * (CommandLineToArgvW, the C runtime): an argument with a space, a tab or a
- * quote goes in quotes, a quote inside it as \", and backslashes before a
- * quote doubled. An empty argument is "". Quoting only the ones with spaces
- * lost the quotes inside an argument (Python's -c script) and empty ones.
- */
-std::string QuoteWindowsArgument(const std::string& arg);
-
-/**
- * @brief The arguments as one Windows command line (QuoteWindowsArgument each)
- */
-std::string WindowsCommandLine(const std::vector<std::string>& args);
-
-/**
- * @brief Check if a command exists in PATH
- */
-bool CommandExists(const std::string& command);
-
-/**
- * @brief Find full path to command
- */
-std::string FindCommand(const std::string& command);
-
-/**
- * @brief Get environment variable
- */
-std::string GetEnvVar(const std::string& name);
-
-/**
- * @brief Set environment variable for child processes
- */
-void SetEnvVar(const std::string& name, const std::string& value);
 
 } // namespace CoderBox
 } // namespace UltraCanvas

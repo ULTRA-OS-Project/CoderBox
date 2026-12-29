@@ -5,6 +5,9 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCBuildManager.h"
+#include "UCPathUtf8.h"
+#include <cctype>
+#include <condition_variable>
 #include <sstream>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +24,7 @@
 // Platform-specific includes
 #ifdef _WIN32
     #include <windows.h>
+    #include <shellapi.h>   // CommandLineToArgvW
     #include <process.h>
 #else
     #include <unistd.h>
@@ -97,6 +101,66 @@ private:
     const std::function<void(const char*, size_t)>& sink;
     std::string piece;
     bool heldReturn = false;
+};
+
+#ifdef _WIN32
+std::string Utf8FromWide(const std::wstring& wide) {
+    if (wide.empty()) return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), NULL, 0, NULL, NULL);
+    std::string utf8(static_cast<size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), size, NULL, NULL);
+    return utf8;
+}
+#endif
+
+// A line a program printed, as UTF-8. On Windows a line that is not UTF-8 is
+// in the ANSI code page, which Windows programs (MinGW's gcc, Free Pascal,
+// ...) write a path in: "C:\Users\José\a.c" arrives as "Jos\xE9", which
+// matched no file the Errors tab could open
+std::string ProgramTextToUtf8(const std::string& line) {
+#ifdef _WIN32
+    if (IsUtf8(line)) return line;
+    const int size = MultiByteToWideChar(CP_ACP, 0, line.data(), static_cast<int>(line.size()), NULL, 0);
+    if (size <= 0) return line;
+    std::wstring wide(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_ACP, 0, line.data(), static_cast<int>(line.size()), wide.data(), size);
+    return Utf8FromWide(wide);
+#else
+    return line;
+#endif
+}
+
+// A stream's lines out of the pieces a pipe gives: each one handed over
+// without its line end as soon as it is whole, however the reads split it;
+// Finish() the last one, ended by the pipe instead of a newline
+class LineSplitter {
+public:
+    explicit LineSplitter(std::function<void(const std::string&)> emit) : emit(std::move(emit)) {}
+
+    void Feed(const char* data, size_t size) {
+        pending.append(data, size);
+        size_t start = 0;
+        size_t end;
+        while ((end = pending.find('\n', start)) != std::string::npos) {
+            Emit(pending.substr(start, end - start));
+            start = end + 1;
+        }
+        pending.erase(0, start);
+    }
+
+    void Finish() {
+        if (!pending.empty()) Emit(pending);
+        pending.clear();
+    }
+
+private:
+    void Emit(std::string line) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (emit) emit(ProgramTextToUtf8(line));
+    }
+
+    std::function<void(const std::string&)> emit;
+    std::string pending;
 };
 } // namespace
 
@@ -295,15 +359,11 @@ void UCBuildManager::CleanProject(std::shared_ptr<UCCoderBoxProject> project) {
     const auto& config = project->GetActiveConfiguration();
     std::string buildDir = project->GetAbsolutePath(config.outputDirectory);
     
-    // Remove build directory (platform-specific)
-#ifdef _WIN32
-    std::string cmd = "rmdir /s /q \"" + buildDir + "\" 2>nul";
-#else
-    std::string cmd = "rm -rf \"" + buildDir + "\" 2>/dev/null";
-#endif
-    
-    int result = system(cmd.c_str());
-    (void)result;  // Ignore result - directory might not exist
+    // Remove the build folder, which may not be there. Not through the shell
+    // (rmdir /s /q, rm -rf): it read a UTF-8 folder in the ANSI code page on
+    // Windows, and a quote in the name ended its argument.
+    std::error_code removeError;
+    std::filesystem::remove_all(PathFromUtf8(buildDir), removeError);
     
     SetState(BuildState::Finished);
     
@@ -320,6 +380,11 @@ void UCBuildManager::CancelBuild() {
     if (buildInProgress) {
         cancelRequested = true;
         buildStopper.Stop();   // the cmake run in progress ends now
+        {
+            // A plugin's build ends through the plugin, which started its compiler
+            std::lock_guard<std::mutex> lock(compilingPluginMutex);
+            if (compilingPlugin) compilingPlugin->Cancel();
+        }
         SetState(BuildState::Cancelling);
     }
 }
@@ -498,7 +563,8 @@ void UCBuildManager::CMakeBuild(std::shared_ptr<UCCoderBoxProject> project, cons
     // same path instead of guessing.
     if (result.success) {
         std::string binPath = project->ResolveExecutablePath();
-        if (std::filesystem::exists(binPath)) {
+        std::error_code existsError;
+        if (std::filesystem::exists(PathFromUtf8(binPath), existsError)) {
             result.outputFile = binPath;
             if (onOutputLine) onOutputLine("Output: " + binPath + "\n");
         }
@@ -570,7 +636,8 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
         std::string cachePath = item.project->rootDirectory + "/" +
                                 item.project->cmake.buildDirectory +
                                 "/CMakeCache.txt";
-        if (!std::filesystem::exists(cachePath)) {
+        std::error_code cacheError;
+        if (!std::filesystem::exists(PathFromUtf8(cachePath), cacheError)) {
             BuildResult cfg = CMakeConfigureInternal(item.project);
             if (!cfg.success) {
                 {
@@ -679,10 +746,20 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
     if (!buildConfig.outputDirectory.empty()) {
         std::error_code dirError;
         const std::string& dir = buildConfig.outputDirectory;
-        std::filesystem::create_directories(std::filesystem::path(std::u8string(dir.begin(), dir.end())), dirError);
+        std::filesystem::create_directories(PathFromUtf8(dir), dirError);
     }
 
-    BuildResult result = plugin->CompileSync(pluginSources, buildConfig);
+    {
+        std::lock_guard<std::mutex> lock(compilingPluginMutex);
+        compilingPlugin = plugin;   // what CancelBuild stops
+    }
+    // Stop pressed before the plugin's build began: it does not begin
+    BuildResult result;
+    if (!cancelRequested) result = plugin->CompileSync(pluginSources, buildConfig);
+    {
+        std::lock_guard<std::mutex> lock(compilingPluginMutex);
+        compilingPlugin.reset();
+    }
 
     // GCC and FreePascal output goes through the parser this build manager
     // has for it. The other languages' plugins read their compiler's output
@@ -760,18 +837,13 @@ void UCBuildManager::ExecuteBuild(const BuildQueueItem& item) {
 // output, at most 8 KB), within 10 seconds: a program that waits for input
 // instead is stopped
 static std::string AskProgram(const std::string& path, const std::vector<std::string>& args) {
-    std::string answer;
-    auto collect = [&answer](const std::string& line) { if (answer.size() < 8192) answer += line + "\n"; };
-    ProcessStopper stopper;
-    std::atomic<bool> done{false};
-    std::thread watchdog([&] {
-        for (int i = 0; i < 100 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (!done) stopper.Stop();
-    });
-    ExecuteProcess(path, args, "", collect, collect, &stopper);
-    done = true;
-    watchdog.join();
-    std::transform(answer.begin(), answer.end(), answer.begin(), ::tolower);
+    std::vector<std::string> commandLine = {path};
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    RunOptions options;
+    options.timeLimit = std::chrono::seconds(10);
+    const ProgramRun run = RunProgram(commandLine, options);
+    std::string answer = (run.output + run.error).substr(0, 8192);
+    std::transform(answer.begin(), answer.end(), answer.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return answer;
 }
 
@@ -1100,7 +1172,6 @@ void ReadPipesTogether(void* outputPipe, void* errorPipe,
     }
 }
 
-namespace {
 std::wstring WideFromUtf8(const std::string& text) {
     if (text.empty()) return {};
     const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), NULL, 0);
@@ -1108,6 +1179,8 @@ std::wstring WideFromUtf8(const std::string& text) {
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), size);
     return wide;
 }
+
+namespace {
 // An entry's name: up to its first '=' after the first character (the
 // current folder of each drive is kept as "=C:=C:\\...")
 std::wstring EntryName(const std::wstring& entry) {
@@ -1147,21 +1220,25 @@ std::wstring WindowsEnvironmentBlock(const ProcessEnvironment& extra) {
     return result;
 }
 
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper,
-    const ProcessEnvironment& environment
-) {
-    // Build command line: the program too, which may be in a folder with a
-    // space ("C:\Program Files\...")
+namespace {
+// Starts the program and hands over its lines until it has ended: its exit
+// code, or -1 with @p started false when it could not be started
+int StartAndRead(const std::string& command, const std::vector<std::string>& args, const std::string& workDir,
+                 const std::function<void(const std::string&)>& outputCallback,
+                 const std::function<void(const std::string&)>& errorCallback,
+                 ProcessStopper* stopper, const ProcessEnvironment& environment, bool& started) {
+    started = false;
+    // The command line - the program too, which may be in a folder with a
+    // space ("C:\Program Files\...") - each part quoted as Windows splits it
+    // again, then as UTF-16 for CreateProcessW, which keeps every character
+    // of a UTF-8 path. CreateProcessA read its bytes in the ANSI code page:
+    // "C:\Users\José" arrived as "C:\Users\JosÃ©", a folder that is not there.
     std::string cmdLine = QuoteWindowsArgument(command);
     for (const auto& arg : args) {
         cmdLine += " " + QuoteWindowsArgument(arg);
     }
+    std::wstring wideCommandLine = WideFromUtf8(cmdLine);   // CreateProcessW may write to it
+    const std::wstring wideWorkDir = WideFromUtf8(workDir);
     
     SECURITY_ATTRIBUTES saAttr;
     saAttr.nLength = sizeof(SECURITY_ATTRIBUTES);
@@ -1170,14 +1247,18 @@ int ExecuteProcess(
     
     HANDLE hStdOutRead, hStdOutWrite;
     HANDLE hStdErrRead, hStdErrWrite;
-    
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &saAttr, 0);
+    if (!CreatePipe(&hStdOutRead, &hStdOutWrite, &saAttr, 0)) {
+        return -1;
+    }
+    if (!CreatePipe(&hStdErrRead, &hStdErrWrite, &saAttr, 0)) {
+        CloseHandle(hStdOutRead);
+        CloseHandle(hStdOutWrite);
+        return -1;
+    }
     SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &saAttr, 0);
     SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
     
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -1186,25 +1267,22 @@ int ExecuteProcess(
     si.dwFlags |= STARTF_USESTDHANDLES;
     ZeroMemory(&pi, sizeof(pi));
     
-    std::vector<char> cmdBuf(cmdLine.begin(), cmdLine.end());
-    cmdBuf.push_back('\0');
-    
     // With a stopper the process starts suspended and is put in a job of its
     // own before it runs, so everything it starts is in the job too and Stop
     // ends them all, as the process group does on POSIX. That also matters
     // for the reads below: a compiler left running would hold the pipes open.
-    HANDLE job = stopper ? CreateJobObjectA(NULL, NULL) : NULL;
+    HANDLE job = stopper ? CreateJobObjectW(NULL, NULL) : NULL;
     std::wstring environmentBlock = WindowsEnvironmentBlock(environment);
 
-    BOOL success = CreateProcessA(
+    const BOOL success = CreateProcessW(
         NULL,
-        cmdBuf.data(),
+        wideCommandLine.data(),
         NULL,
         NULL,
         TRUE,
         CREATE_NO_WINDOW | (job ? CREATE_SUSPENDED : 0) | (environmentBlock.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
         environmentBlock.empty() ? NULL : environmentBlock.data(),
-        workDir.empty() ? NULL : workDir.c_str(),
+        wideWorkDir.empty() ? NULL : wideWorkDir.c_str(),
         &si,
         &pi
     );
@@ -1218,6 +1296,7 @@ int ExecuteProcess(
         CloseHandle(hStdErrRead);
         return -1;
     }
+    started = true;
     if (job) {
         // A CoderBox started in a job that refuses nesting (before Windows 8)
         // cannot put the process in another: Stop ends the process alone.
@@ -1231,45 +1310,23 @@ int ExecuteProcess(
     // below.
     if (stopper) stopper->Attach(pi.hProcess, job);
     
-    // Read output: both pipes at once, as the POSIX version does with
-    // select(). Read one after the other, a program that wrote more error
-    // output than its pipe holds (a few KB) waited for room that only came
-    // once its normal output had ended - which was never - and stalled
-    // until it was stopped.
-    // A line without its newline is held until the rest of it arrives; the
-    // error output goes to outputCallback when there is no errorCallback.
-    const std::function<void(const std::string&)>& errorSink = errorCallback ? errorCallback : outputCallback;
-    std::string outputPending;
-    std::string errorPending;
-    auto split = [](std::string& pending, const char* data, size_t size,
-                    const std::function<void(const std::string&)>& emit) {
-        pending.append(data, size);
-        size_t start = 0;
-        size_t pos;
-        while ((pos = pending.find('\n', start)) != std::string::npos) {
-            std::string line = pending.substr(start, pos - start);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (emit) emit(line);
-            start = pos + 1;
-        }
-        pending.erase(0, start);
-    };
+    // Both pipes at once (ReadPipesTogether): read one after the other, a
+    // program that wrote more error output than its pipe holds (a few KB)
+    // waited for room that only came once its normal output had ended - which
+    // was never. The error output goes to outputCallback when there is no
+    // errorCallback; the two are never called at once.
+    LineSplitter outputLines(outputCallback);
+    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback);
     ReadPipesTogether(
         hStdOutRead, hStdErrRead,
-        [&](const char* data, size_t size) { split(outputPending, data, size, outputCallback); },
-        [&](const char* data, size_t size) { split(errorPending, data, size, errorSink); });
-    // The last lines, ended by the pipe rather than a newline. The error
-    // output's was dropped before.
-    auto flush = [](std::string& pending, const std::function<void(const std::string&)>& emit) {
-        if (!pending.empty() && pending.back() == '\r') pending.pop_back();
-        if (!pending.empty() && emit) emit(pending);
-    };
-    flush(outputPending, outputCallback);
-    flush(errorPending, errorSink);
+        [&](const char* data, size_t size) { outputLines.Feed(data, size); },
+        [&](const char* data, size_t size) { errorLines.Feed(data, size); });
+    outputLines.Finish();
+    errorLines.Finish();
     
     WaitForSingleObject(pi.hProcess, INFINITE);
     
-    DWORD exitCode;
+    DWORD exitCode = 0;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     if (stopper) stopper->Detach();
     if (job) CloseHandle(job);   // what the program left running runs on
@@ -1281,6 +1338,18 @@ int ExecuteProcess(
     
     return static_cast<int>(exitCode);
 }
+} // namespace
+
+std::vector<std::string> CommandLineArgumentsUtf8(int argc, char* argv[]) {
+    int count = 0;
+    if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        std::vector<std::string> arguments;
+        for (int i = 0; i < count; ++i) arguments.push_back(Utf8FromWide(wide[i]));
+        LocalFree(wide);
+        if (!arguments.empty()) return arguments;
+    }
+    return std::vector<std::string>(argv, argv + argc);
+}
 
 bool CommandExists(const std::string& command) {
     std::string fullPath = FindCommand(command);
@@ -1288,64 +1357,71 @@ bool CommandExists(const std::string& command) {
 }
 
 std::string FindCommand(const std::string& command) {
-    // Check if command has extension
+    // A name without an extension is a program: name.exe
     std::string cmd = command;
     if (cmd.find('.') == std::string::npos) {
         cmd += ".exe";
     }
+    std::error_code ec;
+    const std::filesystem::path name = PathFromUtf8(cmd);
     
-    // Check current directory
-    if (GetFileAttributesA(cmd.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        char fullPath[MAX_PATH];
-        GetFullPathNameA(cmd.c_str(), MAX_PATH, fullPath, NULL);
-        return fullPath;
+    // As given: a path, or a program in the current folder
+    if (std::filesystem::is_regular_file(name, ec)) {
+        return PathToUtf8(std::filesystem::absolute(name, ec));
     }
     
-    // Search PATH
-    char pathEnv[32768];
-    if (GetEnvironmentVariableA("PATH", pathEnv, sizeof(pathEnv)) > 0) {
-        std::string path = pathEnv;
-        size_t start = 0;
-        size_t end;
-        
-        while ((end = path.find(';', start)) != std::string::npos) {
-            std::string dir = path.substr(start, end - start);
-            std::string fullPath = dir + "\\" + cmd;
-            if (GetFileAttributesA(fullPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                return fullPath;
+    // On the PATH, read as UTF-16 like every name here: a folder named in
+    // another script than the ANSI code page's is still found
+    const std::string path = GetEnvVar("PATH");
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find(';', start);
+        if (end == std::string::npos) end = path.size();
+        std::string dir = path.substr(start, end - start);
+        if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"') dir = dir.substr(1, dir.size() - 2);
+        if (!dir.empty()) {
+            const std::filesystem::path candidate = PathFromUtf8(dir) / name;
+            if (std::filesystem::is_regular_file(candidate, ec)) {
+                return PathToUtf8(candidate);
             }
-            start = end + 1;
         }
-        
-        // Check last path component
-        std::string dir = path.substr(start);
-        std::string fullPath = dir + "\\" + cmd;
-        if (GetFileAttributesA(fullPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return fullPath;
-        }
+        start = end + 1;
     }
     
     return "";
 }
 
 std::string GetEnvVar(const std::string& name) {
-    char buffer[32768];
-    DWORD len = GetEnvironmentVariableA(name.c_str(), buffer, sizeof(buffer));
-    if (len > 0 && len < sizeof(buffer)) {
-        return std::string(buffer, len);
+    // UTF-16 from the process's own environment: getenv and the A function
+    // answer in the ANSI code page, which has no "é" on a Greek system and
+    // no "Ж" on a German one
+    const std::wstring wideName = WideFromUtf8(name);
+    std::wstring value(260, L'\0');
+    for (int attempt = 0; attempt < 4; ++attempt) {   // asked again if it grew meanwhile
+        const DWORD n = GetEnvironmentVariableW(wideName.c_str(), value.data(), static_cast<DWORD>(value.size()));
+        if (n == 0) return "";
+        if (n < value.size()) {
+            value.resize(n);
+            return Utf8FromWide(value);
+        }
+        value.assign(n, L'\0');   // n: the size it needs, the terminator included
     }
     return "";
 }
 
 void SetEnvVar(const std::string& name, const std::string& value) {
-    SetEnvironmentVariableA(name.c_str(), value.c_str());
+    SetEnvironmentVariableW(WideFromUtf8(name).c_str(), WideFromUtf8(value).c_str());
 }
 
 #else  // POSIX
 
-void ReadPipesTogether(int outputFd, int errorFd,
-                       const std::function<void(const char* data, size_t size)>& onOutput,
-                       const std::function<void(const char* data, size_t size)>& onError) {
+namespace {
+// Reads both pipes until each is closed, handing each piece over as it
+// arrives (CR LF as LF); @p tick, when given, also runs about every 100 ms
+void ReadPipesUntilClosed(int outputFd, int errorFd,
+                          const std::function<void(const char* data, size_t size)>& onOutput,
+                          const std::function<void(const char* data, size_t size)>& onError,
+                          const std::function<void()>& tick) {
     pollfd fds[2] = {{outputFd, POLLIN, 0}, {errorFd, POLLIN, 0}};
     int open = 0;
     for (auto& f : fds) {
@@ -1354,7 +1430,9 @@ void ReadPipesTogether(int outputFd, int errorFd,
     char buffer[4096];
     LineEndFilter filters[2] = {LineEndFilter(onOutput), LineEndFilter(onError)};
     while (open > 0) {
-        if (poll(fds, 2, -1) < 0) {
+        const int ready = poll(fds, 2, tick ? 100 : -1);
+        if (tick) tick();
+        if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
@@ -1370,6 +1448,34 @@ void ReadPipesTogether(int outputFd, int errorFd,
         }
     }
     for (auto& filter : filters) filter.Finish();
+}
+
+// A pipe whose ends close when a program is started (close-on-exec): one that
+// another thread starts at the same moment would inherit them otherwise, hold
+// the write end open, and the reads here would wait for that program to end
+bool OpenPipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC) == 0;
+#else
+    if (pipe(fds) != 0) return false;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return true;
+#endif
+}
+
+void ClosePipe(int fds[2]) {
+    for (int i = 0; i < 2; ++i) {
+        if (fds[i] >= 0) close(fds[i]);
+        fds[i] = -1;
+    }
+}
+} // namespace
+
+void ReadPipesTogether(int outputFd, int errorFd,
+                       const std::function<void(const char* data, size_t size)>& onOutput,
+                       const std::function<void(const char* data, size_t size)>& onError) {
+    ReadPipesUntilClosed(outputFd, errorFd, onOutput, onError, nullptr);
 }
 
 void ProcessStopper::Attach(int processId) {
@@ -1410,166 +1516,119 @@ void UseChildEnvironment(char** entries) {
     if (entries) CurrentEnvironment() = entries;   // exec*p passes environ on
 }
 
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper,
-    const ProcessEnvironment& environment
-) {
-    int pipeOut[2];
-    int pipeErr[2];
-    
-    if (pipe(pipeOut) == -1 || pipe(pipeErr) == -1) {
+namespace {
+// Starts the program and hands over its lines until it has ended: its exit
+// code, or -1 with @p started false when it could not be started
+int StartAndRead(const std::string& command, const std::vector<std::string>& args, const std::string& workDir,
+                 const std::function<void(const std::string&)>& outputCallback,
+                 const std::function<void(const std::string&)>& errorCallback,
+                 ProcessStopper* stopper, const ProcessEnvironment& environment, bool& started) {
+    started = false;
+    // Output, error output, and the start: the child writes why it could not
+    // start the program (errno) to the last one, which a started program's
+    // exec closes unwritten - so "not found" is not a program's exit code 127
+    int pipeOut[2] = {-1, -1};
+    int pipeErr[2] = {-1, -1};
+    int startStatus[2] = {-1, -1};
+    if (!OpenPipe(pipeOut) || !OpenPipe(pipeErr) || !OpenPipe(startStatus)) {
+        ClosePipe(pipeOut);
+        ClosePipe(pipeErr);
+        ClosePipe(startStatus);
         return -1;
     }
     
-    // Made before fork: the child only points environ at it
+    // Made before fork - the environment and the arguments: between fork and
+    // exec a thread of CoderBox's may hold the allocator's lock, and the
+    // child must not allocate
     std::vector<std::string> childEnvironment;
     std::vector<char*> childEnvironmentPointers;
     if (!environment.empty()) {
         childEnvironment = ChildEnvironment(environment);
         childEnvironmentPointers = EnvironmentPointers(childEnvironment);
     }
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 2);
+    argv.push_back(const_cast<char*>(command.c_str()));
+    for (const auto& arg : args) {
+        argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    argv.push_back(nullptr);
     
     pid_t pid = fork();
-    
     if (pid == -1) {
-        close(pipeOut[0]);
-        close(pipeOut[1]);
-        close(pipeErr[0]);
-        close(pipeErr[1]);
+        ClosePipe(pipeOut);
+        ClosePipe(pipeErr);
+        ClosePipe(startStatus);
         return -1;
     }
     
     if (pid == 0) {
         // Child process. With a stopper it leads a process group of its own,
         // so Stop ends what it starts as well (a shell's commands, make's
-        // compilers).
+        // compilers). The pipes' own descriptors close at exec.
         if (stopper) setpgid(0, 0);
-        close(pipeOut[0]);
-        close(pipeErr[0]);
-        
         dup2(pipeOut[1], STDOUT_FILENO);
         dup2(pipeErr[1], STDERR_FILENO);
-        
-        close(pipeOut[1]);
-        close(pipeErr[1]);
-        
-        if (!workDir.empty()) {
-            if (chdir(workDir.c_str()) != 0) {
-                _exit(127);
-            }
+        int failure = 0;
+        if (!workDir.empty() && chdir(workDir.c_str()) != 0) {
+            failure = errno;
+        } else {
+            if (!childEnvironmentPointers.empty()) UseChildEnvironment(childEnvironmentPointers.data());
+            execvp(command.c_str(), argv.data());
+            failure = errno;
         }
-        
-        // Build argument array
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(command.c_str()));
-        for (const auto& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
-        
-        if (!childEnvironmentPointers.empty()) UseChildEnvironment(childEnvironmentPointers.data());
-        execvp(command.c_str(), argv.data());
+        const ssize_t written = write(startStatus[1], &failure, sizeof(failure));
+        (void)written;
         _exit(127);
     }
     
     // Parent process
     close(pipeOut[1]);
     close(pipeErr[1]);
+    close(startStatus[1]);
+    int failure = 0;
+    ssize_t got;
+    do {
+        got = read(startStatus[0], &failure, sizeof(failure));
+    } while (got < 0 && errno == EINTR);
+    close(startStatus[0]);
+    if (got == static_cast<ssize_t>(sizeof(failure))) {
+        close(pipeOut[0]);
+        close(pipeErr[0]);
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    started = true;
     if (stopper) {
         setpgid(pid, pid);   // the child does it too; whichever runs first
         stopper->Attach(pid);
     }
+    
+    // Stopped and not gone two seconds after SIGTERM: SIGKILL.
     std::chrono::steady_clock::time_point stopAsked{};
-    
-    // Read output
-    char buffer[4096];
-    std::string lineBuffer;
-    ssize_t bytesRead;
-    
-    // Set non-blocking
-    fcntl(pipeOut[0], F_SETFL, O_NONBLOCK);
-    fcntl(pipeErr[0], F_SETFL, O_NONBLOCK);
-    
-    fd_set readfds;
-    int maxfd = std::max(pipeOut[0], pipeErr[0]) + 1;
-    
-    bool outOpen = true;
-    bool errOpen = true;
-    
-    while (outOpen || errOpen) {
-        FD_ZERO(&readfds);
-        if (outOpen) FD_SET(pipeOut[0], &readfds);
-        if (errOpen) FD_SET(pipeErr[0], &readfds);
-        
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 100000;  // 100ms timeout
-        
-        int ret = select(maxfd, &readfds, NULL, NULL, &tv);
-
-        // Stopped and not gone two seconds after SIGTERM: SIGKILL.
-        if (stopper && stopper->StopRequested()) {
-            const auto now = std::chrono::steady_clock::now();
-            if (stopAsked == std::chrono::steady_clock::time_point{}) {
-                stopAsked = now;
-            } else if (now - stopAsked > std::chrono::seconds(2)) {
-                kill(-pid, SIGKILL);
-            }
+    auto escalate = [&] {
+        if (!stopper || !stopper->StopRequested()) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (stopAsked == std::chrono::steady_clock::time_point{}) {
+            stopAsked = now;
+        } else if (now - stopAsked > std::chrono::seconds(2)) {
+            kill(-pid, SIGKILL);
         }
-        
-        if (ret > 0) {
-            if (outOpen && FD_ISSET(pipeOut[0], &readfds)) {
-                bytesRead = read(pipeOut[0], buffer, sizeof(buffer) - 1);
-                if (bytesRead > 0) {
-                    buffer[bytesRead] = '\0';
-                    lineBuffer += buffer;
-                    
-                    size_t pos;
-                    while ((pos = lineBuffer.find('\n')) != std::string::npos) {
-                        std::string line = lineBuffer.substr(0, pos);
-                        if (outputCallback) {
-                            outputCallback(line);
-                        }
-                        lineBuffer = lineBuffer.substr(pos + 1);
-                    }
-                } else if (bytesRead == 0) {
-                    outOpen = false;
-                }
-            }
-            
-            if (errOpen && FD_ISSET(pipeErr[0], &readfds)) {
-                bytesRead = read(pipeErr[0], buffer, sizeof(buffer) - 1);
-                if (bytesRead > 0) {
-                    buffer[bytesRead] = '\0';
-                    std::string errBuffer = buffer;
-                    
-                    size_t pos;
-                    while ((pos = errBuffer.find('\n')) != std::string::npos) {
-                        std::string line = errBuffer.substr(0, pos);
-                        if (errorCallback) {
-                            errorCallback(line);
-                        } else if (outputCallback) {
-                            outputCallback(line);
-                        }
-                        errBuffer = errBuffer.substr(pos + 1);
-                    }
-                } else if (bytesRead == 0) {
-                    errOpen = false;
-                }
-            }
-        }
-    }
+    };
     
-    // Output remaining buffer
-    if (!lineBuffer.empty() && outputCallback) {
-        outputCallback(lineBuffer);
-    }
-    
+    // Both pipes at once, a line at a time: each one whole however the reads
+    // split it, the last one too when no newline ends it. The error output
+    // goes to outputCallback when there is no errorCallback.
+    LineSplitter outputLines(outputCallback);
+    LineSplitter errorLines(errorCallback ? errorCallback : outputCallback);
+    ReadPipesUntilClosed(
+        pipeOut[0], pipeErr[0],
+        [&](const char* data, size_t size) { outputLines.Feed(data, size); },
+        [&](const char* data, size_t size) { errorLines.Feed(data, size); },
+        stopper ? std::function<void()>(escalate) : std::function<void()>());
+    outputLines.Finish();
+    errorLines.Finish();
     close(pipeOut[0]);
     close(pipeErr[0]);
     
@@ -1578,16 +1637,12 @@ int ExecuteProcess(
         // A program can close its output and run on: keep the stop working
         // until it has gone.
         while (waitpid(pid, &status, WNOHANG) == 0) {
-            if (stopper->StopRequested()) {
-                const auto now = std::chrono::steady_clock::now();
-                if (stopAsked == std::chrono::steady_clock::time_point{}) stopAsked = now;
-                else if (now - stopAsked > std::chrono::seconds(2)) kill(-pid, SIGKILL);
-            }
+            escalate();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         stopper->Detach();
     } else {
-        waitpid(pid, &status, 0);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     }
     
     if (WIFEXITED(status)) {
@@ -1596,13 +1651,17 @@ int ExecuteProcess(
     if (WIFSIGNALED(status)) {
         return 128 + WTERMSIG(status);   // as a shell reports it: 143 for SIGTERM
     }
-    
     return -1;
 }
+} // namespace
 
 bool CommandExists(const std::string& command) {
     std::string fullPath = FindCommand(command);
     return !fullPath.empty();
+}
+
+std::vector<std::string> CommandLineArgumentsUtf8(int argc, char* argv[]) {
+    return std::vector<std::string>(argv, argv + argc);   // bytes, UTF-8 by convention
 }
 
 std::string FindCommand(const std::string& command) {
@@ -1653,6 +1712,120 @@ void SetEnvVar(const std::string& name, const std::string& value) {
 }
 
 #endif
+
+int ExecuteProcess(
+    const std::string& command,
+    const std::vector<std::string>& args,
+    const std::string& workDir,
+    std::function<void(const std::string&)> outputCallback,
+    std::function<void(const std::string&)> errorCallback,
+    ProcessStopper* stopper,
+    const ProcessEnvironment& environment
+) {
+    bool started = false;
+    const int exitCode = StartAndRead(command, args, workDir, outputCallback, errorCallback, stopper, environment, started);
+    return started ? exitCode : -1;
+}
+
+ProgramRun RunProgram(const std::vector<std::string>& commandLine, const RunOptions& options) {
+    ProgramRun run;
+    if (commandLine.empty()) return run;
+
+    // A program with a time limit runs with a stopper of its own, which a
+    // watchdog stops at the limit - or when the caller's is stopped: stopping
+    // the caller's at the limit would also end what the caller runs next (the
+    // rest of a build).
+    ProcessStopper limitStopper;
+    ProcessStopper* const callerStopper = options.stopper;
+    const bool limited = options.timeLimit.count() > 0;
+    ProcessStopper* stopper = limited ? &limitStopper : callerStopper;
+    std::mutex endMutex;
+    std::condition_variable ended;
+    bool finished = false;
+    std::atomic<bool> timedOut{false};
+    std::thread watchdog;
+    if (limited) {
+        if (callerStopper && callerStopper->StopRequested()) limitStopper.Stop();
+        try {
+            watchdog = std::thread([&] {
+                const auto deadline = std::chrono::steady_clock::now() + options.timeLimit;
+                std::unique_lock<std::mutex> lock(endMutex);
+                while (!finished) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= deadline) {
+                        timedOut = true;
+                        limitStopper.Stop();
+                        return;
+                    }
+                    if (callerStopper && callerStopper->StopRequested()) {
+                        limitStopper.Stop();
+                        return;
+                    }
+                    const auto step = callerStopper ? std::chrono::steady_clock::duration(std::chrono::milliseconds(100))
+                                                    : deadline - now;
+                    ended.wait_for(lock, (std::min)(step, deadline - now));
+                }
+            });
+        } catch (const std::system_error&) {
+            // No thread to be had: the program runs without its limit
+            stopper = callerStopper;
+        }
+    }
+
+    auto into = [](std::string& text) {
+        return [&text](const std::string& line) {
+            text += line;
+            text += '\n';
+        };
+    };
+    bool started = false;
+    run.exitCode = StartAndRead(commandLine.front(), std::vector<std::string>(commandLine.begin() + 1, commandLine.end()),
+                                options.workDir, into(run.output), into(run.error), stopper, options.environment, started);
+    {
+        std::lock_guard<std::mutex> lock(endMutex);
+        finished = true;
+    }
+    ended.notify_all();
+    if (watchdog.joinable()) watchdog.join();
+    run.started = started;
+    if (!started) run.exitCode = -1;
+    run.timedOut = timedOut;
+    return run;
+}
+
+bool RunCommand(const std::vector<std::string>& commandLine, std::string& output, std::string& error,
+                int& exitCode, const RunOptions& options) {
+    ProgramRun run = RunProgram(commandLine, options);
+    output += run.output;
+    error += run.error;
+    exitCode = run.exitCode;
+    return run.started;
+}
+
+PluginRuns::Scope::Scope(PluginRuns& runs) : runs(runs) {
+    std::lock_guard<std::mutex> lock(runs.mutex);
+    if (!runs.current) {
+        runs.current = &stopper;
+        runs.owner = std::this_thread::get_id();
+        inCharge = true;
+    }
+}
+
+PluginRuns::Scope::~Scope() {
+    if (!inCharge) return;
+    std::lock_guard<std::mutex> lock(runs.mutex);   // a Cancel stopping it has finished
+    runs.current = nullptr;
+}
+
+void PluginRuns::Cancel() {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (current) current->Stop();
+}
+
+ProcessStopper* PluginRuns::Stopper() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return current && owner == std::this_thread::get_id() ? current : nullptr;
+}
 
 } // namespace CoderBox
 } // namespace UltraCanvas

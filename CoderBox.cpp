@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / CoderBox
 
 #include "CoderBox.h"
+#include "Build/UCPathUtf8.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -36,9 +37,11 @@ CoderBoxConfig CoderBoxConfig::Default() {
     
     // Set default project path to user's home directory
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_MYDOCUMENTS, NULL, 0, path))) {
-        config.defaultProjectPath = std::string(path) + "\\CoderBox\\Projects";
+    // The W function, as UTF-8: the A one gave the Documents folder of a user
+    // named in another script than the ANSI code page's with '?' in it
+    wchar_t path[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_MYDOCUMENTS, NULL, 0, path))) {
+        config.defaultProjectPath = PathToUtf8(std::filesystem::path(path)) + "\\CoderBox\\Projects";
     } else {
         config.defaultProjectPath = "C:\\Users\\Public\\CoderBox\\Projects";
     }
@@ -55,7 +58,7 @@ CoderBoxConfig CoderBoxConfig::Default() {
 }
 
 bool CoderBoxConfig::LoadFromFile(const std::string& path) {
-    std::ifstream file(path);
+    std::ifstream file(PathFromUtf8(path));
     if (!file.is_open()) {
         return false;
     }
@@ -113,7 +116,7 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
 }
 
 bool CoderBoxConfig::SaveToFile(const std::string& path) const {
-    std::ofstream file(path);
+    std::ofstream file(PathFromUtf8(path));
     if (!file.is_open()) {
         return false;
     }
@@ -555,6 +558,7 @@ void CoderBox::Run() {
     // program runs in the project's folder, where it finds its own files
     std::vector<std::string> runCommand;
     std::string workDir;
+    ProcessEnvironment runEnvironment;   // the plugin's, for its run command
     if (!activeProject->cmake.enabled) {
         // Run is pressed on the window's thread, which does not wait for the
         // compiler search a moment after startup (a build does)
@@ -577,6 +581,7 @@ void CoderBox::Run() {
             runCommand = plugin->GetRunCommand(
                 sources, activeProject->ResolveBuildConfiguration(activeProject->GetActiveConfiguration()),
                 lastBuildResult);
+            runEnvironment = plugin->GetRunEnvironment();
             workDir = activeProject->rootDirectory;
         }
     }
@@ -600,7 +605,7 @@ void CoderBox::Run() {
 
     // Run (without Build) can be pressed before anything was built.
     std::error_code ec;
-    const std::filesystem::path binFile(std::u8string(outputPath.begin(), outputPath.end()));
+    const std::filesystem::path binFile = PathFromUtf8(outputPath);
     if (runCommand.size() == 1 && (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec))) {
         if (onError) onError("There is no built program to run yet" +
                              (outputPath.empty() ? std::string(".") : ":\n" + outputPath) +
@@ -624,11 +629,11 @@ void CoderBox::Run() {
 
     auto stopper = std::make_shared<ProcessStopper>();
     runStopper = stopper;
-    std::thread([this, binPath, runArgs, workDir, stopper]() {
+    std::thread([this, binPath, runArgs, workDir, stopper, runEnvironment]() {
         auto lineCb = [this](const std::string& line) {
             if (onRunOutput) onRunOutput(line + "\n");
         };
-        int exitCode = ExecuteProcess(binPath, runArgs, workDir, lineCb, lineCb, stopper.get());
+        int exitCode = ExecuteProcess(binPath, runArgs, workDir, lineCb, lineCb, stopper.get(), runEnvironment);
         if (stopper->StopRequested() && onRunOutput) onRunOutput("\n[Stopped]");
         if (onRunComplete) onRunComplete(exitCode);
         SetState(CoderBoxState::Ready);
@@ -668,9 +673,9 @@ bool CoderBox::LoadConfig() {
 
 std::string CoderBox::GetConfigFilePath() const {
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_APPDATA, NULL, 0, path))) {
-        return std::string(path) + "\\CoderBox\\config.ini";
+    wchar_t path[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, path))) {
+        return PathToUtf8(std::filesystem::path(path)) + "\\CoderBox\\config.ini";
     }
     return "coderbox.ini";
 #else

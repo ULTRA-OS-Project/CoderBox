@@ -335,6 +335,7 @@ public:
     std::vector<std::string> GetRunCommand(const std::vector<std::string>& sourceFiles,
                                            const BuildConfiguration& config,
                                            const BuildResult& lastBuild) override;
+    ProcessEnvironment GetRunEnvironment() const override;
     
     // ===== JAVA-SPECIFIC METHODS =====
     
@@ -598,10 +599,8 @@ private:
     std::string detectedVersionString;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     // Cached data
     bool installationDetected = false;

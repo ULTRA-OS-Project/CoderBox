@@ -259,7 +259,7 @@ void UCPythonPlugin::CompileAsync(
     }
     
     buildInProgress = true;
-    cancelRequested = false;
+   
     
     buildThread = std::thread([this, sourceFiles, config, onComplete, onOutputLine, onProgress]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -271,6 +271,7 @@ void UCPythonPlugin::CompileAsync(
 BuildResult UCPythonPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     
     BuildResult result;
     result.success = false;
@@ -358,17 +359,7 @@ BuildResult UCPythonPlugin::CompileSync(
 }
 
 void UCPythonPlugin::Cancel() {
-    cancelRequested = true;
-    
-    // Kill current process if running
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCPythonPlugin::IsBuildInProgress() const {
@@ -1407,13 +1398,16 @@ bool UCPythonPlugin::StartDebugServer(const std::string& scriptPath, int port, b
     
     args.push_back(scriptPath);
     
-    // Start async
+    // Start async, with a stopper of its own: StopDebugServer ends it (it
+    // killed a process handle that was never set, and the server ran on)
+    if (debugThread.joinable()) debugThread.join();   // the last one has ended
     debugServerRunning = true;
+    debugStopper.Reset();
     
     debugThread = std::thread([this, args]() {
-        std::string output, error;
-        int exitCode;
-        ExecuteCommand(args, output, error, exitCode);
+        RunOptions options;
+        options.stopper = &debugStopper;
+        RunProgram(args, options);
         debugServerRunning = false;
     });
     
@@ -1422,16 +1416,8 @@ bool UCPythonPlugin::StartDebugServer(const std::string& scriptPath, int port, b
 
 void UCPythonPlugin::StopDebugServer() {
     if (!debugServerRunning) return;
-    
-    if (debugProcess) {
-#ifdef _WIN32
-        TerminateProcess(debugProcess, 0);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(debugProcess)), SIGTERM);
-#endif
-        debugProcess = nullptr;
-    }
-    
+    debugStopper.Stop();
+    if (debugThread.joinable()) debugThread.join();
     debugServerRunning = false;
 }
 
@@ -1488,129 +1474,9 @@ bool UCPythonPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                     std::string& output,
                                     std::string& error,
                                     int& exitCode) {
-    if (args.empty()) return false;
-    
-    // Build command string
-    // Each argument quoted as Windows splits it again (WindowsCommandLine)
-    std::string command = WindowsCommandLine(args);
-    
-#ifdef _WIN32
-    // Windows implementation using CreateProcess
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE hStdOutRead, hStdOutWrite;
-    HANDLE hStdErrRead, hStdErrWrite;
-    
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &sa, 0);
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &sa, 0);
-    SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.hStdOutput = hStdOutWrite;
-    si.hStdError = hStdErrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    
-    PROCESS_INFORMATION pi = {};
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(command.c_str()), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-        return false;
-    }
-    
-    CloseHandle(hStdOutWrite);
-    CloseHandle(hStdErrWrite);
-    
-    currentProcess = pi.hProcess;
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(hStdOutRead, hStdErrRead,
-                      [&](const char* data, size_t size) { output.append(data, size); },
-                      [&](const char* data, size_t size) { error.append(data, size); });
-    
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    
-    DWORD dwExitCode;
-    GetExitCodeProcess(pi.hProcess, &dwExitCode);
-    exitCode = static_cast<int>(dwExitCode);
-    
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hStdOutRead);
-    CloseHandle(hStdErrRead);
-    
-    currentProcess = nullptr;
-    return true;
-    
-#else
-    // Unix implementation using fork/exec
-    int stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdoutPipe) == -1 || pipe(stderrPipe) == -1) {
-        return false;
-    }
-    
-    pid_t pid = fork();
-    
-    if (pid == -1) {
-        return false;
-    }
-    
-    if (pid == 0) {
-        // Child process
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        // Convert args to char**
-        std::vector<char*> cargs;
-        for (const auto& arg : args) {
-            cargs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        cargs.push_back(nullptr);
-        
-        execvp(cargs[0], cargs.data());
-        _exit(127);
-    }
-    
-    // Parent process
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that fills its error pipe (a few dozen KB of errors) waits on
-    // it and never closes its output, and the build never ends
-    ReadPipesTogether(stdoutPipe[0], stderrPipe[0],
-        [&](const char* data, size_t size) { output.append(data, size); },
-        [&](const char* data, size_t size) { error.append(data, size); });
-    
-    close(stdoutPipe[0]);
-    close(stderrPipe[0]);
-    
-    int status;
-    waitpid(pid, &status, 0);
-    
-    if (WIFEXITED(status)) {
-        exitCode = WEXITSTATUS(status);
-    } else {
-        exitCode = -1;
-    }
-    
-    currentProcess = nullptr;
-    return true;
-#endif
+    RunOptions options;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 void UCPythonPlugin::SetConfig(const PythonPluginConfig& config) {

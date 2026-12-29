@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCGDBPlugin.h"
+#include "../../Build/UCPathUtf8.h"
 #include <sstream>
 #include <iomanip>
 #include <fstream>
@@ -478,8 +479,8 @@ bool UCGDBPlugin::EnsureScopeHelper() {
     std::string path;
     try {
         namespace fs = std::filesystem;
-        path = (fs::temp_directory_path() / "coderbox_cb_scopes.py").string();
-        std::ofstream f(path, std::ios::trunc | std::ios::binary);
+        path = PathToUtf8(fs::temp_directory_path() / "coderbox_cb_scopes.py");
+        std::ofstream f(PathFromUtf8(path), std::ios::trunc | std::ios::binary);
         if (!f) { scopeHelperState_ = 2; return false; }
         f << kScopeHelperPy;
         f.close();

@@ -6,6 +6,8 @@
 
 #include "CoderBox.h"                // Business logic layer
 #include "UI/UCCoderBox_Core.h"      // UI layer
+#include "Build/UCPathUtf8.h"
+#include "Build/UCProcess.h"
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "Debug/Core/UCDebugManager.h"   // GDB debugger backend
 #endif
@@ -50,9 +52,12 @@ void PrintVersion() {
  */
 CoderBoxConfiguration ParseArguments(int argc, char* argv[], std::string& projectPath) {
     CoderBoxConfiguration config;
+    // As UTF-8: a folder named in any script is opened as it is named
+    const std::vector<std::string> arguments = UltraCanvas::CoderBox::CommandLineArgumentsUtf8(argc, argv);
+    argc = static_cast<int>(arguments.size());
     
     for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
+        std::string arg = arguments[i];
         
         if (arg == "--help" || arg == "-h") {
             PrintUsage(argv[0]);
@@ -72,10 +77,10 @@ CoderBoxConfiguration ParseArguments(int argc, char* argv[], std::string& projec
             config.highContrast = true;
         }
         else if (arg == "--width" && i + 1 < argc) {
-            config.windowWidth = std::stoi(argv[++i]);
+            config.windowWidth = std::stoi(arguments[++i]);
         }
         else if (arg == "--height" && i + 1 < argc) {
-            config.windowHeight = std::stoi(argv[++i]);
+            config.windowHeight = std::stoi(arguments[++i]);
         }
         else if (arg[0] != '-') {
             // Assume it's a project file
@@ -305,8 +310,8 @@ int main(int argc, char* argv[]) {
     if (!projectPath.empty()) {
         std::cout << "Opening project: " << projectPath << std::endl;
         namespace fs = std::filesystem;
-        fs::path p(projectPath);
-        if (fs::is_directory(p)) {
+        std::error_code ec;
+        if (fs::is_directory(UltraCanvas::CoderBox::PathFromUtf8(projectPath), ec)) {
             // Folder path: hand its CMake project or .ucproj to the business
             // layer, then populate the UI tree. Mirrors the File>Open Folder
             // menu flow.

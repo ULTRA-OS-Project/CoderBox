@@ -7,6 +7,7 @@
 #include "UCCMakeParser.h"
 #include "./UCBuildManager.h"
 #include "./UCBuildOutput.h"
+#include "UCPathUtf8.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -709,7 +710,7 @@ std::string UCCMakeParser::GetVariable(const std::string& name) const {
 // ============================================================================
 
 std::string UCCMakeParser::ReadFile(const std::string& filePath) {
-    std::ifstream file(filePath);
+    std::ifstream file(PathFromUtf8(filePath));
     if (!file.is_open()) {
         return "";
     }

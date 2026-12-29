@@ -2,7 +2,7 @@
 // CoderBox against the compilers on this computer, run for real: each builds
 // a program, which is run, and a file with an error in it, whose error must
 // arrive where the build manager reads it - one error, in that file, on that
-// line - from a folder with a space in its name. A plugin's build is read as
+// line - from a folder with a space and an "é" in its name. A plugin's build is read as
 // UCBuildManager reads it (GCC and FreePascal output by its parser, the other
 // plugins' own messages); a CMake build (make, MSBuild, which lists each
 // error twice) and Visual C++ (cl) line by line with the parser CMake builds
@@ -157,10 +157,11 @@ void ExpectErrors(Case& c, const Reading& reading, int errors, const fs::path& f
 }
 
 // Runs @p command; what it printed (both outputs) and its exit code
-int Run(const std::vector<std::string>& command, const fs::path& workDir, std::string& printed) {
+int Run(const std::vector<std::string>& command, const fs::path& workDir, std::string& printed,
+        const ProcessEnvironment& environment = {}) {
     if (command.empty()) return -1;
     return ExecuteProcess(command[0], std::vector<std::string>(command.begin() + 1, command.end()), U8(workDir),
-                          [&printed](const std::string& l) { printed += l + "\n"; }, nullptr);
+                          [&printed](const std::string& l) { printed += l + "\n"; }, nullptr, nullptr, environment);
 }
 
 // A plugin's language: a program that prints @p greeting, and a file with
@@ -185,7 +186,7 @@ void RunPluginCase(Case& c, const PluginCase& pc, IUCCompilerPlugin& plugin, con
 
     BuildConfiguration config;
     config.outputDirectory = U8(dir / "out");
-    config.outputName = good.stem().string();
+    config.outputName = U8(good.stem());
     fs::create_directories(dir / "out");   // the build manager makes it before a build
     BuildResult built = plugin.CompileSync({U8(good)}, config);
     if (!built.success) {
@@ -194,7 +195,7 @@ void RunPluginCase(Case& c, const PluginCase& pc, IUCCompilerPlugin& plugin, con
     } else {
         const auto command = plugin.GetRunCommand({U8(good)}, config, built);
         std::string printed;
-        const int code = Run(command, dir, printed);
+        const int code = Run(command, dir, printed, plugin.GetRunEnvironment());
         if (code != 0 || printed.find(pc.greeting) == std::string::npos) {
             std::string line;
             for (const auto& a : command) line += a + " ";
@@ -205,7 +206,7 @@ void RunPluginCase(Case& c, const PluginCase& pc, IUCCompilerPlugin& plugin, con
     }
 
     BuildConfiguration badConfig = config;
-    badConfig.outputName = bad.stem().string();
+    badConfig.outputName = U8(bad.stem());
     BuildResult failed = plugin.CompileSync({U8(bad)}, badConfig);
     if (failed.success) c.Fail("the file with an error built");
     ExpectErrors(c, ReadLikeBuildManager(type, failed), pc.errors, bad, pc.errorLine, failed.rawOutput);
@@ -237,7 +238,12 @@ int main(int argc, char** argv) {
     auto mustHave = [&required](const std::string& name) { return required.count("all") > 0 || required.count(name) > 0; };
 
     std::error_code ec;
-    const fs::path root = fs::temp_directory_path() / "CoderBox toolchain tests" / "src dir";
+    // A space and a non-ASCII letter: each program gets the folder as UTF-8
+    // turned into UTF-16 (CreateProcessW), and each error has to name it as
+    // CoderBox reads it back - from a compiler that prints it in the ANSI
+    // code page (MinGW's gcc, javac 8) too. "é" is in every Western code page,
+    // so a compiler that only takes ANSI names (gcc) still finds the file.
+    const fs::path root = fs::temp_directory_path() / "CoderBox toolchain tests" / fs::path(u8"src dir \u00e9");
     fs::remove_all(root.parent_path(), ec);
     fs::create_directories(root);
     std::cout << "Sources in " << U8(root) << "\n";

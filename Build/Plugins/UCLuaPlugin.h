@@ -509,8 +509,8 @@ private:
                         std::string& output,
                         std::string& error,
                         int& exitCode,
-                        const std::string& input = "",
-                        const std::string& workingDir = "");
+                        const std::string& workingDir = "",
+                        const ProcessEnvironment& environment = {});
     
     std::string BuildPackagePath() const;
     std::string BuildCPath() const;
@@ -528,10 +528,8 @@ private:
     LuaVersion detectedVersion = LuaVersion::Unknown;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     // REPL state
     std::unique_ptr<LuaReplSession> replSession;

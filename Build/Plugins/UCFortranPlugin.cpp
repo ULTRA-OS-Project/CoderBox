@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCFortranPlugin.h"
+#include "../UCPathUtf8.h"
 #include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
@@ -264,7 +265,7 @@ void UCFortranPlugin::CompileAsync(
     }
     
     buildInProgress = true;
-    cancelRequested = false;
+   
     
     buildThread = std::thread([this, sourceFiles, config, onComplete, onOutputLine, onProgress]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -276,6 +277,7 @@ void UCFortranPlugin::CompileAsync(
 BuildResult UCFortranPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     
     BuildResult result;
     result.success = false;
@@ -336,15 +338,7 @@ BuildResult UCFortranPlugin::CompileSync(
 }
 
 void UCFortranPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCFortranPlugin::IsBuildInProgress() const {
@@ -745,7 +739,7 @@ std::vector<FortranModuleInfo> UCFortranPlugin::ScanModules(const std::vector<st
 
 void UCFortranPlugin::ParseModuleFromSource(const std::string& sourceFile, 
                                             std::vector<FortranModuleInfo>& modules) {
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file.is_open()) return;
     
     std::string line;
@@ -874,14 +868,14 @@ std::string UCFortranPlugin::FindModuleFile(const std::string& moduleName) {
     // Check module output directory first
     if (!pluginConfig.moduleOutputDir.empty()) {
         std::string path = pluginConfig.moduleOutputDir + "/" + modFile;
-        std::ifstream test(path);
+        std::ifstream test(PathFromUtf8(path));
         if (test.good()) return path;
     }
     
     // Check module search paths
     for (const auto& dir : pluginConfig.modulePaths) {
         std::string path = dir + "/" + modFile;
-        std::ifstream test(path);
+        std::ifstream test(PathFromUtf8(path));
         if (test.good()) return path;
     }
     
@@ -906,7 +900,7 @@ bool UCFortranPlugin::IsFixedForm(const std::string& filePath) const {
 std::vector<FortranProgramUnit> UCFortranPlugin::ScanProgramUnits(const std::string& sourceFile) {
     std::vector<FortranProgramUnit> units;
     
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file.is_open()) return units;
     
     std::string line;
@@ -1043,121 +1037,9 @@ bool UCFortranPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                      std::string& output,
                                      std::string& error,
                                      int& exitCode) {
-    if (args.empty()) return false;
-    
-    // Each argument quoted as Windows splits it again (WindowsCommandLine)
-    std::string command = WindowsCommandLine(args);
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE hStdOutRead, hStdOutWrite, hStdErrRead, hStdErrWrite;
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &sa, 0);
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &sa, 0);
-    SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.hStdOutput = hStdOutWrite;
-    si.hStdError = hStdErrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    
-    PROCESS_INFORMATION pi = {};
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(command.c_str()), NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        CloseHandle(hStdOutRead); CloseHandle(hStdOutWrite);
-        CloseHandle(hStdErrRead); CloseHandle(hStdErrWrite);
-        return false;
-    }
-    
-    CloseHandle(hStdOutWrite);
-    CloseHandle(hStdErrWrite);
-    
-    currentProcess = pi.hProcess;
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(hStdOutRead, hStdErrRead,
-                      [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    
-    DWORD dwExitCode;
-    GetExitCodeProcess(pi.hProcess, &dwExitCode);
-    exitCode = static_cast<int>(dwExitCode);
-    
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hStdOutRead);
-    CloseHandle(hStdErrRead);
-    
-    currentProcess = nullptr;
-    return true;
-#else
-    int stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdoutPipe) == -1 || pipe(stderrPipe) == -1) return false;
-    
-    pid_t pid = fork();
-    
-    if (pid == -1) {
-        close(stdoutPipe[0]); close(stdoutPipe[1]);
-        close(stderrPipe[0]); close(stderrPipe[1]);
-        return false;
-    }
-    
-    if (pid == 0) {
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        std::vector<char*> cargs;
-        for (const auto& arg : args) {
-            cargs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        cargs.push_back(nullptr);
-        
-        execvp(cargs[0], cargs.data());
-        _exit(127);
-    }
-    
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that fills its error pipe (a few dozen KB of errors) waits on
-    // it and never closes its output, and the build never ends
-    ReadPipesTogether(stdoutPipe[0], stderrPipe[0],
-        [&](const char* data, size_t size) { output.append(data, size); },
-        [&](const char* data, size_t size) { error.append(data, size); });
-    
-    close(stdoutPipe[0]);
-    close(stderrPipe[0]);
-    
-    int status;
-    waitpid(pid, &status, 0);
-    
-    if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) exitCode = 128 + WTERMSIG(status);
-    else exitCode = -1;
-    
-    currentProcess = nullptr;
-    return true;
-#endif
+    RunOptions options;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

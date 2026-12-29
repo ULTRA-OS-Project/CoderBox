@@ -3,6 +3,7 @@
 // Version: 1.0.0
 
 #include "UCJavaPlugin.h"
+#include "../UCPathUtf8.h"
 #include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
@@ -30,7 +31,8 @@ namespace CoderBox {
 
 JavaPluginConfig JavaPluginConfig::Default() {
     JavaPluginConfig config;
-    const char* javaHome = std::getenv("JAVA_HOME");
+    const std::string javaHomeValue = GetEnvVar("JAVA_HOME");   // UTF-8, as every path here
+    const char* javaHome = javaHomeValue.empty() ? nullptr : javaHomeValue.c_str();
     if (javaHome) {
         config.javaHome = javaHome;
 #ifdef _WIN32
@@ -88,7 +90,7 @@ bool UCJavaPlugin::DetectInstallation() {
     
     std::vector<std::string> paths = {pluginConfig.javacPath, "javac",
 #ifdef _WIN32
-        std::string(std::getenv("ProgramFiles") ? std::getenv("ProgramFiles") : "") + "\\Java\\jdk-21\\bin\\javac.exe"
+        GetEnvVar("ProgramFiles") + "\\Java\\jdk-21\\bin\\javac.exe"
 #else
         "/usr/bin/javac", "/usr/lib/jvm/java-21-openjdk/bin/javac", "/usr/lib/jvm/default-java/bin/javac"
 #endif
@@ -159,7 +161,7 @@ std::vector<std::string> UCJavaPlugin::ListInstalledJDKs() {
             while ((e = readdir(d))) {
                 if (e->d_name[0] != '.') {
                     std::string jh = dir + "/" + e->d_name;
-                    std::ifstream t(jh + "/bin/javac"); if (t.good()) jdks.push_back(jh);
+                    std::ifstream t(PathFromUtf8(jh + "/bin/javac")); if (t.good()) jdks.push_back(jh);
                 }
             }
             closedir(d);
@@ -201,13 +203,14 @@ void UCJavaPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
         if (onComplete) onComplete(r);
         return;
     }
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, files, cfg, onComplete]() {
         BuildResult r = CompileSync(files, cfg); buildInProgress = false; if (onComplete) onComplete(r);
     });
 }
 
 BuildResult UCJavaPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result; result.success = false;
     if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"}); result.errorCount = 1; return result; }
     
@@ -236,15 +239,7 @@ BuildResult UCJavaPlugin::CompileSync(const std::vector<std::string>& files, con
 }
 
 void UCJavaPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 // Run: java with the classes' folder on the class path and the class that
@@ -260,13 +255,13 @@ std::vector<std::string> UCJavaPlugin::GetRunCommand(
     static const std::regex packageRe(R"(^\s*package\s+([\w.]+)\s*;)");
     static const std::regex mainRe(R"(static\s+void\s+main\s*\()");
     for (const auto& file : sourceFiles) {
-        std::ifstream in(file);
+        std::ifstream in(PathFromUtf8(file));
         if (!in) continue;
         std::stringstream text;
         text << in.rdbuf();
         const std::string content = text.str();
         if (!std::regex_search(content, mainRe)) continue;
-        std::string stem = std::filesystem::path(file).stem().string();
+        std::string stem = PathToUtf8(PathFromUtf8(file).stem());
         std::smatch m;
         std::string package;
         std::istringstream lines(content);
@@ -281,7 +276,7 @@ std::vector<std::string> UCJavaPlugin::GetRunCommand(
     if (mainClass.empty()) return {};
 
     std::string classDir = cfg.outputDirectory.empty() ? pluginConfig.outputDirectory : cfg.outputDirectory;
-    if (classDir.empty()) classDir = std::filesystem::path(mainSource).parent_path().string();
+    if (classDir.empty()) classDir = PathToUtf8(PathFromUtf8(mainSource).parent_path());
     std::vector<std::string> args = {GetJavaExecutable(), "-cp", classDir, mainClass};
     for (const auto& arg : cfg.extraArgs) args.push_back(arg);
     return args;
@@ -562,7 +557,7 @@ std::vector<std::string> UCJavaPlugin::ListJarContents(const std::string& jarFil
 
 JarInfo UCJavaPlugin::GetJarInfo(const std::string& jarFile) {
     JarInfo info; info.path = jarFile;
-    std::ifstream f(jarFile, std::ios::binary | std::ios::ate); if (f) info.fileSize = f.tellg();
+    std::ifstream f(PathFromUtf8(jarFile), std::ios::binary | std::ios::ate); if (f) info.fileSize = f.tellg();
     auto contents = ListJarContents(jarFile);
     for (const auto& e : contents) {
         if (e.find(".class") != std::string::npos) { info.classEntries.push_back(e); if (e == "module-info.class") info.isModular = true; }
@@ -614,9 +609,9 @@ BuildResult UCJavaPlugin::CompileModule(const std::string& modSrcDir, const std:
     std::vector<std::string> sourceFiles;
     // std::filesystem rather than `find`, so that Windows finds them too
     std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(modSrcDir, ec), end; !ec && it != end; it.increment(ec)) {
+    for (std::filesystem::recursive_directory_iterator it(PathFromUtf8(modSrcDir), ec), end; !ec && it != end; it.increment(ec)) {
         if (it->is_regular_file(ec) && it->path().extension() == ".java") {
-            sourceFiles.push_back(it->path().string());
+            sourceFiles.push_back(PathToUtf8(it->path()));
         }
     }
     std::sort(sourceFiles.begin(), sourceFiles.end());
@@ -662,7 +657,7 @@ BuildResult UCJavaPlugin::CompileModule(const std::string& modSrcDir, const std:
 
 JavaModuleInfo UCJavaPlugin::GetModuleInfo(const std::string& path) {
     JavaModuleInfo info;
-    std::ifstream f(path); if (!f) return info;
+    std::ifstream f(PathFromUtf8(path)); if (!f) return info;
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     
     static const std::regex modRe(R"((?:open\s+)?module\s+(\S+)\s*\{)"); std::smatch m;
@@ -698,7 +693,7 @@ bool UCJavaPlugin::CreateModularJar(const std::string& jarFile, const std::strin
 
 JavaClassInfo UCJavaPlugin::ParseClassInfo(const std::string& srcFile) {
     JavaClassInfo info; info.sourceFile = srcFile;
-    std::ifstream f(srcFile); if (!f) return info;
+    std::ifstream f(PathFromUtf8(srcFile)); if (!f) return info;
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     ParseClassFromSource(content, srcFile, info);
     return info;
@@ -720,27 +715,38 @@ void UCJavaPlugin::ParseClassFromSource(const std::string& src, const std::strin
     if (std::regex_search(src, m, extRe)) info.superClass = m[1];
 }
 
-std::vector<JavaClassInfo> UCJavaPlugin::ScanClasses(const std::string& directory) {
-    std::vector<JavaClassInfo> classes;
-#ifndef _WIN32
-    // Recursively find .java files
-    std::string out, err; int code;
-    if (ExecuteCommand({"find", directory, "-name", "*.java", "-type", "f"}, out, err, code) && code == 0) {
-        std::istringstream iss(out); std::string file;
-        while (std::getline(iss, file)) {
-            if (!file.empty()) {
-                auto info = ParseClassInfo(file);
-                if (!info.name.empty()) classes.push_back(info);
-            }
+namespace {
+// The .java files under @p directory whose name @p wanted accepts, sorted:
+// std::filesystem rather than `find`, which Windows does not have (its FIND
+// searches text), and with the names as UTF-8
+std::vector<std::string> JavaFilesUnder(const std::string& directory, bool (*wanted)(const std::string& name)) {
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(PathFromUtf8(directory), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code typeError;
+        if (!it->is_regular_file(typeError)) continue;
+        const std::string name = PathToUtf8(it->path().filename());
+        if (name.size() > 5 && name.compare(name.size() - 5, 5, ".java") == 0 && wanted(name)) {
+            files.push_back(PathToUtf8(it->path()));
         }
     }
-#endif
+    std::sort(files.begin(), files.end());
+    return files;
+}
+} // namespace
+
+std::vector<JavaClassInfo> UCJavaPlugin::ScanClasses(const std::string& directory) {
+    std::vector<JavaClassInfo> classes;
+    for (const auto& file : JavaFilesUnder(directory, [](const std::string&) { return true; })) {
+        auto info = ParseClassInfo(file);
+        if (!info.name.empty()) classes.push_back(info);
+    }
     return classes;
 }
 
 std::vector<JavaMethodInfo> UCJavaPlugin::GetMethods(const std::string& srcFile) {
     std::vector<JavaMethodInfo> methods;
-    std::ifstream f(srcFile); if (!f) return methods;
+    std::ifstream f(PathFromUtf8(srcFile)); if (!f) return methods;
     
     std::string line; int lineNum = 0;
     static const std::regex methodRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(synchronized)?\s*([\w<>\[\],\s]+)\s+(\w+)\s*\(([^)]*)\))");
@@ -779,7 +785,7 @@ std::vector<JavaMethodInfo> UCJavaPlugin::GetMethods(const std::string& srcFile)
 
 std::vector<JavaFieldInfo> UCJavaPlugin::GetFields(const std::string& srcFile) {
     std::vector<JavaFieldInfo> fields;
-    std::ifstream f(srcFile); if (!f) return fields;
+    std::ifstream f(PathFromUtf8(srcFile)); if (!f) return fields;
     
     std::string line; int lineNum = 0;
     static const std::regex fieldRe(R"((public|private|protected)?\s*(static)?\s*(final)?\s*(volatile)?\s*([\w<>\[\]]+)\s+(\w+)\s*[;=])");
@@ -806,7 +812,7 @@ std::vector<JavaFieldInfo> UCJavaPlugin::GetFields(const std::string& srcFile) {
 
 std::vector<std::string> UCJavaPlugin::GetImports(const std::string& srcFile) {
     std::vector<std::string> imports;
-    std::ifstream f(srcFile); if (!f) return imports;
+    std::ifstream f(PathFromUtf8(srcFile)); if (!f) return imports;
     std::string line; std::regex impRe(R"(import\s+(static\s+)?([\w.*]+)\s*;)");
     while (std::getline(f, line)) {
         std::smatch m;
@@ -816,7 +822,7 @@ std::vector<std::string> UCJavaPlugin::GetImports(const std::string& srcFile) {
 }
 
 std::string UCJavaPlugin::GetPackage(const std::string& srcFile) {
-    std::ifstream f(srcFile); if (!f) return "";
+    std::ifstream f(PathFromUtf8(srcFile)); if (!f) return "";
     std::string line; std::regex pkgRe(R"(package\s+([\w.]+)\s*;)");
     while (std::getline(f, line)) { std::smatch m; if (std::regex_search(line, m, pkgRe)) return m[1]; }
     return "";
@@ -877,19 +883,16 @@ BuildResult UCJavaPlugin::RunAllTests(const std::string& testDir, std::function<
 
 std::vector<std::string> UCJavaPlugin::FindTestClasses(const std::string& directory) {
     std::vector<std::string> testClasses;
-#ifndef _WIN32
-    std::string out, err; int code;
-    if (ExecuteCommand({"find", directory, "-name", "*Test.java", "-o", "-name", "*Tests.java", "-type", "f"}, out, err, code) && code == 0) {
-        std::istringstream iss(out); std::string file;
-        while (std::getline(iss, file)) {
-            if (!file.empty()) {
-                // Extract class name from file
-                auto info = ParseClassInfo(file);
-                if (!info.fullName.empty()) testClasses.push_back(info.fullName);
-            }
-        }
+    auto isTest = [](const std::string& name) {
+        auto endsWith = [&name](const std::string& tail) {
+            return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+        };
+        return endsWith("Test.java") || endsWith("Tests.java");
+    };
+    for (const auto& file : JavaFilesUnder(directory, isTest)) {
+        auto info = ParseClassInfo(file);
+        if (!info.fullName.empty()) testClasses.push_back(info.fullName);
     }
-#endif
     return testClasses;
 }
 
@@ -905,55 +908,40 @@ void UCJavaPlugin::SetConfig(const JavaPluginConfig& cfg) {
 // COMMAND EXECUTION
 // ============================================================================
 
-bool UCJavaPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error, int& exitCode, const std::string& cwd) {
-    if (args.empty()) return false;
-    
-    std::string cmd = WindowsCommandLine(args);   // each argument quoted as Windows splits it again
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
-    HANDLE oR, oW, eR, eW;
-    CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
-    SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
-    CloseHandle(oW); CloseHandle(eW);
-    currentProcess = pi.hProcess;
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); exitCode = static_cast<int>(ec);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(oR); CloseHandle(eR);
-    currentProcess = nullptr; return true;
-#else
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) return false;
-    pid_t pid = fork();
-    if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
-    if (pid == 0) {
-        close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
-        if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
-        std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
-        execvp(ca[0], ca.data()); _exit(127);
-    }
-    close(op[1]); close(ep[1]);
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that fills its error pipe (a few dozen KB of errors) waits on
-    // it and never closes its output, and the build never ends
-    ReadPipesTogether(op[0], ep[0],
-        [&](const char* data, size_t size) { output.append(data, size); },
-        [&](const char* data, size_t size) { error.append(data, size); });
-    close(op[0]); close(ep[0]);
-    int st; waitpid(pid, &st, 0);
-    if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;
-    currentProcess = nullptr; return true;
+namespace {
+// What javac and java get on top of CoderBox's environment. On Linux the JDK
+// reads file names in the locale's character set (sun.jnu.encoding), and a
+// CoderBox started without one (LANG unset, "C", "POSIX": a service, a
+// minimal container) made that ASCII: "src dir \u00e9/Hello.java" was "Invalid
+// filename". Then they get the UTF-8 locale every glibc has.
+const ProcessEnvironment& JavaEnvironment() {
+    static const ProcessEnvironment environment = [] {
+        ProcessEnvironment extra;
+#ifdef __linux__
+        std::string locale = GetEnvVar("LC_ALL");
+        if (locale.empty()) locale = GetEnvVar("LC_CTYPE");
+        if (locale.empty()) locale = GetEnvVar("LANG");
+        std::transform(locale.begin(), locale.end(), locale.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (locale.find("utf-8") == std::string::npos && locale.find("utf8") == std::string::npos) {
+            extra.emplace_back("LC_ALL", "C.UTF-8");
+        }
 #endif
+        return extra;
+    }();
+    return environment;
+}
+} // namespace
+
+ProcessEnvironment UCJavaPlugin::GetRunEnvironment() const {
+    return JavaEnvironment();   // java reads the class path as javac reads file names
+}
+
+bool UCJavaPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error, int& exitCode, const std::string& cwd) {
+    RunOptions options;
+    options.workDir = cwd;
+    options.environment = JavaEnvironment();
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

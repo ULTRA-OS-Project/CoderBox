@@ -362,59 +362,17 @@ UCRustPlugin::AuditResult UCRustPlugin::CargoAudit(const std::string& proj, std:
 // ============================================================================
 
 bool UCRustPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& out, std::string& err, int& code, const std::string& cwd) {
-    if (args.empty()) return false;
-    std::string cmd = WindowsCommandLine(args);   // each argument quoted as Windows splits it again
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
-    HANDLE oR, oW, eR, eW;
-    CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
-    SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
-    CloseHandle(oW); CloseHandle(eW);
-    currentProcess = pi.hProcess;
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) out.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) err.append(data, size); });
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); code = static_cast<int>(ec);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(oR); CloseHandle(eR);
-    currentProcess = nullptr; return true;
-#else
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) return false;
-    pid_t pid = fork();
-    if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
-    if (pid == 0) {
-        close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
-        if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
-        std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
-        execvp(ca[0], ca.data()); _exit(127);
-    }
-    close(op[1]); close(ep[1]);
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that fills its error pipe (a few dozen KB of errors) waits on
-    // it and never closes its output, and the build never ends
-    ReadPipesTogether(op[0], ep[0],
-        [&](const char* data, size_t size) { out.append(data, size); },
-        [&](const char* data, size_t size) { err.append(data, size); });
-    close(op[0]); close(ep[0]);
-    int st; waitpid(pid, &st, 0);
-    if (WIFEXITED(st)) code = WEXITSTATUS(st); else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st); else code = -1;
-    currentProcess = nullptr; return true;
-#endif
+    RunOptions options;
+    options.workDir = cwd;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, out, err, code, options);
 }
 
 bool UCRustPlugin::ExecuteCommandAsync(const std::vector<std::string>& args, std::function<void(const std::string&)> onLine, std::function<void(int)> onDone, const std::string& cwd) {
     if (buildInProgress) return false;
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, args, onLine, onDone, cwd]() {
+        PluginRuns::Scope command(runs);   // what Cancel ends
         std::string out, err; int code; ExecuteCommand(args, out, err, code, cwd);
         if (onLine) { std::istringstream iss(out); std::string line; while (std::getline(iss, line)) onLine(line); std::istringstream eis(err); while (std::getline(eis, line)) onLine(line); }
         buildInProgress = false; if (onDone) onDone(code);

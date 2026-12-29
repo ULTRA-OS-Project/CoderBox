@@ -4,6 +4,7 @@
 // Last Modified: 2025-12-27
 
 #include "UCRustPlugin.h"
+#include "../UCPathUtf8.h"
 #include <algorithm>
 #include <sstream>
 #include <fstream>
@@ -114,7 +115,7 @@ RustTarget RustTarget::Parse(const std::string& triple) {
 RustPluginConfig RustPluginConfig::Default() {
     RustPluginConfig config;
 #ifdef _WIN32
-    std::string home = std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : "";
+    std::string home = GetEnvVar("USERPROFILE");   // UTF-8: a user name with an accent
     std::string bin = home + "\\.cargo\\bin\\";
     config.rustcPath = bin + "rustc.exe";
     config.cargoPath = bin + "cargo.exe";
@@ -122,7 +123,7 @@ RustPluginConfig RustPluginConfig::Default() {
     config.rustfmtPath = bin + "rustfmt.exe";
     config.clippyDriverPath = bin + "clippy-driver.exe";
 #else
-    std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
+    std::string home = GetEnvVar("HOME");
     std::string bin = home + "/.cargo/bin/";
     config.rustcPath = bin + "rustc";
     config.cargoPath = bin + "cargo";
@@ -190,9 +191,9 @@ bool UCRustPlugin::DetectInstallation() {
     std::string output, error; int exitCode;
     std::vector<std::string> paths = {pluginConfig.cargoPath, "cargo",
 #ifdef _WIN32
-        "C:\\Users\\" + std::string(std::getenv("USERNAME") ? std::getenv("USERNAME") : "") + "\\.cargo\\bin\\cargo.exe"
+        GetEnvVar("USERPROFILE") + "\\.cargo\\bin\\cargo.exe"   // the profile is not always C:\\Users\\<name>
 #else
-        "/usr/bin/cargo", "/usr/local/bin/cargo", std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.cargo/bin/cargo"
+        "/usr/bin/cargo", "/usr/local/bin/cargo", GetEnvVar("HOME") + "/.cargo/bin/cargo"
 #endif
     };
     for (const auto& p : paths) {
@@ -255,13 +256,14 @@ void UCRustPlugin::CompileAsync(const std::vector<std::string>& files, const Bui
         if (onComplete) onComplete(r);
         return;
     }
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, files, cfg, onComplete]() {
         BuildResult r = CompileSync(files, cfg); buildInProgress = false; if (onComplete) onComplete(r);
     });
 }
 
 BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result; result.success = false;
     if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No files"}); result.errorCount = 1; return result; }
     
@@ -269,7 +271,7 @@ BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, con
     if (slash == std::string::npos) slash = files[0].rfind('\\');
     dir = slash != std::string::npos ? files[0].substr(0, slash) : ".";
     
-    std::ifstream test(dir + "/Cargo.toml");
+    std::ifstream test(PathFromUtf8(dir + "/Cargo.toml"));
     if (test.good()) { test.close(); return CargoBuild(dir, cfg); }
     test.close();
     
@@ -301,15 +303,7 @@ BuildResult UCRustPlugin::CompileSync(const std::vector<std::string>& files, con
 }
 
 void UCRustPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCRustPlugin::IsBuildInProgress() const { return buildInProgress; }

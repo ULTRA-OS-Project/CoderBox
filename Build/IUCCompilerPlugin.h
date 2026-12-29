@@ -15,6 +15,8 @@
 #include <mutex>
 #include <condition_variable>
 
+#include "UCProcess.h"
+
 namespace UltraCanvas {
 namespace CoderBox {
 
@@ -834,9 +836,18 @@ public:
         return {lastBuild.outputFile};
     }
 
+    /**
+     * @brief Variables the run command gets on top of CoderBox's environment
+     *        (ExecuteProcess's environment), like the ones the plugin builds
+     *        with: Java's UTF-8 locale on Linux
+     */
+    virtual ProcessEnvironment GetRunEnvironment() const { return {}; }
+
 protected:
-    std::atomic<bool> cancelRequested{false};
     std::atomic<bool> buildInProgress{false};
+    // The build Cancel ends: CompileSync holds a PluginRuns::Scope, and the
+    // programs it starts run with runs.Stopper()
+    PluginRuns runs;
     std::string compilerPath;
     mutable std::mutex pluginMutex;
 };

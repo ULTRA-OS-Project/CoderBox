@@ -3,6 +3,7 @@
 // Version: 1.0.0
 
 #include "UCGoPlugin.h"
+#include "../UCPathUtf8.h"
 #include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
@@ -130,13 +131,14 @@ void UCGoPlugin::CompileAsync(const std::vector<std::string>& files, const Build
         if (onComplete) onComplete(r);
         return;
     }
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, files, cfg, onComplete]() {
         BuildResult r = CompileSync(files, cfg); buildInProgress = false; if (onComplete) onComplete(r);
     });
 }
 
 BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result; result.success = false;
     if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"}); result.errorCount = 1; return result; }
     
@@ -169,15 +171,7 @@ BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const
 }
 
 void UCGoPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCGoPlugin::IsBuildInProgress() const { return buildInProgress; }
@@ -480,7 +474,7 @@ bool UCGoPlugin::GetUpdate(const std::string& pkg, std::function<void(const std:
 
 GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
     GoModuleInfo info;
-    std::ifstream f(goModPath); if (!f) return info;
+    std::ifstream f(PathFromUtf8(goModPath)); if (!f) return info;
     
     std::string line;
     bool inRequire = false;
@@ -672,7 +666,7 @@ std::vector<GoBenchmarkResult> UCGoPlugin::ParseBenchmarkResults(const std::stri
 GoCoverageInfo UCGoPlugin::ParseCoverage(const std::string& coverProfile) {
     GoCoverageInfo info;
     // Parse coverage profile file
-    std::ifstream f(coverProfile); if (!f) return info;
+    std::ifstream f(PathFromUtf8(coverProfile)); if (!f) return info;
     // Implementation would parse coverage.out format
     return info;
 }
@@ -821,7 +815,7 @@ std::vector<std::string> UCGoPlugin::ListImports(const std::string& pkg) {
 
 std::vector<GoFunctionInfo> UCGoPlugin::ParseFunctions(const std::string& file) {
     std::vector<GoFunctionInfo> funcs;
-    std::ifstream f(file); if (!f) return funcs;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return funcs;
     
     std::string line; int lineNum = 0;
     static const std::regex funcRe(R"(^func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*\(([^)]*)\)(?:\s*\(([^)]*)\)|\s+(\w+))?)");
@@ -858,7 +852,7 @@ std::vector<GoFunctionInfo> UCGoPlugin::ParseFunctions(const std::string& file) 
 
 std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
     std::vector<GoTypeInfo> types;
-    std::ifstream f(file); if (!f) return types;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return types;
     
     std::string line; int lineNum = 0;
     static const std::regex typeRe(R"(^type\s+(\w+)\s+(struct|interface|\w+))");
@@ -877,7 +871,7 @@ std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
 }
 
 std::string UCGoPlugin::GetPackageName(const std::string& file) {
-    std::ifstream f(file); if (!f) return "";
+    std::ifstream f(PathFromUtf8(file)); if (!f) return "";
     std::string line;
     static const std::regex pkgRe(R"(^package\s+(\w+))");
     while (std::getline(f, line)) {
@@ -889,7 +883,7 @@ std::string UCGoPlugin::GetPackageName(const std::string& file) {
 
 std::vector<std::string> UCGoPlugin::GetFileImports(const std::string& file) {
     std::vector<std::string> imports;
-    std::ifstream f(file); if (!f) return imports;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return imports;
     
     std::string line;
     bool inImport = false;
@@ -1012,61 +1006,16 @@ void UCGoPlugin::SetConfig(const GoPluginConfig& cfg) {
 
 bool UCGoPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error,
     int& exitCode, const std::string& cwd, const std::vector<std::string>& env) {
-    if (args.empty()) return false;
-    
-    std::string cmd = WindowsCommandLine(args);   // each argument quoted as Windows splits it again
-    
-#ifdef _WIN32
-    // Set environment variables
-    for (const auto& e : env) {
-        size_t eq = e.find('=');
-        if (eq != std::string::npos) _putenv(e.c_str());
+    RunOptions options;
+    options.workDir = cwd;
+    options.stopper = runs.Stopper();
+    // GOOS=..., GOARCH=...: the program's, not CoderBox's (_putenv set them
+    // for CoderBox and every program it started after, on Windows)
+    for (const auto& entry : env) {
+        const size_t eq = entry.find('=');
+        if (eq != std::string::npos && eq > 0) options.environment.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
     }
-    
-    SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
-    HANDLE oR, oW, eR, eW;
-    CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
-    SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
-    CloseHandle(oW); CloseHandle(eW);
-    currentProcess = pi.hProcess;
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); exitCode = static_cast<int>(ec);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(oR); CloseHandle(eR);
-    currentProcess = nullptr; return true;
-#else
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) return false;
-    pid_t pid = fork();
-    if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
-    if (pid == 0) {
-        close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
-        if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
-        for (const auto& e : env) putenv(const_cast<char*>(e.c_str()));
-        std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
-        execvp(ca[0], ca.data()); _exit(127);
-    }
-    close(op[1]); close(ep[1]);
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that fills its error pipe (a few dozen KB of errors) waits on
-    // it and never closes its output, and the build never ends
-    ReadPipesTogether(op[0], ep[0],
-        [&](const char* data, size_t size) { output.append(data, size); },
-        [&](const char* data, size_t size) { error.append(data, size); });
-    close(op[0]); close(ep[0]);
-    int st; waitpid(pid, &st, 0);
-    if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;
-    currentProcess = nullptr; return true;
-#endif
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

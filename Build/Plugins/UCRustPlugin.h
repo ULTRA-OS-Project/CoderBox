@@ -680,12 +680,10 @@ private:
     RustVersionInfo versionInfo;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
     
     // Process handle (platform-specific)
-    void* currentProcess = nullptr;
     
     // Cached data
     bool installationDetected = false;

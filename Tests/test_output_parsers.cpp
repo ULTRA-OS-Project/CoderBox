@@ -2,7 +2,9 @@
 // CoderBox's compiler-output parsers against the lines real toolchains print:
 // Windows paths with a drive, MSVC / clang-cl, MSBuild (which lists each error
 // again at the end), dotnet, javac, gfortran, fpc, Go, Lua, Python, and the
-// CR LF that ends a Windows program's lines. Needs no compiler to run:
+// CR LF that ends a Windows program's lines; and starting programs (a folder
+// with a non-ASCII name, one not found, a time limit, a plugin's Cancel).
+// Needs no compiler to run:
 //   cmake -DCODERBOX_BUILD_TESTS=ON .. && cmake --build . --target CoderBoxParserTests && ctest
 // Version: 1.0.0
 // Last Modified: 2026-12-28
@@ -30,6 +32,9 @@
 #ifdef CODERBOX_PLUGIN_PYTHON_ENABLED
 #include "Build/Plugins/UCPythonPlugin.h"
 #endif
+#include "Build/UCPathUtf8.h"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <chrono>
@@ -236,6 +241,126 @@ int main() {
         if (!ok) ++failures;
         std::cout << (ok ? "  ok   " : "  FAIL ") << "the program saw <" << seen << "> (exit " << code << "), CoderBox kept <"
                   << GetEnvVar("CODERBOX_TEST_REPLACED") << ">\n";
+    }
+    auto report = [](bool ok, const std::string& what) {
+        if (!ok) ++failures;
+        std::cout << (ok ? "  ok   " : "  FAIL ") << what << "\n";
+    };
+    std::cout << "== A program that is not there, and one that exits 127\n";
+    {
+        const ProgramRun missing = RunProgram({"coderbox-no-such-program"});
+        report(!missing.started && missing.exitCode == -1 &&
+                   ExecuteProcess("coderbox-no-such-program", {}, "", nullptr) == -1,
+               "not started: exit code " + std::to_string(missing.exitCode));
+        RunOptions inMissingFolder;
+        inMissingFolder.workDir = "coderbox-no-such-folder";
+#ifdef _WIN32
+        const ProgramRun noFolder = RunProgram({"cmd", "/d", "/c", "echo x"}, inMissingFolder);
+        const ProgramRun exits127 = RunProgram({"cmd", "/d", "/c", "exit 127"});
+#else
+        const ProgramRun noFolder = RunProgram({"sh", "-c", "echo x"}, inMissingFolder);
+        const ProgramRun exits127 = RunProgram({"sh", "-c", "exit 127"});
+#endif
+        report(!noFolder.started && noFolder.exitCode == -1, "in a folder that is not there: not started");
+        report(exits127.started && exits127.exitCode == 127, "a program's own 127: started, exit code " + std::to_string(exits127.exitCode));
+    }
+    std::cout << "== Lines whole however the pipe splits them, the last one without a newline\n";
+    {
+#ifdef _WIN32
+        // <nul set /p writes without a line end
+        const ProgramRun run = RunProgram({"cmd", "/d", "/c", "echo first& echo oops>&2& <nul set /p =last>&2"});
+        const std::string expectedOutput = "first\n";
+#else
+        const ProgramRun run = RunProgram({"sh", "-c", "printf 'fi'; sleep 0.2; printf 'rst\\r\\n'; echo oops >&2; printf 'la' >&2; sleep 0.2; printf 'st' >&2"});
+        const std::string expectedOutput = "first\n";
+#endif
+        report(run.started && run.exitCode == 0 && run.output == expectedOutput && run.error == "oops\nlast\n",
+               "output <" + run.output + "> error <" + run.error + ">");
+    }
+    std::cout << "== A time limit\n";
+    {
+        RunOptions limited;
+        limited.timeLimit = std::chrono::milliseconds(300);
+        const auto start = std::chrono::steady_clock::now();
+#ifdef _WIN32
+        const ProgramRun run = RunProgram({"ping", "-n", "30", "127.0.0.1"}, limited);
+#else
+        const ProgramRun run = RunProgram({"sleep", "30"}, limited);
+#endif
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        report(run.started && run.timedOut && run.exitCode != 0 && seconds < 5,
+               "stopped after " + std::to_string(seconds) + " s, exit code " + std::to_string(run.exitCode));
+        RunOptions quick;
+        quick.timeLimit = std::chrono::seconds(20);
+#ifdef _WIN32
+        const ProgramRun fast = RunProgram({"cmd", "/d", "/c", "echo done"}, quick);
+#else
+        const ProgramRun fast = RunProgram({"sh", "-c", "echo done"}, quick);
+#endif
+        report(fast.started && !fast.timedOut && fast.exitCode == 0 && fast.output == "done\n", "one that ends in time: <" + fast.output + ">");
+    }
+    std::cout << "== A plugin's Cancel ends its build, and nothing else\n";
+    {
+        PluginRuns runs;
+        report(runs.Stopper() == nullptr, "no build: no stopper");
+        runs.Cancel();   // nothing to end; the next build is not stopped by it
+        bool otherThreadHasNone = false;
+        ProgramRun cancelled;
+        double seconds = 0;
+        {
+            PluginRuns::Scope build(runs);
+            std::thread other([&] { otherThreadHasNone = runs.Stopper() == nullptr; });
+            other.join();
+            std::thread canceller([&runs] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                runs.Cancel();
+            });
+            RunOptions options;
+            options.stopper = runs.Stopper();
+            const auto start = std::chrono::steady_clock::now();
+#ifdef _WIN32
+            cancelled = RunProgram({"ping", "-n", "30", "127.0.0.1"}, options);
+#else
+            cancelled = RunProgram({"sleep", "30"}, options);
+#endif
+            seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            canceller.join();
+            // A program the cancelled build would start next ends at once
+#ifdef _WIN32
+            const ProgramRun next = RunProgram({"ping", "-n", "30", "127.0.0.1"}, options);
+#else
+            const ProgramRun next = RunProgram({"sleep", "30"}, options);
+#endif
+            report(next.exitCode != 0, "the cancelled build's next program: exit code " + std::to_string(next.exitCode));
+        }
+        report(otherThreadHasNone, "another thread (a version asked meanwhile) is not part of the build");
+        report(cancelled.started && cancelled.exitCode != 0 && seconds < 5,
+               "cancelled after " + std::to_string(seconds) + " s, exit code " + std::to_string(cancelled.exitCode));
+        report(runs.Stopper() == nullptr, "the build over: no stopper");
+        PluginRuns::Scope nextBuild(runs);
+        report(runs.Stopper() && !runs.Stopper()->StopRequested(), "the next build starts unstopped");
+    }
+    std::cout << "== A folder and an argument with a non-ASCII name\n";
+    {
+        // UTF-8 in, as everywhere in CoderBox. CreateProcessA read it in the
+        // ANSI code page: "dir \xC3\xA9" was "dir Ã©" to the program
+        const std::string folder = PathToUtf8(std::filesystem::temp_directory_path() / "CoderBox process test") + "/dir \xC3\xA9";
+        const std::string file = "hello \xC3\xA9.txt";
+        std::error_code error;
+        std::filesystem::remove_all(PathFromUtf8(folder), error);
+        std::filesystem::create_directories(PathFromUtf8(folder), error);
+        { std::ofstream(PathFromUtf8(folder + "/" + file), std::ios::binary) << "inside\n"; }
+        RunOptions there;
+        there.workDir = folder;
+#ifdef _WIN32
+        const ProgramRun run = RunProgram({"cmd", "/d", "/c", "type", file}, there);
+#else
+        const ProgramRun run = RunProgram({"cat", file}, there);
+#endif
+        report(run.started && run.exitCode == 0 && run.output == "inside\n",
+               "read <" + file + "> in <" + folder + ">: <" + run.output + run.error + "> exit code " +
+                   std::to_string(run.exitCode) + (std::filesystem::exists(PathFromUtf8(folder + "/" + file), error) ? "" : " (no file)"));
+        std::filesystem::remove_all(PathFromUtf8(folder).parent_path(), error);
     }
     std::cout << (failures ? "FAILURES: " + std::to_string(failures) : std::string("all passed")) << "\n";
     return failures ? 1 : 0;
