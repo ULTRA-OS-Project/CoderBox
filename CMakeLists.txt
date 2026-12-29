@@ -125,14 +125,11 @@ endif()
 find_package(Threads REQUIRED)
 
 if(CODERBOX_BUILD_APP)
-# fmt — used by UltraCanvas' public interface
-include(FetchContent)
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt
-    GIT_TAG        e69e5f977d458f2650bb346dadf2ad30c5320281  # 10.2.1
-)
-FetchContent_MakeAvailable(fmt)
+# fmt (in UltraCanvas's public interface) is UltraCanvas's to choose: an
+# installed fmt, or the revision it pins and fetches. CoderBox fetched its own
+# 10.2.1 here, which then won for UltraCanvas too - and does not build with
+# the Clang MSYS2 ships (CLANG64: its format strings are not constant
+# expressions).
 
 # UltraCanvas — built from source so edits in UltraCanvas/ trigger a rebuild.
 # Point at the inner library CMakeLists, not the outer demo-app project root.

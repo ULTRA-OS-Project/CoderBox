@@ -238,8 +238,8 @@ jobs:
           submodules: true
 
       # What UltraCanvas requires on Windows (the packages its own CI's MSYS2
-      # job installs that the CoderBox build reaches), git for CoderBox's
-      # fetched fmt, and UCRT64's GCC for the gcc case. MSYS2's shell has a
+      # job installs that the CoderBox build reaches, fmt among them), git
+      # for anything a CMakeLists fetches, and UCRT64's GCC for the gcc case. MSYS2's shell has a
       # PATH of its own: nothing of the runner's (its Visual C++, Git,
       # Python) is in it.
       - name: Setup MSYS2 and install UltraCanvas's libraries
@@ -265,6 +265,7 @@ jobs:
             mingw-w64-clang-x86_64-zlib
             mingw-w64-clang-x86_64-libvips
             mingw-w64-clang-x86_64-curl-winssl
+            mingw-w64-clang-x86_64-fmt
             mingw-w64-ucrt-x86_64-gcc
 
       - name: Restore the compiler cache
