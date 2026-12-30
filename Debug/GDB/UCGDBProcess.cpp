@@ -38,7 +38,16 @@ bool UCGDBProcess::Start(const std::string& gdbPath, const std::vector<std::stri
     // gdb opened for as long as it ran
     std::vector<std::string> commandLine = {gdbPath, "--interpreter=mi"};
     commandLine.insert(commandLine.end(), args.begin(), args.end());
-    if (!process_.Start(commandLine)) {
+    RunOptions options;
+#ifndef _WIN32
+    // The shell gdb starts a program through (startup-with-shell) is $SHELL,
+    // and gdb counts on it to start the program itself: with SHELL a script
+    // that starts another shell, gdb took that shell for the program and no
+    // breakpoint could be inserted (gdb 15); with no such shell, the run
+    // ended with 127. The program gets its own SHELL back (UCGDBPlugin::Launch).
+    options.environment = {{"SHELL", "/bin/sh"}};
+#endif
+    if (!process_.Start(commandLine, options)) {
         return false;
     }
     pid_ = process_.ProcessId();

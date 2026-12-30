@@ -513,6 +513,41 @@ int main(int argc, char* argv[]) {
             Check("the program's arguments, each as it was", Contains(said, "args=x\"y|back\\slash"), said);
             said = debugRun({"--program-run", "a b", "", "it's"});
             Check("one with a blank in it, an empty one", Contains(said, "args=a b||it's"), said);
+#ifndef _WIN32
+            {
+                // Those need the shell gdb starts a program through, $SHELL:
+                // one that starts another shell cost every breakpoint (gdb
+                // took that shell for the program). The program has its own
+                const std::string shell = GetEnvVar("SHELL");
+                const fs::path wrapper = debugFolder / "shell-wrapper.sh";
+                std::ofstream(wrapper) << "#!/bin/sh\nexec /bin/sh \"$@\"\n";
+                fs::permissions(wrapper, fs::perms::owner_all, fs::perm_options::add, ec);
+                SetEnvVar("SHELL", PathToUtf8(wrapper));
+                std::atomic<int> stops{0};
+                manager.onTargetStop = [&](StopReason, const SourceLocation&) { ++stops; };
+                {
+                    std::lock_guard<std::mutex> lock(outputMutex);
+                    programOutput.clear();
+                }
+                DebugLaunchConfig launch;
+                launch.executablePath = plainCopy("fake-echo");
+                launch.arguments = {"--program-run", "a b"};
+                launch.environment["CODERBOX_TEST_VAR"] = "from the launch";
+                launch.stopOnEntry = true;
+                const bool started = manager.StartDebugging(launch);
+                Check("a SHELL that starts another shell: stops at main",
+                      started && WaitFor([&] { return stops > 0; }, 60), programSaid());
+                manager.Continue();
+                WaitFor([&] { return !manager.IsDebugging(); }, 60);
+                manager.StopDebugging();
+                manager.onTargetStop = nullptr;
+                said = programSaid();
+                Check("the program has its own SHELL, and the launch's variables",
+                      Contains(said, "args=a b") && Contains(said, "shell=" + PathToUtf8(wrapper) + " var=from the launch"),
+                      said);
+                SetEnvVar("SHELL", shell);
+            }
+#endif
 
             // The test debugger's debug run: the tests read from the program's
             // output, which the app's own handler still gets

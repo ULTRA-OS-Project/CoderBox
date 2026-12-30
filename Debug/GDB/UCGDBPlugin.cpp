@@ -237,6 +237,20 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
                     UCGDBMIParser::Escape(config.workingDirectory) + "\"");
     }
     
+    // The program's environment: gdb's own (CoderBox's, with SHELL as gdb
+    // has it - UCGDBProcess::Start), with the program's SHELL and the
+    // configuration's variables
+#ifndef _WIN32
+    const std::string shell = GetEnvVar("SHELL");
+    SendCommand(shell.empty() ? std::string("-interpreter-exec console \"unset environment SHELL\"")
+                              : "-interpreter-exec console \"set environment SHELL=" +
+                                    UCGDBMIParser::Escape(shell) + "\"");
+#endif
+    for (const auto& [name, value] : config.environment) {
+        SendCommand("-interpreter-exec console \"set environment " + UCGDBMIParser::Escape(name) + "=" +
+                    UCGDBMIParser::Escape(value) + "\"");
+    }
+
     // Set arguments
     bool argumentsNeedShell = false;
     if (!config.arguments.empty()) {
@@ -256,10 +270,13 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
         SendCommand("-gdb-set mi-async on");
     }
 
-    // Run the inferior directly (no intermediate shell). With GDB's stdio wired
-    // to pipes, the default "startup-with-shell on" can leave the inferior wedged
-    // before it ever reaches main, so -exec-run never reports back. Only
-    // arguments with a blank in them need the shell (GDBArguments).
+    // The program started by gdb itself, as a rule: only arguments with a
+    // blank in them, or empty ones, need the shell (GDBArguments). The shell
+    // is /bin/sh (UCGDBProcess::Start); one that is not - a SHELL that starts
+    // another shell, or none at all - cost every breakpoint, or the run.
+    // (An earlier note here had the shell hang the program with gdb's
+    // input and output on pipes: not so with gdb 15, nor with a SHELL whose
+    // start-up runs other programs.)
     SendCommand(argumentsNeedShell ? "-gdb-set startup-with-shell on" : "-gdb-set startup-with-shell off");
 
     // Start the program

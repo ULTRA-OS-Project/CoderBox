@@ -6,8 +6,8 @@
 //                 environment variable, its arguments), then answers each
 //                 line: "out:<line>" on its output and "err:<line>" on its
 //                 error output; "exit N" ends it with N, "sleep" stops it
-//                 answering. With --program-run: says hello and ends (the
-//                 program gdb runs).
+//                 answering. With --program-run: says hello, its SHELL
+//                 and CODERBOX_TEST_VAR, and ends (the program gdb runs).
 //   fake-gdb      a gdb with --interpreter=mi: a prompt, then ^done for
 //                 each command; -console-window says whether it has one
 //   fake-lldb     an lldb: "lldb version ..." for --version; answers "file",
@@ -96,6 +96,7 @@ int Echo(const std::vector<std::string>& args) {
         for (size_t i = 2; i < args.size(); ++i) rest += (i > 2 ? "|" : "") + args[i];
         std::cout << "program says hello, args=" << rest << std::endl;
         std::cout << "console-window=" << (HasConsoleWindow() ? 1 : 0) << std::endl;
+        std::cout << "shell=" << GetEnvVar("SHELL") << " var=" << GetEnvVar("CODERBOX_TEST_VAR") << std::endl;
         return 0;
     }
     std::string joined;
