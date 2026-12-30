@@ -77,11 +77,19 @@ fi
 
 # The DLLs a program or DLL loads that are not Windows's own, copied into
 # dist/; one it needs that is nowhere ends the packaging
+# The DLLs an ldd listing names as not found, but Windows's own API sets
+# (api-ms-win-*, ext-ms-*): ldd lists those as not found too once anything
+# else is missing, and the package never has them
+missing_dlls() {
+    echo "$1" | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found.*$/\1/p' | grep -Eiv '^(api|ext)-ms-' || true
+}
+
 copy_dependencies() {
-    local file="$1" listing dll name
+    local file="$1" listing missing dll name
     listing=$(ldd "$file" 2>&1) || true
-    if echo "$listing" | grep -q 'not found'; then
-        echo "$listing" | grep 'not found' >&2
+    missing=$(missing_dlls "$listing")
+    if [ -n "$missing" ]; then
+        echo "$missing" | sed 's/^/  not found: /' >&2
         fail "$(basename "$file") needs DLLs that are not there"
     fi
     # "name.dll => /clang64/bin/name.dll (0x...)": the path, spaces and all
@@ -98,20 +106,36 @@ echo ""
 echo "Collecting DLLs..."
 copy_dependencies "$DIST_DIR/CoderBox.exe"
 
-# libvips modules (only the ones we need and can bundle)
+# A module a library loads when it is there (libvips's, ImageMagick's): put
+# in the package with what it needs, or - when that is not installed - left
+# out, naming the MSYS2 package that has it; the package then reads no file
+# of that kind, as libvips without the module does
+PACKAGE_PREFIX=${MINGW_PACKAGE_PREFIX:-mingw-w64-clang-x86_64}
+copy_optional() {   # module, folder in the package, MSYS2 package it needs
+    local module="$1" dest="$2" package="$3" missing
+    [ -f "$module" ] || return 1
+    missing=$(missing_dlls "$(ldd "$module" 2>&1 || true)")
+    if [ -n "$missing" ]; then
+        echo "  left out $(basename "$module"): no $(echo $missing) - install $PACKAGE_PREFIX-$package to include it"
+        return 1
+    fi
+    mkdir -p "$dest"
+    cp "$module" "$dest/"
+    echo "  $(basename "$module")"
+}
+
+# libvips modules: vips-heif (HEIF / AVIF, libheif), vips-magick (the
+# formats ImageMagick reads, BMP among them)
 VIPS_MODULE_DIR=$(ls -d "$PREFIX"/lib/vips-modules-* 2>/dev/null | head -1)
+HEIF_MODULE=no
 if [ -d "$VIPS_MODULE_DIR" ]; then
     VIPS_MOD_DEST="$DIST_DIR/lib/$(basename "$VIPS_MODULE_DIR")"
-    mkdir -p "$VIPS_MOD_DEST"
-    # vips-heif: HEIF/AVIF support, vips-magick: ImageMagick bridge (BMP, etc.)
-    for mod in vips-heif.dll vips-magick.dll; do
-        if [ -f "$VIPS_MODULE_DIR/$mod" ]; then cp "$VIPS_MODULE_DIR/$mod" "$VIPS_MOD_DEST/"; fi
-    done
-    echo "  Copied vips modules: vips-heif, vips-magick"
+    copy_optional "$VIPS_MODULE_DIR/vips-heif.dll" "$VIPS_MOD_DEST" libheif && HEIF_MODULE=yes
+    copy_optional "$VIPS_MODULE_DIR/vips-magick.dll" "$VIPS_MOD_DEST" imagemagick || true
 fi
 
-# libheif codec plugins (AOM for AVIF, x265 for HEIC, etc.)
-if [ -d "$PREFIX/lib/libheif" ]; then
+# libheif's codec plugins (AOM for AVIF, x265 for HEIC, ...), for its module
+if [ "$HEIF_MODULE" = yes ] && [ -d "$PREFIX/lib/libheif" ]; then
     mkdir -p "$DIST_DIR/lib/libheif"
     cp "$PREFIX"/lib/libheif/*.dll "$DIST_DIR/lib/libheif/" 2>/dev/null || true
     echo "  Copied libheif codec plugins"

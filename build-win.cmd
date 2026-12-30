@@ -16,6 +16,8 @@ REM     mingw-w64-clang-x86_64-glib2 mingw-w64-clang-x86_64-freetype
 REM     mingw-w64-clang-x86_64-tinyxml2 mingw-w64-clang-x86_64-libiconv
 REM     mingw-w64-clang-x86_64-zlib mingw-w64-clang-x86_64-libvips
 REM     mingw-w64-clang-x86_64-curl-winssl mingw-w64-clang-x86_64-fmt
+REM and, for HEIF / AVIF images in package-win.sh's package (without it,
+REM it leaves libvips's HEIF module out): mingw-w64-clang-x86_64-libheif
 REM
 REM Then from cmd with CLANG64 on the PATH:
 REM   set PATH=C:\msys64\clang64\bin;%PATH%
