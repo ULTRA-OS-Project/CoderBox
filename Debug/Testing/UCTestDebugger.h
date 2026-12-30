@@ -6,12 +6,17 @@
 #pragma once
 
 #include "../Core/UCDebugManager.h"
+#include "../../Build/UCProcess.h"
 #include <string>
 #include <vector>
 #include <map>
 #include <memory>
 #include <functional>
 #include <chrono>
+#include <atomic>
+#include <mutex>
+#include <set>
+#include <thread>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -154,6 +159,11 @@ public:
     virtual bool CanHandle(const std::string& executable) const = 0;
     virtual std::vector<TestCase> DiscoverTests(const std::string& executable) = 0;
     virtual std::vector<std::string> BuildCommandLine(const TestDebugConfig& config) = 0;
+    // A run's output, a few whole lines at a time as the program prints them:
+    // the run's tests added to @p result as they start and end. BeginRun
+    // comes first, once per run - what one run's lines left unfinished is
+    // not the next run's.
+    virtual void BeginRun() {}
     virtual void ParseOutput(const std::string& output, TestRunResult& result) = 0;
     virtual TestState ParseTestResult(const std::string& testOutput) = 0;
 };
@@ -163,6 +173,12 @@ public:
  * 
  * Integrates unit test frameworks with the debugger, allowing
  * test discovery, selective execution, and debugging of failing tests.
+ *
+ * A run (RunTests and the like) starts the test program itself, as every
+ * program CoderBox runs (PipedProcess); a debug run (DebugAllTests,
+ * DebugTest) starts it through the debug manager. Either way the program's
+ * output is read as it comes, and the run ends when the program does. The
+ * callbacks come from the thread that reads it - a UI marshals them.
  */
 class UCTestDebugger {
 public:
@@ -173,6 +189,8 @@ public:
     // INITIALIZATION
     // =========================================================================
     
+    // Its program output and the end of its sessions are passed on to the
+    // handlers it had (set the app's own first), then read for a debug run.
     void SetDebugManager(UCDebugManager* manager);
     void RegisterAdapter(std::shared_ptr<ITestAdapter> adapter);
     void UnregisterAdapter(TestFramework framework);
@@ -216,7 +234,8 @@ public:
     bool RunAllTests(const TestDebugConfig& config);
     
     /**
-     * @brief Run specific tests
+     * @brief Run specific tests: the test program itself, no debugger (and
+     * no break-on-failure, which only a debugger takes)
      */
     bool RunTests(const TestDebugConfig& config, const std::vector<std::string>& testNames);
     
@@ -249,20 +268,26 @@ public:
      * @brief Check if tests are running
      */
     bool IsRunning() const { return isRunning_; }
+
+    /**
+     * @brief Until the run in progress has ended (its callbacks called), or
+     * for timeoutMs at most: whether it has
+     */
+    bool WaitForRun(int timeoutMs);
     
     // =========================================================================
     // RESULTS
     // =========================================================================
     
     /**
-     * @brief Get last test run result
+     * @brief Get last test run result (a copy: a run in progress changes it)
      */
-    const TestRunResult& GetLastResult() const { return lastResult_; }
+    TestRunResult GetLastResult() const;
     
     /**
      * @brief Get test run history
      */
-    const std::vector<TestRunResult>& GetRunHistory() const { return runHistory_; }
+    std::vector<TestRunResult> GetRunHistory() const;
     
     /**
      * @brief Clear run history
@@ -309,23 +334,42 @@ public:
 private:
     ITestAdapter* GetAdapter(TestFramework framework);
     ITestAdapter* GetAdapterForExecutable(const std::string& executable);
+    ITestAdapter* AdapterFor(const TestDebugConfig& config);
+    void BeginRun(const TestDebugConfig& config, ITestAdapter* adapter, bool debugging);
+    void FinishRun();
     void ProcessTestOutput(const std::string& output);
     void UpdateTestState(const std::string& testName, TestState state, 
                          const std::string& message = "");
+    void ReleaseDebugManager();
+    void JoinRunThread();
     std::string GenerateRunId();
     
     UCDebugManager* debugManager_ = nullptr;
+    std::function<void(const std::string&)> previousProgramOutput_;
+    std::function<void(DebugSessionState, DebugSessionState)> previousStateChange_;
     std::map<TestFramework, std::shared_ptr<ITestAdapter>> adapters_;
     
     std::vector<TestSuite> suites_;
     std::map<std::string, TestCase*> testMap_;  // Quick lookup
     
+    // The run's result, written by the thread that reads the program
+    mutable std::mutex resultMutex_;
     TestRunResult lastResult_;
     std::vector<TestRunResult> runHistory_;
     size_t maxHistorySize_ = 50;
+    std::string partialLine_;   // the program's output after its last line end
+    ITestAdapter* runAdapter_ = nullptr;
     
-    bool isRunning_ = false;
+    std::atomic<bool> isRunning_{false};
+    std::atomic<bool> debugging_{false};   // the run is a debug session's
     TestDebugConfig currentConfig_;
+    
+    // A run without the debugger: the program, and the thread reading it
+    PipedProcess runProcess_;
+    std::thread runThread_;
+    
+    // Breakpoints a debug run added, removed before the next one adds its own
+    std::vector<int> runBreakpointIds_;
     
     // Test breakpoints
     std::set<std::string> testBreakpoints_;

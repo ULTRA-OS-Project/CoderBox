@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <regex>
+#include <map>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -35,6 +36,7 @@ public:
     std::vector<TestCase> DiscoverTests(const std::string& executable) override;
     std::vector<std::string> BuildCommandLine(const TestDebugConfig& config) override;
     void ParseOutput(const std::string& output, TestRunResult& result) override;
+    void BeginRun() override;
     TestState ParseTestResult(const std::string& testOutput) override;
     
     // =========================================================================
@@ -79,6 +81,17 @@ public:
     
 private:
     void ParseConsoleOutput(const std::string& output, TestRunResult& result);
+    TestCase* RunTest(TestRunResult& result);        // the test running, added if new
+    void FinishRunTest(TestRunResult& result);       // passed, failed or skipped
+    
+    // Where the console output is (ParseConsoleOutput): kept between its calls
+    enum class Header { None, Name, Sections, Place };
+    Header header_ = Header::None;
+    std::string runTest_;
+    bool runTestFailed_ = false;
+    bool runTestSkipped_ = false;
+    bool collectingFailure_ = false;
+    std::map<std::string, std::string> suiteOfTest_;   // from DiscoverTests
     void ParseSection(const std::string& sectionOutput, TestCase& test);
     std::vector<std::string> ExtractTags(const std::string& tagString);
     

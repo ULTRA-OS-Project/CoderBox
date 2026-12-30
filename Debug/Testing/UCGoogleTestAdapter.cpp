@@ -15,15 +15,36 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+namespace {
+// The run's test of this name: the one already there, or added - a run
+// starts with none, and a filtered run names only some
+TestCase& FindOrAddTest(TestRunResult& result, const std::string& suiteName, const std::string& testName) {
+    for (auto& suite : result.suites) {
+        if (suite.name != suiteName) continue;
+        for (auto& test : suite.tests) {
+            if (test.name == testName) return test;
+        }
+        suite.tests.push_back(TestCase(testName, suiteName));
+        return suite.tests.back();
+    }
+    result.suites.push_back(TestSuite(suiteName));
+    result.suites.back().tests.push_back(TestCase(testName, suiteName));
+    return result.suites.back().tests.back();
+}
+} // namespace
+
 UCGoogleTestAdapter::UCGoogleTestAdapter() {
     // Initialize regex patterns for Google Test output
     runningPattern_ = std::regex(R"(\[ RUN      \] (.+)\.(.+))");
     passedPattern_ = std::regex(R"(\[       OK \] (.+)\.(.+) \((\d+) ms\))");
     failedPattern_ = std::regex(R"(\[  FAILED  \] (.+)\.(.+) \((\d+) ms\))");
-    suiteStartPattern_ = std::regex(R"(\[----------\] \d+ tests? from (.+))");
+    // A suite's start: "2 tests from Math", not its end, "... from Math (1 ms total)"
+    suiteStartPattern_ = std::regex(R"(\[----------\] \d+ tests? from (\S+)$)");
     suiteEndPattern_ = std::regex(R"(\[----------\] \d+ tests? from (.+) \((\d+) ms total\))");
     summaryPattern_ = std::regex(R"(\[==========\] (\d+) tests? from (\d+) test suites? ran\.)");
-    failureLocationPattern_ = std::regex(R"((.+):(\d+): Failure)");
+    // "file:3: Failure" (GCC, Clang); "file(3): error: ..." (Visual C++)
+    failureLocationPattern_ = std::regex(R"(^(.+?)(?::(\d+): Failure|\((\d+)\): error:))");
+    skippedPattern_ = std::regex(R"(\[  SKIPPED \] (.+)\.(.+) \((\d+) ms\))");
 }
 
 bool UCGoogleTestAdapter::CanHandle(const std::string& executable) const {
@@ -129,8 +150,12 @@ std::vector<std::string> UCGoogleTestAdapter::BuildCommandLine(const TestDebugCo
         args.push_back("--gtest_filter=" + filter);
     }
     
-    // Output format
-    args.push_back("--gtest_output=xml:" + config.workingDirectory + "/test_results.xml");
+    // Output format: the results as XML in the working directory (none
+    // given, none - not test_results.xml at the root of the drive)
+    if (!config.workingDirectory.empty()) {
+        args.push_back("--gtest_output=xml:" +
+                       PathToUtf8(PathFromUtf8(config.workingDirectory) / "test_results.xml"));
+    }
     
     // Color output (disable for parsing)
     args.push_back("--gtest_color=no");
@@ -178,11 +203,19 @@ std::vector<std::string> UCGoogleTestAdapter::GetGTestArguments(const TestDebugC
     return BuildCommandLine(config);
 }
 
+void UCGoogleTestAdapter::BeginRun() {
+    currentTestName_.clear();
+    currentSuiteName_.clear();
+    currentFailureMessage_.clear();
+    currentStackTrace_.clear();
+}
+
 void UCGoogleTestAdapter::ParseOutput(const std::string& output, TestRunResult& result) {
     std::istringstream stream(output);
     std::string line;
     
     while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         ParseRunningLine(line, result);
         ParseResultLine(line, result);
         ParseFailureLine(line, result);
@@ -217,18 +250,7 @@ void UCGoogleTestAdapter::ParseRunningLine(const std::string& line, TestRunResul
         currentFailureMessage_.clear();
         currentStackTrace_.clear();
         
-        // Update test state
-        for (auto& suite : result.suites) {
-            if (suite.name == currentSuiteName_) {
-                for (auto& test : suite.tests) {
-                    if (test.name == currentTestName_) {
-                        test.state = TestState::Running;
-                        break;
-                    }
-                }
-                break;
-            }
-        }
+        FindOrAddTest(result, currentSuiteName_, currentTestName_).state = TestState::Running;
     }
 }
 
@@ -241,18 +263,9 @@ void UCGoogleTestAdapter::ParseResultLine(const std::string& line, TestRunResult
         std::string testName = match[2].str();
         int duration = std::stoi(match[3].str());
         
-        for (auto& suite : result.suites) {
-            if (suite.name == suiteName) {
-                for (auto& test : suite.tests) {
-                    if (test.name == testName) {
-                        test.state = TestState::Passed;
-                        test.duration = std::chrono::milliseconds(duration);
-                        break;
-                    }
-                }
-                break;
-            }
-        }
+        TestCase& test = FindOrAddTest(result, suiteName, testName);
+        test.state = TestState::Passed;
+        test.duration = std::chrono::milliseconds(duration);
         return;
     }
     
@@ -262,25 +275,24 @@ void UCGoogleTestAdapter::ParseResultLine(const std::string& line, TestRunResult
         std::string testName = match[2].str();
         int duration = std::stoi(match[3].str());
         
-        for (auto& suite : result.suites) {
-            if (suite.name == suiteName) {
-                for (auto& test : suite.tests) {
-                    if (test.name == testName) {
-                        test.state = TestState::Failed;
-                        test.duration = std::chrono::milliseconds(duration);
-                        test.errorMessage = currentFailureMessage_;
-                        
-                        std::ostringstream stack;
-                        for (const auto& frame : currentStackTrace_) {
-                            stack << frame << "\n";
-                        }
-                        test.stackTrace = stack.str();
-                        break;
-                    }
-                }
-                break;
-            }
+        TestCase& test = FindOrAddTest(result, suiteName, testName);
+        test.state = TestState::Failed;
+        test.duration = std::chrono::milliseconds(duration);
+        test.errorMessage = currentFailureMessage_;
+        
+        std::ostringstream stack;
+        for (const auto& frame : currentStackTrace_) {
+            stack << frame << "\n";
         }
+        test.stackTrace = stack.str();
+        return;
+    }
+    
+    // A test that skipped itself (GTEST_SKIP)
+    if (std::regex_search(line, match, skippedPattern_)) {
+        TestCase& test = FindOrAddTest(result, match[1].str(), match[2].str());
+        test.state = TestState::Skipped;
+        test.duration = std::chrono::milliseconds(std::stoi(match[3].str()));
     }
 }
 
@@ -290,7 +302,7 @@ void UCGoogleTestAdapter::ParseFailureLine(const std::string& line, TestRunResul
     // Check for failure location
     if (std::regex_search(line, match, failureLocationPattern_)) {
         std::string file = match[1].str();
-        int lineNum = std::stoi(match[2].str());
+        int lineNum = std::stoi(match[2].matched ? match[2].str() : match[3].str());
         currentStackTrace_.push_back(file + ":" + std::to_string(lineNum));
     }
     

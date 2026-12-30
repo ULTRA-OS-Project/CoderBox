@@ -68,7 +68,10 @@ std::vector<TestCase> UCCatch2Adapter::DiscoverTests(const std::string& executab
     std::string listArg = (catch2Version_ >= 3) ? "--list-tests" : "-l";
     const std::string output = RunTestProgram(executable, {listArg});
     
-    return ParseTestList(output);
+    tests = ParseTestList(output);
+    suiteOfTest_.clear();
+    for (const auto& test : tests) suiteOfTest_[test.fullName] = test.suiteName;
+    return tests;
 }
 
 std::vector<TestCase> UCCatch2Adapter::ParseTestList(const std::string& output) {
@@ -203,21 +206,12 @@ std::vector<std::string> UCCatch2Adapter::BuildCommandLine(const TestDebugConfig
         args.push_back(filter);
     }
     
-    // Reporter
-    if (catch2Version_ >= 3) {
+    // Reporter: the console's, read as the run goes (ParseOutput); Catch2 3
+    // takes a second, the results as XML in the working directory. (Catch2 2
+    // takes one: XML alone would leave nothing to read until the end.)
+    if (catch2Version_ >= 3 && !config.workingDirectory.empty()) {
         args.push_back("--reporter");
-        args.push_back("xml");
-        args.push_back("--out");
-        args.push_back(config.workingDirectory + "/test_results.xml");
-    } else {
-        args.push_back("-r");
-        args.push_back("xml");
-        args.push_back("-o");
-        args.push_back(config.workingDirectory + "/test_results.xml");
-    }
-    
-    // Also output to console for real-time updates
-    if (catch2Version_ >= 3) {
+        args.push_back("xml::out=" + PathToUtf8(PathFromUtf8(config.workingDirectory) / "test_results.xml"));
         args.push_back("--reporter");
         args.push_back("console::out=-");
     }
@@ -261,84 +255,138 @@ void UCCatch2Adapter::ParseOutput(const std::string& output, TestRunResult& resu
     ParseConsoleOutput(output, result);
 }
 
+// The console reporter with -s, test by test:
+//   -----------------------------------------   (opens the header)
+//   Subtracts                                    (the test)
+//     a section                                  (its sections, if any)
+//   -----------------------------------------   (closes it)
+//   c2.cpp:3                                     (where the test is)
+//   .........................................
+//   c2.cpp:3: PASSED:  / c2.cpp:3: FAILED:       (each assertion; the
+//     CHECK( 3 - 1 == 1 )                         expression and expansion
+//   with expansion:                               follow, to a blank line)
+//     2 == 1
+//   0.000 s: Subtracts                           (with -d yes)
+// A test with sections repeats its header for each, and ends when another
+// begins or the run does (a line of "="). Visual C++ builds print a place
+// as "file(3)" rather than "file:3".
+void UCCatch2Adapter::BeginRun() {
+    runTest_.clear();
+    runTestFailed_ = false;
+    runTestSkipped_ = false;
+    header_ = Header::None;
+    collectingFailure_ = false;
+}
+
+TestCase* UCCatch2Adapter::RunTest(TestRunResult& result) {
+    if (runTest_.empty()) return nullptr;
+    for (auto& suite : result.suites) {
+        for (auto& test : suite.tests) {
+            if (test.fullName == runTest_) return &test;
+        }
+    }
+    // Not in the run yet: in the suite discovery gave it (its first tag)
+    auto known = suiteOfTest_.find(runTest_);
+    const std::string suiteName = known != suiteOfTest_.end() ? known->second : "Default";
+    TestCase test;
+    test.name = runTest_;
+    test.fullName = runTest_;
+    test.suiteName = suiteName;
+    for (auto& suite : result.suites) {
+        if (suite.name == suiteName) {
+            suite.tests.push_back(test);
+            return &suite.tests.back();
+        }
+    }
+    result.suites.push_back(TestSuite(suiteName));
+    result.suites.back().tests.push_back(test);
+    return &result.suites.back().tests.back();
+}
+
+void UCCatch2Adapter::FinishRunTest(TestRunResult& result) {
+    if (TestCase* test = RunTest(result)) {
+        test->state = runTestFailed_ ? TestState::Failed : runTestSkipped_ ? TestState::Skipped : TestState::Passed;
+    }
+    runTest_.clear();
+    runTestFailed_ = false;
+    runTestSkipped_ = false;
+    collectingFailure_ = false;
+}
+
 void UCCatch2Adapter::ParseConsoleOutput(const std::string& output, TestRunResult& result) {
+    static const std::regex place(R"(^(.+?)(?::(\d+)|\((\d+)\))$)");
+    static const std::regex assertion(R"(^(.+?)(?::(\d+)|\((\d+)\)): (PASSED|FAILED|SKIPPED)(.*)$)");
+    static const std::regex duration(R"(^(\d+(?:\.\d+)?) s: (.+)$)");
+    auto ruleOf = [](const std::string& line, char c) {
+        return line.size() > 50 && line.find_first_not_of(c) == std::string::npos;
+    };
+    
     std::istringstream stream(output);
     std::string line;
-    
-    TestSuite* currentSuite = nullptr;
-    TestCase* currentTest = nullptr;
-    std::string currentFailure;
-    
     while (std::getline(stream, line)) {
-        // Check for test case start (line of dashes followed by test name)
-        if (line.find("---") == 0 && line.length() > 50) {
-            // Next line should be test name
-            std::string nextLine;
-            if (std::getline(stream, nextLine)) {
-                // Find or create test
-                std::string testName = nextLine;
-                // Trim
-                size_t start = testName.find_first_not_of(" \t");
-                size_t end = testName.find_last_not_of(" \t");
-                if (start != std::string::npos) {
-                    testName = testName.substr(start, end - start + 1);
-                }
-                
-                // Find in suites
-                for (auto& suite : result.suites) {
-                    for (auto& test : suite.tests) {
-                        if (test.name == testName || test.fullName == testName) {
-                            currentTest = &test;
-                            currentTest->state = TestState::Running;
-                            currentSuite = &suite;
-                            break;
-                        }
-                    }
-                    if (currentTest) break;
-                }
-            }
-            continue;
-        }
-        
-        // Check for assertion failure
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         std::smatch match;
-        if (std::regex_search(line, match, assertionPattern_)) {
-            if (currentTest) {
-                currentTest->sourceFile = match[1].str();
-                currentTest->sourceLine = std::stoi(match[2].str());
-                currentFailure = line;
+        
+        if (ruleOf(line, '-')) {
+            header_ = header_ == Header::None ? Header::Name : Header::Place;
+            continue;
+        }
+        if (header_ == Header::Name) {
+            std::string name = line;
+            name.erase(0, name.find_first_not_of(" \t"));
+            name.erase(name.find_last_not_of(" \t") + 1);
+            if (name != runTest_) {   // the same name: its next section
+                FinishRunTest(result);
+                runTest_ = name;
+                if (TestCase* test = RunTest(result)) test->state = TestState::Running;
+            }
+            header_ = Header::Sections;
+            continue;
+        }
+        if (header_ == Header::Sections) continue;   // a section's name
+        if (header_ == Header::Place) {
+            header_ = Header::None;
+            TestCase* test = RunTest(result);
+            if (test && test->sourceFile.empty() && std::regex_match(line, match, place)) {
+                test->sourceFile = match[1].str();
+                test->sourceLine = std::stoi(match[2].matched ? match[2].str() : match[3].str());
             }
             continue;
         }
-        
-        // Check for passed summary
-        if (std::regex_search(line, match, passedPattern_)) {
-            int assertions = std::stoi(match[1].str());
-            int testCases = std::stoi(match[2].str());
-            result.passedTests = testCases;
+        if (ruleOf(line, '=')) {   // the run's end, its totals below
+            FinishRunTest(result);
             continue;
         }
-        
-        // Check for failed summary
-        if (std::regex_search(line, match, failedPattern_)) {
-            int total = std::stoi(match[1].str());
-            int passed = std::stoi(match[2].str());
-            int failed = std::stoi(match[3].str());
-            result.totalTests = total;
-            result.passedTests = passed;
-            result.failedTests = failed;
+        if (std::regex_match(line, match, assertion)) {
+            collectingFailure_ = false;
+            TestCase* test = RunTest(result);
+            if (!test) continue;
+            const std::string kind = match[4].str();
+            if (kind == "SKIPPED") {
+                runTestSkipped_ = true;
+            } else if (kind == "FAILED" && match[5].str() == ":") {   // not "FAILED - but was ok:"
+                if (!runTestFailed_) test->errorMessage.clear();
+                runTestFailed_ = true;
+                if (!test->errorMessage.empty()) test->errorMessage += "\n";
+                test->errorMessage += line;
+                test->stackTrace += match[1].str() + ":" + (match[2].matched ? match[2].str() : match[3].str()) + "\n";
+                collectingFailure_ = true;
+            }
             continue;
         }
-        
-        // Check for PASSED/FAILED marker
-        if (line.find("PASSED") != std::string::npos && currentTest) {
-            currentTest->state = TestState::Passed;
-            currentTest = nullptr;
-        } else if (line.find("FAILED") != std::string::npos && currentTest) {
-            currentTest->state = TestState::Failed;
-            currentTest->errorMessage = currentFailure;
-            currentTest = nullptr;
-            currentFailure.clear();
+        if (collectingFailure_) {
+            if (line.empty()) {
+                collectingFailure_ = false;
+            } else if (TestCase* test = RunTest(result)) {
+                test->errorMessage += "\n" + line;
+            }
+            continue;
+        }
+        if (std::regex_match(line, match, duration) && match[2].str() == runTest_) {
+            if (TestCase* test = RunTest(result)) {
+                test->duration = std::chrono::milliseconds(
+                    static_cast<long long>(std::stod(match[1].str()) * 1000.0 + 0.5));
+            }
         }
     }
 }

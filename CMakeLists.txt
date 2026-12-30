@@ -544,16 +544,26 @@ if(CODERBOX_BUILD_TESTS)
     set_tests_properties(Toolchains PROPERTIES TIMEOUT 1800)
 
     # The programs CoderBox talks to while they run, all started through
-    # PipedProcess: gdb's process, and the launchers the app does not build
-    # yet (the LLDB plugin, the Debug Adapter Protocol client, the Google Test
-    # and Catch2 adapters) - compiled here so they keep compiling, and run
-    # against a stand-in for each program
+    # PipedProcess: gdb's process and the debug manager over it, and the
+    # launchers the app does not build yet (the LLDB plugin, the Debug Adapter
+    # Protocol client, the test debugger and its Google Test and Catch2
+    # adapters) - compiled here so they keep compiling, and run against a
+    # stand-in for each program; and the Lua plugin's REPL (with the build
+    # code), with Lua itself
     add_library(CoderBoxLaunchers STATIC
+        Debug/Core/UCDebugManager.cpp
+        Debug/Breakpoints/UCBreakpointManager.cpp
+        Debug/Breakpoints/UCWatchManager.cpp
         Debug/GDB/UCGDBProcess.cpp
+        Debug/GDB/UCGDBMIParser.cpp
+        Debug/GDB/UCGDBPlugin.cpp
+        Debug/GDB/UCGDBPluginCommands.cpp
+        Debug/GDB/UCGDBPluginInspection.cpp
         Debug/Breakpoints/UCLLDBPlugin.cpp
         Debug/DAP/UCDAPClient.cpp
         Debug/DAP/UCDAPTypes.cpp
         Debug/Testing/UCTestTypes.cpp
+        Debug/Testing/UCTestDebugger.cpp
         Debug/Testing/UCGoogleTestAdapter.cpp
         Debug/Testing/UCCatch2Adapter.cpp
     )
