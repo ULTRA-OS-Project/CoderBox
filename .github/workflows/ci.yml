@@ -9,30 +9,48 @@
 #   the build manager reads it. CODERBOX_REQUIRE_TOOLCHAINS names the ones a
 #   runner must have: one missing fails the job instead of being skipped.
 #
+#   CoderBoxLauncherTests starts the programs CoderBox talks to while they
+#   run (gdb, lldb, a debug adapter, test programs) through PipedProcess,
+#   with a stand-in for each, then gdb itself (CODERBOX_REQUIRE_DEBUGGERS).
+#
 # app: CoderBox itself, with the UltraCanvas submodule - on Linux, and on
 #   Windows as it is built there, through MSYS2 (which Visual C++ cannot
 #   build): with Clang (CLANG64), as UltraCanvas's own CI builds it, since
-#   MSYS2's GCC (16) does not build UltraCanvas yet. The Windows job also runs
-#   both test programs as MSYS2 builds them.
+#   MSYS2's GCC (16) does not build UltraCanvas yet. The Windows job builds
+#   with build-win.cmd and packages with package-win.sh, as a user does,
+#   starts the package's CoderBox.exe with nothing of MSYS2 on the PATH, and
+#   runs the test programs as MSYS2 builds them.
+#
+# Runners: the organisation's jobs share one limit on how many run at once,
+# and UltraCanvas's CI keeps many of them busy - a CoderBox job waits for a
+# free one. So CoderBox asks for no more than it needs: one run per branch
+# (a newer push cancels the run before it, queued jobs and all), none for a
+# pull request from this repository (the push run already builds that
+# commit, and its checks show on the pull request), none for a change to the
+# docs alone.
 name: CI
 
 on:
   push:
+    paths-ignore: ['**.md', 'Docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'Docs/**', 'LICENSE']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A pull request's newer push cancels its run before; every push to a
-# branch gets its own result (its group is the commit)
+# One group per branch (and event): a newer run cancels the one before.
+# main's runs are one group per commit, so each merged commit gets its result.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
   tests:
     name: tests (${{ matrix.name }})
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -42,18 +60,21 @@ jobs:
           - name: Linux, GCC
             os: ubuntu-24.04
             require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
+            debuggers: gdb
+          # gdb: the runner's MinGW one (C:\mingw64\bin)
           - name: Windows, Visual C++
             os: windows-2022
             require: msvc,cmake,python,java,go,rust,csharp,lua,freepascal
+            debuggers: gdb
     steps:
       # No submodule: the build code needs nothing of UltraCanvas
       - uses: actions/checkout@v5
 
-      - name: Install gfortran, Lua and Free Pascal (Linux)
+      - name: Install gfortran, Lua, Free Pascal and gdb (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler
+          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler gdb
 
       # Lua from the MSYS2 the runner comes with (UCRT64's build: MINGW64 has
       # none any more), copied with the DLLs it needs into a folder of its
@@ -144,6 +165,12 @@ jobs:
         shell: bash
         run: ctest --no-tests=error --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
 
+      - name: Debuggers and launchers
+        shell: bash
+        env:
+          CODERBOX_REQUIRE_DEBUGGERS: ${{ matrix.debuggers }}
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R Launchers --output-on-failure 2>&1 | tee launchers.log; exit ${PIPESTATUS[0]}
+
       # bash puts Git's /usr/bin before Visual C++'s folders, and its
       # link.exe (GNU's, which makes file links) before MSVC's linker: rustc,
       # which takes "link.exe" from the PATH, then fails to link ("link.exe
@@ -162,10 +189,12 @@ jobs:
       - name: Report the failure
         if: failure()
         shell: bash
-        run: bash .github/report-failure.sh configure.log build.log parsers.log toolchains.log
+        run: bash .github/report-failure.sh configure.log build.log parsers.log launchers.log toolchains.log
 
   app:
     name: CoderBox (Linux)
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -223,6 +252,8 @@ jobs:
 
   app-windows:
     name: CoderBox (Windows, MSYS2 CLANG64)
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2022
     timeout-minutes: 150
     defaults:
@@ -249,6 +280,7 @@ jobs:
           update: true
           install: >-
             git
+            zip
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-cmake
             mingw-w64-clang-x86_64-ninja
@@ -273,25 +305,28 @@ jobs:
           key: ccache-app-windows-clang64-${{ github.sha }}
           restore-keys: ccache-app-windows-clang64-
 
-      # Off as on Linux: the parts built with cargo or wasmtime
-      - name: Configure
-        run: |
-          set -o pipefail
-          cmake -S . -B cmake-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCODERBOX_BUILD_TESTS=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
-            2>&1 | tee configure.log
-
-      - name: Build
+      # build-win.cmd as a user runs it (from cmd, CLANG64's clang++ on the
+      # PATH), with CMake options of CI's own after it: Debug, the tests,
+      # ccache, and - as on Linux - the parts built with cargo or wasmtime
+      # off. Then the test programs, which build-win.cmd does not build.
+      - name: Build (build-win.cmd)
         run: |
           ccache --zero-stats
           set -o pipefail
-          cmake --build cmake-build --target CoderBox CoderBoxParserTests CoderBoxToolchainTests 2>&1 | tee build.log
+          cmd //d //c build-win.cmd -DCMAKE_BUILD_TYPE=Debug -DCODERBOX_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
+            2>&1 | tee build.log
+          cmake --build cmake-build --target CoderBoxParserTests CoderBoxToolchainTests CoderBoxLauncherTests CoderBoxStandIn \
+            2>&1 | tee -a build.log
           ccache --show-stats
 
       - name: Output parsers
         run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      # No gdb in MSYS2's CLANG64 here: the stand-ins only
+      - name: Launchers
+        run: ctest --no-tests=error --test-dir cmake-build -R Launchers --output-on-failure 2>&1 | tee launchers.log; exit ${PIPESTATUS[0]}
 
       # MSYS2's cmake, and what the plugins find on the runner by themselves
       # (Java, Rust, .NET). Not the gcc case: MSYS2's GCC 16 compiles in the
@@ -308,16 +343,35 @@ jobs:
           [ -n "$exe" ] || { echo "::error::no CoderBoxToolchainTests.exe in cmake-build"; exit 1; }
           "$exe" cmake python java go rust csharp fortran lua freepascal msvc 2>&1 | tee toolchains.log
 
-      # The program starts: every DLL it links is found, its static
-      # initialisation runs (--version prints and exits before a window)
-      - name: CoderBox starts
+      - name: Package (package-win.sh)
         run: |
           set -o pipefail
-          exe=$(find cmake-build -name CoderBox.exe -print -quit)
-          [ -n "$exe" ] || { echo "::error::no CoderBox.exe in cmake-build"; exit 1; }
-          echo "$exe"
-          timeout 60 "$exe" --version 2>&1 | tee start.log
+          ./package-win.sh --no-sign 2>&1 | tee package.log
+          ls -la dist | tee -a package.log
+
+      # The package's program starts with only Windows's own folders on the
+      # PATH: every DLL it links is in the package, its static
+      # initialisation runs (--version prints and exits before a window)
+      - name: The package starts on its own
+        shell: pwsh
+        run: |
+          $log = Join-Path $PWD 'start.log'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = Join-Path $env:RUNNER_TEMP 'version.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'version-errors.txt'
+          $p = Start-Process -FilePath (Resolve-Path 'dist\CoderBox.exe') -ArgumentList '--version' `
+                 -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $null = $p.Handle   # keeps the exit code readable after it ends
+          if (-not $p.WaitForExit(60000)) {
+            $p.Kill()
+            "dist\CoderBox.exe --version did not end within 60 s" | Tee-Object -FilePath $log
+            exit 1
+          }
+          Get-Content $out, $err | Tee-Object -FilePath $log
+          $code = $p.ExitCode
+          ("exit code {0} (0x{1:X8})" -f $code, $code) | Tee-Object -FilePath $log -Append
+          if ($code -ne 0) { exit 1 }
 
       - name: Report the failure
         if: failure()
-        run: bash .github/report-failure.sh configure.log build.log parsers.log toolchains.log start.log
+        run: bash .github/report-failure.sh build.log parsers.log launchers.log toolchains.log package.log start.log
