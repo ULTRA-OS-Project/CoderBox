@@ -34,9 +34,13 @@
 # A runner of CoderBox's own takes the Linux jobs off that shared limit: set
 # the repository variable CODERBOX_LINUX_RUNNER to its label (Settings,
 # Secrets and variables, Actions, Variables), and the push runs' Linux jobs
-# go to it - the packages they install with apt and sudo on it - while
-# pull requests stay on GitHub's runners, so a fork's never runs on it.
-# Unset, every job runs on GitHub's.
+# go to it, while pull requests stay on GitHub's runners, so a fork's never
+# runs on it. Unset, every job runs on GitHub's. The runner: Ubuntu 24.04
+# (or Debian), with the packages the two Linux jobs name in their "Install"
+# steps installed beforehand - or with sudo that asks no password, for them
+# to be installed by the jobs (.github/install-linux-packages.sh installs
+# only those missing; with none missing it needs neither apt nor sudo).
+# Also git, CMake and g++.
 name: CI
 
 on:
@@ -83,9 +87,7 @@ jobs:
 
       - name: Install gfortran, Lua, Free Pascal, gdb and lldb (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler gdb lldb
+        run: .github/install-linux-packages.sh gfortran lua5.4 fp-compiler gdb lldb
 
       # Lua from the MSYS2 the runner comes with (UCRT64's build: MINGW64 has
       # none any more), copied with the DLLs it needs into a folder of its
@@ -220,8 +222,7 @@ jobs:
       # against is the same.
       - name: Install UltraCanvas's libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          .github/install-linux-packages.sh \
             ninja-build ccache pkg-config \
             libcairo2-dev libpango1.0-dev libharfbuzz-dev libglib2.0-dev \
             libfreetype6-dev libfontconfig1-dev libtinyxml2-dev libvips-dev \
