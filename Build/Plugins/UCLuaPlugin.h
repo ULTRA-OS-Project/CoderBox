@@ -7,15 +7,14 @@
 
 #include "../IUCCompilerPlugin.h"
 #include "../UCBuildOutput.h"
+#include "../UCProcess.h"
 #include <string>
 #include <vector>
 #include <memory>
 #include <thread>
 #include <map>
 #include <functional>
-#ifndef _WIN32
-#include <sys/types.h>   // pid_t
-#endif
+#include <atomic>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -187,7 +186,7 @@ struct LuaBytecodeInfo {
  */
 class LuaReplSession {
 public:
-    bool isRunning = false;
+    std::atomic<bool> isRunning{false};   // false once lua has ended, or is told to
     std::string lastResult;
     std::string lastError;
     std::vector<std::string> history;
@@ -196,15 +195,10 @@ public:
     std::function<void(const std::string&)> onError;
     std::function<void()> onExit;
     
-    // Pipe communication (Unix)
-    int inputFd = -1;
-    int outputFd = -1;
-#ifdef _WIN32
-    int pid = 0;   // POSIX only (Visual C++ has no pid_t)
-#else
-    pid_t pid = 0;
-#endif
-    std::thread readerThread;
+    // lua -i, as every program CoderBox talks to (on Windows too); its error
+    // output - errors, tracebacks - with its output
+    PipedProcess process;
+    std::thread readerThread;   // what lua says, to onOutput
 };
 
 // ============================================================================
@@ -403,17 +397,20 @@ public:
     // ===== REPL =====
     
     /**
-     * @brief Start interactive REPL
+     * @brief Start interactive REPL: the interpreter's -i, one session for
+     * every line sent (variables stay). onOutput gets what it says - its
+     * prompt, results, errors - from a thread of its own.
      */
     bool StartRepl(std::function<void(const std::string&)> onOutput);
     
     /**
-     * @brief Send input to REPL
+     * @brief Send a line to REPL: false when it is not running
      */
     bool SendReplInput(const std::string& input);
     
     /**
-     * @brief Stop REPL
+     * @brief Stop REPL: its input closed (the interpreter ends), stopped
+     * after a second if it has not
      */
     void StopRepl();
     

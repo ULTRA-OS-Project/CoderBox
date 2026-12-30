@@ -14,15 +14,7 @@
 #include <regex>
 #include <cstdlib>
 #include <chrono>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <sys/wait.h>
-#include <signal.h>
-#include <fcntl.h>
-#endif
+#include <thread>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -1118,117 +1110,55 @@ LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
 
 bool UCLuaPlugin::StartRepl(std::function<void(const std::string&)> onOutput) {
     if (IsReplRunning()) return false;
+    StopRepl();   // one that ended by itself: its thread joined
     
-    replSession = std::make_unique<LuaReplSession>();
-    replSession->isRunning = true;
-    replSession->onOutput = onOutput;
-    
-#ifndef _WIN32
-    // Create pipes for communication
-    int inPipe[2], outPipe[2];
-    if (pipe(inPipe) == -1 || pipe(outPipe) == -1) {
-        replSession.reset();
+    auto session = std::make_unique<LuaReplSession>();
+    session->onOutput = std::move(onOutput);
+    if (!session->process.Start({GetInterpreterExecutable(), "-i"}, {}, PipedProcess::ErrorOutput::WithOutput)) {
         return false;
     }
+    session->isRunning = true;
     
-    pid_t pid = fork();
-    if (pid == -1) {
-        close(inPipe[0]); close(inPipe[1]);
-        close(outPipe[0]); close(outPipe[1]);
-        replSession.reset();
-        return false;
-    }
-    
-    if (pid == 0) {
-        // Child: run Lua in interactive mode
-        close(inPipe[1]); close(outPipe[0]);
-        dup2(inPipe[0], STDIN_FILENO);
-        dup2(outPipe[1], STDOUT_FILENO);
-        dup2(outPipe[1], STDERR_FILENO);
-        close(inPipe[0]); close(outPipe[1]);
-        
-        execlp(GetInterpreterExecutable().c_str(), "lua", "-i", nullptr);
-        _exit(127);
-    }
-    
-    // Parent
-    close(inPipe[0]); close(outPipe[1]);
-    replSession->inputFd = inPipe[1];
-    replSession->outputFd = outPipe[0];
-    replSession->pid = pid;
-    
-    // Set non-blocking on output
-    fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
-    
-    // Start output reader thread
-    replSession->readerThread = std::thread([this]() {
-        char buf[4096];
-        while (replSession && replSession->isRunning) {
-            ssize_t n = read(replSession->outputFd, buf, sizeof(buf)-1);
-            if (n > 0) {
-                buf[n] = '\0';
-                if (replSession->onOutput) replSession->onOutput(std::string(buf));
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // The session outlives its thread: StopRepl joins it before the reset
+    LuaReplSession* s = session.get();
+    session->readerThread = std::thread([s] {
+        char buffer[4096];
+        for (;;) {
+            const int n = s->process.ReadOutput(buffer, static_cast<int>(sizeof(buffer)), 100);
+            if (n < 0) break;                     // lua has ended
+            if (n > 0 && s->onOutput) s->onOutput(std::string(buffer, static_cast<size_t>(n)));
+            if (n == 0 && !s->isRunning) break;   // stopped, and something else holds its output open
         }
+        s->isRunning = false;
     });
-#else
-    // Windows: simplified approach using RunCode for each input
-    replSession->inputFd = -1;
-    replSession->outputFd = -1;
-#endif
     
+    replSession = std::move(session);
     return true;
 }
 
 bool UCLuaPlugin::SendReplInput(const std::string& input) {
     if (!IsReplRunning()) return false;
-    
-#ifndef _WIN32
-    if (replSession->inputFd >= 0) {
-        std::string line = input + "\n";
-        ssize_t written = write(replSession->inputFd, line.c_str(), line.size());
-        if (written > 0) {
-            replSession->history.push_back(input);
-            return true;
-        }
-        return false;
-    }
-#endif
-    
-    // Fallback: Execute input as code
-    auto result = RunCode(input, replSession->onOutput);
+    if (!replSession->process.Write(input + "\n")) return false;
     replSession->history.push_back(input);
-    
-    return result.success;
+    return true;
 }
 
 void UCLuaPlugin::StopRepl() {
-    if (replSession) {
-        replSession->isRunning = false;
-        
-#ifndef _WIN32
-        if (replSession->inputFd >= 0) {
-            close(replSession->inputFd);
-            replSession->inputFd = -1;
-        }
-        if (replSession->outputFd >= 0) {
-            close(replSession->outputFd);
-            replSession->outputFd = -1;
-        }
-        if (replSession->pid > 0) {
-            kill(replSession->pid, SIGTERM);
-            waitpid(replSession->pid, nullptr, 0);
-            replSession->pid = 0;
-        }
-        if (replSession->readerThread.joinable()) {
-            replSession->readerThread.join();
-        }
-#endif
-        
-        if (replSession->onExit) replSession->onExit();
-        replSession.reset();
+    if (!replSession) return;
+    
+    // lua -i ends at the end of its input; stopped if it has not within a second
+    replSession->process.CloseInput();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (replSession->process.IsRunning() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    replSession->process.Stop(500);
+    replSession->isRunning = false;
+    if (replSession->readerThread.joinable()) replSession->readerThread.join();
+    replSession->process.ClosePipes();
+    
+    if (replSession->onExit) replSession->onExit();
+    replSession.reset();
 }
 
 bool UCLuaPlugin::IsReplRunning() const {
