@@ -52,9 +52,8 @@ std::string WithoutArguments(const std::string& name) {
             ++depth;
         } else if (name[i] == '(' && --depth == 0) {
             const std::string before = name.substr(0, i);
-            return before.empty() || before.size() >= 8 && before.compare(before.size() - 8, 8, "operator") == 0
-                       ? name
-                       : before;
+            const bool isOperator = before.size() >= 8 && before.compare(before.size() - 8, 8, "operator") == 0;
+            return before.empty() || isOperator ? name : before;
         }
     }
     return name;
