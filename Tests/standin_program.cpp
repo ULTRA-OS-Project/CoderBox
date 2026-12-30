@@ -11,11 +11,19 @@
 //   fake-gdb      a gdb with --interpreter=mi: a prompt, then ^done for
 //                 each command; -console-window says whether it has one
 //   fake-lldb     an lldb: "lldb version ..." for --version; answers "file",
-//                 "run", "kill", "quit" as lldb does
+//                 "run", "continue", "kill", "quit" as lldb does. "run"
+//                 starts fake-echo --wait-for-break, the program, and names
+//                 its process ID. Stopped - SIGINT to lldb on POSIX; on
+//                 Windows a break-in to the program (DebugBreakProcess),
+//                 which it debugs, as lldb does - it says so, as lldb does
+//   fake-echo --wait-for-break: logs its arguments and waits
 //   fake-dap      a debug adapter on its input and output: answers
 //                 initialize, then sends the initialized event
-//   fake-gtest    a Google Test program's --gtest_list_tests
-//   fake-catch2   a Catch2 v3 program's --version and --list-tests
+//   fake-gtest    a Google Test program: --gtest_list_tests, and a run of
+//                 the tests --gtest_filter names, one failing
+//   fake-catch2   a Catch2 v3 program: --version, --list-tests, and a run
+//                 (-s -d yes) of the tests its first argument names, one
+//                 failing
 // Each one adds what it was given (its arguments, the lines it read) to the
 // file CODERBOX_STANDIN_LOG names, when it is set.
 // Version: 1.0.0
@@ -25,10 +33,18 @@
 #include "Build/UCPathUtf8.h"
 #include "Build/UCProcess.h"
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,9 +52,12 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 using namespace UltraCanvas::CoderBox;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -65,8 +84,17 @@ bool ReadLine(std::string& line) {
 }
 
 int Echo(const std::vector<std::string>& args) {
+    if (args.size() > 1 && args[1] == "--wait-for-break") {
+        std::string rest;
+        for (size_t i = 2; i < args.size(); ++i) rest += (i > 2 ? "|" : "") + args[i];
+        Log("fake-echo: waiting, args=" + rest);
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+        return 0;
+    }
     if (args.size() > 1 && args[1] == "--program-run") {
-        std::cout << "program says hello" << std::endl;
+        std::string rest;
+        for (size_t i = 2; i < args.size(); ++i) rest += (i > 2 ? "|" : "") + args[i];
+        std::cout << "program says hello, args=" << rest << std::endl;
         std::cout << "console-window=" << (HasConsoleWindow() ? 1 : 0) << std::endl;
         return 0;
     }
@@ -110,24 +138,162 @@ int Gdb(const std::vector<std::string>& args) {
     return 0;
 }
 
+// What lldb prints when the program has stopped, ready before it is needed:
+// a signal handler writes it
+char stoppedText[128] = "";
+std::mutex outputMutex;   // fake-lldb's output, written from two threads
+
+#ifdef _WIN32
+// The program under a debugger, as lldb runs it on Windows: a break-in
+// (DebugBreakProcess) stops it - a program no debugger has would not notice
+// one - and "continue" lets it go on. The debug events go to the thread
+// that started it, so that thread waits for them.
+struct DebuggedProgram {
+    std::mutex mutex;
+    std::condition_variable changed;
+    HANDLE process = NULL;
+    DWORD pid = 0;
+    bool started = false, failed = false, resume = false, killed = false;
+    std::thread thread;
+
+    void Run(const std::string& commandLine) {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info{};
+        std::wstring command = WideFromUtf8(commandLine);
+        std::vector<wchar_t> buffer(command.begin(), command.end());
+        buffer.push_back(0);
+        const BOOL ok = CreateProcessW(NULL, buffer.data(), NULL, NULL, FALSE,
+                                       DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW, NULL, NULL, &startup, &info);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            failed = !ok;
+            started = ok != FALSE;
+            process = info.hProcess;
+            pid = info.dwProcessId;
+        }
+        changed.notify_all();
+        if (!ok) return;
+        bool loaderBreak = true;   // the first breakpoint: the loader's, as it starts
+        DEBUG_EVENT event;
+        while (WaitForDebugEvent(&event, INFINITE)) {
+            DWORD status = DBG_CONTINUE;
+            if (event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
+                const DWORD code = event.u.Exception.ExceptionRecord.ExceptionCode;
+                if (code == EXCEPTION_BREAKPOINT && loaderBreak) {
+                    loaderBreak = false;
+                } else if (code == EXCEPTION_BREAKPOINT) {
+                    Log("fake-lldb: the program broke in");
+                    {
+                        std::lock_guard<std::mutex> lock(outputMutex);
+                        std::cout << "Process " << pid << " stopped\n* thread #1, stop reason = Exception 0x80000003"
+                                  << std::endl;
+                    }
+                    std::unique_lock<std::mutex> lock(mutex);
+                    changed.wait(lock, [this] { return resume || killed; });
+                    resume = false;
+                } else {
+                    status = DBG_EXCEPTION_NOT_HANDLED;
+                }
+            } else if (event.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT) {
+                if (event.u.CreateProcessInfo.hFile) CloseHandle(event.u.CreateProcessInfo.hFile);
+            } else if (event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT) {
+                if (event.u.LoadDll.hFile) CloseHandle(event.u.LoadDll.hFile);
+            }
+            ContinueDebugEvent(event.dwProcessId, event.dwThreadId, status);
+            if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) break;
+        }
+        CloseHandle(info.hThread);
+    }
+
+    bool Start(const std::string& commandLine) {
+        thread = std::thread([this, commandLine] { Run(commandLine); });
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [this] { return started || failed; });
+        return started;
+    }
+    long long ProcessId() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return pid;
+    }
+    void Continue() {
+        std::lock_guard<std::mutex> lock(mutex);
+        resume = true;
+        changed.notify_all();
+    }
+    void Kill() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!started || killed) return;
+            killed = true;
+            TerminateProcess(process, 9);
+            changed.notify_all();
+        }
+        if (thread.joinable()) thread.join();
+        CloseHandle(process);
+    }
+};
+#else
+void OnInterrupt(int) {
+    if (stoppedText[0]) {
+        const ssize_t written = write(STDOUT_FILENO, stoppedText, std::strlen(stoppedText));
+        (void)written;
+    }
+}
+
+// The program, as lldb runs it on POSIX: SIGINT to lldb stops it
+struct DebuggedProgram {
+    PipedProcess process;
+    bool Start(const std::string&, const std::string& path) { return process.Start({path, "--wait-for-break"}); }
+    long long ProcessId() { return process.ProcessId(); }
+    void Continue() {}
+    void Kill() { process.Stop(0); }
+};
+#endif
+
 int Lldb(const std::vector<std::string>& args) {
     if (args.size() > 1 && args[1] == "--version") {
         std::cout << "lldb version 99.0.0 (stand-in)" << std::endl;
         return 0;
     }
+#ifndef _WIN32
+    std::signal(SIGINT, OnInterrupt);   // Ctrl+C: lldb stops the program
+#endif
+    DebuggedProgram program;
+    bool running = false;
     std::string line;
     while (ReadLine(line)) {
         Log("lldb: " + line);
+        std::lock_guard<std::mutex> lock(outputMutex);
         if (line.rfind("file ", 0) == 0) {
             std::cout << "Current executable set to " << line.substr(5) << " (x86_64)." << std::endl;
-        } else if (line == "run") {
-            std::cout << "Process 4242 launched" << std::endl;
+        } else if (line == "run" && !running) {
+            const fs::path self = PathFromUtf8(args[0]);
+            const std::string echo = PathToUtf8(self.parent_path() / (std::string("fake-echo") + self.extension().string()));
+#ifdef _WIN32
+            running = program.Start(WindowsCommandLine({echo, "--wait-for-break"}));
+#else
+            running = program.Start("", echo);
+#endif
+            if (!running) {
+                std::cout << "error: the program did not start" << std::endl;
+                continue;
+            }
+            const long long pid = program.ProcessId();
+            std::snprintf(stoppedText, sizeof(stoppedText),
+                          "Process %lld stopped\n* thread #1, stop reason = signal SIGSTOP\n", pid);
+            std::cout << "Process " << pid << " launched: '" << echo << "' (x86_64)" << std::endl;
+        } else if (line == "continue") {
+            program.Continue();
+            std::cout << "Process " << program.ProcessId() << " resuming" << std::endl;
         } else if (line == "kill") {
-            std::cout << "Process 4242 exited with status = 9" << std::endl;
+            program.Kill();
+            std::cout << "Process " << program.ProcessId() << " exited with status = 9" << std::endl;
         } else if (line == "quit") {
-            return 0;
+            break;
         }
     }
+    program.Kill();
     return 0;
 }
 
@@ -181,13 +347,76 @@ int Dap(const std::vector<std::string>& args) {
     }
 }
 
+// Where a failed assertion is, as the test framework prints it: "file:3"
+// (GCC, Clang), "file(3)" (Visual C++)
+std::string FailurePlace(int line) {
+#ifdef _MSC_VER
+    return "fake_tests.cpp(" + std::to_string(line) + ")";
+#else
+    return "fake_tests.cpp:" + std::to_string(line);
+#endif
+}
+
 int GoogleTest(const std::vector<std::string>& args) {
     if (args.size() > 1 && args[1] == "--gtest_list_tests") {
         std::cout << "Math.\n  Adds\n  Subtracts\nText.\n  Splits\n";
         return 0;
     }
-    std::cerr << "fake-gtest: unknown option" << std::endl;
-    return 1;
+    // A run, as Google Test prints it: the tests --gtest_filter names (a ":"
+    // list of names; all, without it). Wait.Forever, named, never ends.
+    std::vector<std::string> filter;
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i].rfind("--gtest_filter=", 0) == 0) {
+            std::stringstream names(args[i].substr(15));
+            std::string name;
+            while (std::getline(names, name, ':')) filter.push_back(name);
+        } else if (args[i].rfind("--gtest_output=xml:", 0) == 0) {
+            std::cout << "fake-gtest: results to " << args[i].substr(19) << std::endl;
+        } else if (args[i] == "--gtest_break_on_failure") {
+            std::cout << "fake-gtest: break on failure" << std::endl;   // only a debugger takes it
+        } else if (args[i].rfind("--gtest_", 0) != 0) {
+            std::cerr << "fake-gtest: unknown option " << args[i] << std::endl;
+            return 1;
+        }
+    }
+    auto runs = [&](const std::string& name) {
+        return filter.empty() || std::find(filter.begin(), filter.end(), name) != filter.end();
+    };
+    std::cout << "Running main() from fake-gtest\n";
+    std::cout << "[==========] Running some tests.\n[----------] Global test environment set-up.\n";
+    int failed = 0;
+    std::string suite;
+    for (const char* name : {"Math.Adds", "Math.Subtracts", "Text.Splits", "Wait.Forever"}) {
+        const std::string test = name;
+        if (!runs(test) || (test == "Wait.Forever" && filter.empty())) continue;
+        const std::string testSuite = test.substr(0, test.find('.'));
+        if (testSuite != suite) {
+            if (!suite.empty()) std::cout << "[----------] tests from " << suite << " (0 ms total)\n\n";
+            suite = testSuite;
+            std::cout << "[----------] 1 test from " << suite << "\n";
+        }
+        std::cout << "[ RUN      ] " << test << std::endl;
+        if (test == "Wait.Forever") {
+            for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        if (test == "Math.Subtracts") {
+#ifdef _MSC_VER
+            std::cout << FailurePlace(3) << ": error: Expected equality of these values:\n";
+#else
+            std::cout << FailurePlace(3) << ": Failure\nExpected equality of these values:\n";
+#endif
+            std::cout << "  3 - 1\n    Which is: 2\n  1\nwrong difference\n\n";
+            std::cout << "[  FAILED  ] " << test << " (1 ms)" << std::endl;
+            ++failed;
+        } else {
+            std::cout << "[       OK ] " << test << " (0 ms)" << std::endl;
+        }
+    }
+    if (!suite.empty()) std::cout << "[----------] tests from " << suite << " (0 ms total)\n\n";
+    std::cout << "[----------] Global test environment tear-down\n[==========] tests ran. (1 ms total)\n";
+    if (failed) std::cout << "[  FAILED  ] " << failed << " test, listed below:\n[  FAILED  ] Math.Subtracts\n";
+    std::cout << std::flush;
+    return failed ? 1 : 0;
 }
 
 int Catch2(const std::vector<std::string>& args) {
@@ -205,8 +434,48 @@ int Catch2(const std::vector<std::string>& args) {
                      "2 test cases\n\n";
         return 0;
     }
-    std::cerr << "Error(s) in input:\n  Unrecognised token: " << (args.size() > 1 ? args[1] : "") << "\n";
-    return 255;
+    // A run, as Catch2 3 prints it with -s -d yes: the tests a first
+    // argument not an option names ("\"Adds numbers\",\"Splits text\","); all,
+    // without one. Splits text fails.
+    std::vector<std::string> filter;
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "-d") {
+            ++i;
+        } else if (args[i] == "--reporter") {
+            ++i;
+        } else if (!args[i].empty() && args[i][0] != '-') {
+            std::stringstream names(args[i]);
+            std::string name;
+            while (std::getline(names, name, ',')) {
+                name.erase(std::remove(name.begin(), name.end(), '"'), name.end());
+                if (!name.empty()) filter.push_back(name);
+            }
+        } else if (args[i] != "-s") {
+            std::cerr << "Error(s) in input:\n  Unrecognised token: " << args[i] << "\n";
+            return 255;
+        }
+    }
+    const std::string rule(79, '-');
+    std::cout << "Randomness seeded to: 1\n\n" << std::string(79, '~') << "\nfake-catch2 is a Catch2 v3.5.2 host application.\n\n";
+    int line = 2, failed = 0, passed = 0;
+    for (const char* name : {"Adds numbers", "Splits text"}) {
+        const std::string test = name;
+        ++line;
+        if (!filter.empty() && std::find(filter.begin(), filter.end(), test) == filter.end()) continue;
+        std::cout << rule << "\n" << test << "\n" << rule << "\n" << FailurePlace(line) << "\n"
+                  << std::string(79, '.') << "\n\n";
+        std::cout << FailurePlace(line) << ": PASSED:\n  REQUIRE( 1 + 1 == 2 )\nwith expansion:\n  2 == 2\n\n";
+        if (test == "Splits text") {
+            std::cout << FailurePlace(line) << ": FAILED:\n  CHECK( parts.size() == 3 )\nwith expansion:\n  2 == 3\n\n";
+            ++failed;
+        } else {
+            ++passed;
+        }
+        std::cout << "0.001 s: " << test << std::endl;
+    }
+    std::cout << std::string(79, '=') << "\ntest cases: " << passed + failed << " | " << passed << " passed | "
+              << failed << " failed\n" << std::flush;
+    return failed ? 1 : 0;
 }
 
 } // namespace

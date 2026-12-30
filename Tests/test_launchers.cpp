@@ -3,8 +3,9 @@
 // (PipedProcess) from a folder named with "é": the pipes themselves, gdb's
 // process (no console window on Windows), the LLDB plugin, the Debug Adapter
 // Protocol client, and the Google Test and Catch2 adapters - each against a
-// stand-in (standin_program.cpp), then gdb and lldb themselves when they are
-// installed (required where CODERBOX_REQUIRE_DEBUGGERS names them):
+// stand-in (standin_program.cpp), then gdb and lldb themselves, and the Lua
+// plugin's REPL with Lua, when they are installed (required where
+// CODERBOX_REQUIRE_PROGRAMS names them):
 //   CoderBoxLauncherTests <path of CoderBoxStandIn>
 // Version: 1.0.0
 // Last Modified: 2026-12-30
@@ -12,11 +13,16 @@
 #include "Build/UCBuildManager.h"
 #include "Build/UCPathUtf8.h"
 #include "Build/UCProcess.h"
+#ifdef CODERBOX_PLUGIN_LUA_ENABLED
+#include "Build/Plugins/UCLuaPlugin.h"
+#endif
+#include "Debug/Core/UCDebugManager.h"
 #include "Debug/DAP/UCDAPClient.h"
 #include "Debug/GDB/UCGDBProcess.h"
 #include "Debug/GDB/UCLLDBPlugin.h"
 #include "Debug/Testing/UCCatch2Adapter.h"
 #include "Debug/Testing/UCGoogleTestAdapter.h"
+#include "Debug/Testing/UCTestDebugger.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -42,8 +49,10 @@ static bool Contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
 }
 
-static bool Required(const std::string& debugger) {
-    return Contains("," + GetEnvVar("CODERBOX_REQUIRE_DEBUGGERS") + ",", "," + debugger + ",");
+// The real programs this run must find (CODERBOX_REQUIRE_PROGRAMS, a comma
+// list: gdb, lldb, lua): one missing fails instead of being skipped
+static bool Required(const std::string& program) {
+    return Contains("," + GetEnvVar("CODERBOX_REQUIRE_PROGRAMS") + ",", "," + program + ",");
 }
 
 #ifdef _WIN32
@@ -86,6 +95,42 @@ static std::string ReadLog(const fs::path& log) {
     text << in.rdbuf();
     return text.str();
 }
+
+// Until it is true, or for seconds at most: whether it came true
+template <typename Condition>
+static bool WaitFor(Condition condition, int seconds) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
+// A run's tests as "name state; ...", in the order they ran
+static std::string Outcome(const TestRunResult& result) {
+    std::string text;
+    for (const auto& suite : result.suites) {
+        for (const auto& test : suite.tests) {
+            text += test.fullName + " " + TestStateToString(test.state) + "; ";
+        }
+    }
+    return text;
+}
+
+// A test debugger with both adapters, counting the tests it says start and end
+struct WatchedTestDebugger {
+    UCTestDebugger debugger;
+    std::atomic<int> started{0}, finished{0}, runsFinished{0};
+    WatchedTestDebugger() {
+        debugger.RegisterAdapter(std::make_shared<UCGoogleTestAdapter>());
+        debugger.RegisterAdapter(std::make_shared<UCCatch2Adapter>());
+        debugger.onTestStarted = [this](const TestCase&) { ++started; };
+        debugger.onTestFinished = [this](const TestCase&) { ++finished; };
+        debugger.onRunFinished = [this](const TestRunResult&) { ++runsFinished; };
+    }
+    void Reset() { started = 0; finished = 0; runsFinished = 0; }
+};
 
 int main(int argc, char* argv[]) {
     const std::vector<std::string> args = CommandLineArgumentsUtf8(argc, argv);
@@ -210,13 +255,40 @@ int main(int argc, char* argv[]) {
         Check("a program that does not answer --version: not available", !silent.IsAvailable());
         DebugLaunchConfig launch;
         launch.executablePath = PathToUtf8(folder / PathFromUtf8("program \xC3\xA9"));
+        launch.arguments = {"--flag", "a \"b\"", "tick `x`"};
         Check("Launch starts it and loads the program", plugin.Launch(launch));
+        Check("running", plugin.GetSessionState() == DebugSessionState::Running);
+        WaitFor([&] { return Contains(ReadLog(log), "fake-echo: waiting"); }, 10);
+        // Pause: SIGINT to lldb on POSIX; on Windows a break-in to the program
+        // whose process ID lldb printed, as lldb's own interrupt does
+        Check("Pause", plugin.Pause());
+        Check("the program stops", WaitFor([&] { return plugin.GetSessionState() == DebugSessionState::Paused; }, 10),
+              DebugSessionStateToString(plugin.GetSessionState()));
+#ifdef _WIN32
+        Check("a break-in to the program lldb named", Contains(ReadLog(log), "fake-lldb: the program broke in"),
+              ReadLog(log));
+#endif
+        Check("Continue", plugin.Continue() && plugin.GetSessionState() == DebugSessionState::Running);
         plugin.Terminate();
         const std::string logged = ReadLog(log);
-        Check("the program's path reached it whole",
-              Contains(logged, "lldb: file \"" + launch.executablePath + "\""), logged);
-        Check("then run, kill and quit", Contains(logged, "lldb: run") && Contains(logged, "lldb: kill") &&
-                                         Contains(logged, "lldb: quit"), logged);
+        // In double quotes, \\, \" and \` escaped: as lldb reads them back
+        auto quoted = [](const std::string& text) {
+            std::string q = "\"";
+            for (char c : text) {
+                if (c == '\\' || c == '"' || c == '`') q += '\\';
+                q += c;
+            }
+            return q + "\"";
+        };
+        Check("the program's path reached it whole", Contains(logged, "lldb: file " + quoted(launch.executablePath)),
+              logged);
+        Check("its arguments after --, each quoted (settings set took \"--flag\" for its own option)",
+              Contains(logged, "lldb: settings set -- target.run-args \"--flag\" \"a \\\"b\\\"\" \"tick \\`x\\`\""),
+              logged);
+        Check("then run, continue, kill and quit", Contains(logged, "lldb: run") && Contains(logged, "lldb: continue") &&
+                                                   Contains(logged, "lldb: kill") && Contains(logged, "lldb: quit"),
+              logged);
+        Check("Terminate while it runs ends the session", plugin.GetSessionState() == DebugSessionState::Terminated);
     }
 
     std::cout << "== The Debug Adapter Protocol client with a stand-in adapter\n";
@@ -271,11 +343,96 @@ int main(int argc, char* argv[]) {
               names == "Adds numbers (math: math); Splits text (string: string text); ", names);
     }
 
+    std::cout << "== The test debugger, with the stand-in test programs\n";
+    {
+        WatchedTestDebugger watched;
+        UCTestDebugger& tests = watched.debugger;
+        const std::string gtestProgram = fake("fake-gtest");
+        Check("Google Test: discovered", tests.DiscoverTests(gtestProgram).size() == 3);
+        TestDebugConfig config;
+        config.executablePath = gtestProgram;
+        config.framework = tests.DetectFramework(gtestProgram);
+        Check("Google Test: its framework", config.framework == TestFramework::GoogleTest);
+        // breakOnFailure is on by default: a run without the debugger must not pass it on
+        Check("a run starts", tests.RunAllTests(config));
+        Check("and ends", tests.WaitForRun(30000));
+        TestRunResult result = tests.GetLastResult();
+        Check("each test, read as the program printed it",
+              Outcome(result) == "Math.Adds passed; Math.Subtracts failed; Text.Splits passed; ", Outcome(result));
+        Check("the totals", result.totalTests == 3 && result.passedTests == 2 && result.failedTests == 1);
+        Check("each test said to start and to end", watched.started == 3 && watched.finished == 3,
+              std::to_string(watched.started) + " started, " + std::to_string(watched.finished) + " ended");
+        Check("the run said to end, once", watched.runsFinished == 1);
+        Check("the failure's message", Contains(result.outputLog, "wrong difference") &&
+                                       result.failedTests == 1 &&
+                                       Contains(result.suites[0].tests[1].errorMessage, "wrong difference"),
+              result.suites.empty() || result.suites[0].tests.size() < 2 ? "" : result.suites[0].tests[1].errorMessage);
+        Check("without a debugger, not --gtest_break_on_failure", !Contains(result.outputLog, "break on failure"));
+        Check("a discovered test's state follows", tests.FindTest("Math.Subtracts") &&
+                                                   tests.FindTest("Math.Subtracts")->state == TestState::Failed);
+        watched.Reset();
+        Check("the failed tests run again", tests.RunFailedTests(config) && tests.WaitForRun(30000));
+        result = tests.GetLastResult();
+        Check("only those", Outcome(result) == "Math.Subtracts failed; ", Outcome(result));
+        Check("one test", tests.RunTest(config, "Text.Splits") && tests.WaitForRun(30000));
+        result = tests.GetLastResult();
+        Check("only that one", Outcome(result) == "Text.Splits passed; ", Outcome(result));
+        Check("the runs kept", tests.GetRunHistory().size() == 3);
+        // A test that never ends: the run stopped
+        watched.Reset();
+        Check("a run that would not end", tests.RunTest(config, "Wait.Forever"));
+        Check("starts its test", WaitFor([&] { return watched.started == 1; }, 15));
+        Check("a second run while it runs: refused", !tests.RunAllTests(config));
+        const auto stopAsked = std::chrono::steady_clock::now();
+        tests.StopTestRun();
+        Check("StopTestRun ends it", !tests.IsRunning() && watched.runsFinished == 1);
+        Check("at once", std::chrono::steady_clock::now() - stopAsked < std::chrono::seconds(5));
+        Check("the run after it starts", tests.RunTest(config, "Math.Adds") && tests.WaitForRun(30000) &&
+                                         Outcome(tests.GetLastResult()) == "Math.Adds passed; ",
+              Outcome(tests.GetLastResult()));
+        // The results file: in the working directory, none without one (not
+        // test_results.xml at the root of the drive)
+        Check("no working directory: no results file asked for",
+              !Contains(tests.GetLastResult().outputLog, "results to"), tests.GetLastResult().outputLog);
+        config.workingDirectory = PathToUtf8(folder);
+        tests.RunTest(config, "Math.Adds");
+        tests.WaitForRun(30000);
+        Check("a working directory: the results file there",
+              Contains(tests.GetLastResult().outputLog, "results to " + PathToUtf8(folder / "test_results.xml")),
+              tests.GetLastResult().outputLog);
+        config.workingDirectory.clear();
+        const fs::path exported = folder / PathFromUtf8("results \xC3\xA9.xml");
+        Check("results exported (a UTF-8 path)", tests.ExportResults(PathToUtf8(exported), "xml") &&
+                                                 fs::exists(exported));
+
+        // Catch2's console output, read as it comes
+        const std::string catchProgram = fake("fake-catch2");
+        Check("Catch2: discovered", tests.DiscoverTests(catchProgram).size() == 2);
+        config.executablePath = catchProgram;
+        config.framework = tests.DetectFramework(catchProgram);
+        watched.Reset();
+        Check("Catch2: a run", tests.RunAllTests(config) && tests.WaitForRun(30000));
+        result = tests.GetLastResult();
+        Check("Catch2: each test", Outcome(result) == "Adds numbers passed; Splits text failed; ", Outcome(result) + "\n" + result.outputLog);
+        Check("Catch2: in the suites discovery gave them",
+              result.suites.size() == 2 && result.suites[0].name == "math" && result.suites[1].name == "string");
+        Check("Catch2: where each test is", !result.suites.empty() && !result.suites[0].tests.empty() &&
+                                            result.suites[0].tests[0].sourceLine == 3);
+        Check("Catch2: the failure's expression", result.suites.size() == 2 &&
+                                                  Contains(result.suites[1].tests[0].errorMessage, "CHECK( parts.size() == 3 )"),
+              result.suites.size() == 2 ? result.suites[1].tests[0].errorMessage : "");
+        Check("Catch2: each test said to start and to end", watched.started == 2 && watched.finished == 2);
+        Check("Catch2: the failed one again", tests.RunFailedTests(config) && tests.WaitForRun(30000) &&
+                                              Outcome(tests.GetLastResult()) == "Splits text failed; ",
+              Outcome(tests.GetLastResult()));
+        Check("no debug run without a debug manager", !tests.DebugAllTests(config));
+    }
+
     std::cout << "== gdb itself\n";
     {
         const std::string gdbPath = FindGDBExecutable();
         if (gdbPath.empty()) {
-            if (Required("gdb")) Check("gdb found", false, "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
+            if (Required("gdb")) Check("gdb found", false, "not found, and CODERBOX_REQUIRE_PROGRAMS names it");
             else std::cout << "  skipped: no gdb\n";
         } else {
             std::cout << "  " << GetGDBVersion(gdbPath) << " (" << gdbPath << ")\n";
@@ -315,6 +472,83 @@ int main(int argc, char* argv[]) {
                 gdb.Stop();
                 fs::remove_all(plainFolder, ec);
             }
+
+            // Through the debug manager and its gdb plugin, as the app debugs
+            std::cout << "  through the debug manager:\n";
+            UCDebugManager& manager = UCDebugManager::Instance();
+            Check("the debug manager starts", manager.Initialize());
+            const fs::path debugFolder = fs::temp_directory_path() / "CoderBox debug test";
+            fs::create_directories(debugFolder, ec);
+            auto plainCopy = [&](const std::string& name) {
+                const fs::path copy = debugFolder / (name + kExe);
+                fs::copy_file(PathFromUtf8(fake(name)), copy, fs::copy_options::overwrite_existing, ec);
+                return PathToUtf8(copy);
+            };
+            std::mutex outputMutex;
+            std::string programOutput;   // what the app's own handler is given
+            auto programSaid = [&] {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                return programOutput;
+            };
+            manager.onProgramOutput = [&](const std::string& text) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                programOutput += text;
+            };
+            auto debugRun = [&](const std::vector<std::string>& arguments) {
+                {
+                    std::lock_guard<std::mutex> lock(outputMutex);
+                    programOutput.clear();
+                }
+                DebugLaunchConfig launch;
+                launch.executablePath = plainCopy("fake-echo");
+                launch.arguments = arguments;
+                if (!manager.StartDebugging(launch)) return std::string("(not started)");
+                WaitFor([&] { return !manager.IsDebugging(); }, 90);
+                manager.StopDebugging();
+                return programSaid();
+            };
+            // -exec-arguments takes them as they are: quotes and backslashes
+            // reached the program, and gdb split one with a blank in two
+            std::string said = debugRun({"--program-run", "x\"y", "back\\slash"});
+            Check("the program's arguments, each as it was", Contains(said, "args=x\"y|back\\slash"), said);
+            said = debugRun({"--program-run", "a b", "", "it's"});
+            Check("one with a blank in it, an empty one", Contains(said, "args=a b||it's"), said);
+
+            // The test debugger's debug run: the tests read from the program's
+            // output, which the app's own handler still gets
+            WatchedTestDebugger watched;
+            watched.debugger.SetDebugManager(&manager);
+            TestDebugConfig config;
+            config.executablePath = plainCopy("fake-gtest");
+            config.framework = TestFramework::GoogleTest;
+            watched.debugger.DiscoverTests(config.executablePath);
+            {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                programOutput.clear();
+            }
+            // Break on failure (the default) sets breakpoints on Google Test's
+            // and Catch2's failure functions, which this program has none of
+            Check("the test debugger: a debug run", watched.debugger.DebugAllTests(config) &&
+                                                    watched.debugger.WaitForRun(90000));
+            TestRunResult result = watched.debugger.GetLastResult();
+            Check("each test, read from the program's output",
+                  Outcome(result) == "Math.Adds passed; Math.Subtracts failed; Text.Splits passed; ",
+                  Outcome(result) + "\n" + result.outputLog);
+            Check("the app's own handler still given the program's output",
+                  Contains(programSaid(), "[ RUN      ] Math.Adds"), programSaid());
+            Check("its arguments reached the program (the debugger: break on failure)",
+                  Contains(result.outputLog, "fake-gtest: break on failure"), result.outputLog);
+            watched.Reset();
+            Check("a debug run that would not end", watched.debugger.DebugTest(config, "Wait.Forever"));
+            Check("starts its test", WaitFor([&] { return watched.started == 1; }, 60));
+            watched.debugger.StopTestRun();
+            Check("StopTestRun ends it, and the debug session",
+                  !watched.debugger.IsRunning() && watched.runsFinished == 1 &&
+                      WaitFor([&] { return !manager.IsDebugging(); }, 10));
+            watched.debugger.SetDebugManager(nullptr);
+            Check("the handlers it had, back", static_cast<bool>(manager.onProgramOutput));
+            manager.Shutdown();
+            fs::remove_all(debugFolder, ec);
         }
     }
 
@@ -322,7 +556,7 @@ int main(int argc, char* argv[]) {
     {
         const std::string lldbPath = FindLLDBExecutable();
         if (lldbPath.empty()) {
-            if (Required("lldb")) Check("lldb found", false, "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
+            if (Required("lldb")) Check("lldb found", false, "not found, and CODERBOX_REQUIRE_PROGRAMS names it");
             else std::cout << "  skipped: no lldb\n";
         } else {
             const std::string version = GetLLDBVersion(lldbPath);
@@ -343,8 +577,86 @@ int main(int argc, char* argv[]) {
             UCLLDBPlugin plugin;
             Check("the plugin: available exactly when it answers", plugin.IsAvailable() == !version.empty() &&
                                                                   plugin.GetDebuggerVersion() == version);
+            if (plugin.IsAvailable()) {
+                // A program that waits, run by lldb: paused, continued, ended
+                DebugLaunchConfig launch;
+                launch.executablePath = fake("fake-echo");
+                launch.arguments = {"--wait-for-break", "--verbose", "a \"b\"", "back\\slash", "tick `1+2`", "\xC3\xA9"};
+                std::mutex outputMutex;
+                std::string output;   // what lldb said, for a failure's message
+                plugin.onOutput = [&](const std::string& text) {
+                    std::lock_guard<std::mutex> lock(outputMutex);
+                    output += text;
+                };
+                auto said = [&] {
+                    std::lock_guard<std::mutex> lock(outputMutex);
+                    return output;
+                };
+                fs::remove(log, ec);
+                Check("runs a program", plugin.Launch(launch) &&
+                                        plugin.GetSessionState() == DebugSessionState::Running);
+                Check("which starts, each argument whole",
+                      WaitFor([&] {
+                          return Contains(ReadLog(log),
+                                          "fake-echo: waiting, args=--verbose|a \"b\"|back\\slash|tick `1+2`|\xC3\xA9");
+                      }, 15),
+                      ReadLog(log));
+                Check("Pause stops it", plugin.Pause() &&
+                      WaitFor([&] { return plugin.GetSessionState() == DebugSessionState::Paused; }, 15),
+                      DebugSessionStateToString(plugin.GetSessionState()) + "; lldb said: " + said());
+                Check("Continue", plugin.Continue() && plugin.GetSessionState() == DebugSessionState::Running);
+                const auto before = std::chrono::steady_clock::now();
+                plugin.Terminate();
+                const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+                Check("Terminate while it runs: ended, without waiting for lldb to be killed",
+                      plugin.GetSessionState() == DebugSessionState::Terminated && !plugin.IsSessionActive() &&
+                      seconds < 5, std::to_string(seconds) + " s");
+            }
         }
     }
+
+#ifdef CODERBOX_PLUGIN_LUA_ENABLED
+    std::cout << "== The Lua plugin's REPL, with Lua itself\n";
+    {
+        UCLuaPlugin lua;
+        if (!lua.IsAvailable()) {
+            if (Required("lua")) Check("lua found", false, "not found, and CODERBOX_REQUIRE_PROGRAMS names it");
+            else std::cout << "  skipped: no lua\n";
+        } else {
+            std::cout << "  " << lua.GetCompilerPath() << "\n";
+            std::mutex outputMutex;
+            std::string output;
+            auto said = [&] {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                return output;
+            };
+            const bool started = lua.StartRepl([&](const std::string& text) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                output += text;
+            });
+            Check("starts (lua -i, on Windows too: it ran each line as a program of its own there)", started);
+            if (started) {
+                Check("a line answered", lua.SendReplInput("print(6 * 7)") &&
+                                         WaitFor([&] { return Contains(said(), "42"); }, 15), said());
+                // One session: a variable set by one line is there for the next
+                Check("one session for every line", lua.SendReplInput("x = '\xC3\xA9'") &&
+                                                    lua.SendReplInput("print('length', #x)") &&
+                                                    WaitFor([&] { return Contains(said(), "length\t2"); }, 15),
+                      said());
+                Check("its errors with its output", lua.SendReplInput("error('boom')") &&
+                                                    WaitFor([&] { return Contains(said(), "boom"); }, 15), said());
+                lua.StopRepl();
+                Check("StopRepl ends it", !lua.IsReplRunning());
+                Check("a line once stopped: not sent", !lua.SendReplInput("print(1)"));
+                // Ended by itself (os.exit): not running, and it starts again
+                Check("starts again", lua.StartRepl([](const std::string&) {}));
+                lua.SendReplInput("os.exit(0)");
+                Check("os.exit: no longer running", WaitFor([&] { return !lua.IsReplRunning(); }, 15));
+                lua.StopRepl();
+            }
+        }
+    }
+#endif
 
     fs::remove_all(folder, ec);
     fs::remove(log, ec);
