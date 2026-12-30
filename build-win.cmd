@@ -25,8 +25,26 @@ REM   build-win.cmd
 REM or from the MSYS2 CLANG64 shell: cmd //c build-win.cmd
 REM More CMake options after it go to the configure step (a later -D wins):
 REM   build-win.cmd -DCMAKE_BUILD_TYPE=Debug
+REM It builds CoderBox and what it needs; --all, anywhere among them, builds
+REM every target there is - UltraCanvas's demos and tools, the test programs
+REM with -DCODERBOX_BUILD_TESTS=ON - as it once did by default:
+REM   build-win.cmd --all -DCODERBOX_BUILD_TESTS=ON
 
-setlocal
+setlocal DisableDelayedExpansion
+REM --all taken out of the arguments by replacing it in the whole line: cmd
+REM splits an argument at "=" when they are walked one by one (shift, for),
+REM and -DA=B must reach CMake whole. Passed on with delayed expansion, so a
+REM quoted value among them ("C:\a b") is not parsed again; looked for in a
+REM copy without its quotes, which an "if" would otherwise trip over.
+set "ARGS= %* "
+set "TARGET=--target CoderBox"
+setlocal EnableDelayedExpansion
+set "UNQUOTED=!ARGS:"=!"
+if /i not "!UNQUOTED: --all = !"=="!UNQUOTED!" (
+    set "TARGET="
+    set "ARGS=!ARGS: --all = !"
+)
+
 where clang++ >nul 2>nul
 if errorlevel 1 (
     echo Error: no clang++ on the PATH - add C:\msys64\clang64\bin, or run this from the MSYS2 CLANG64 shell 1>&2
@@ -36,7 +54,7 @@ if errorlevel 1 (
 REM Clang named: CMake would take another compiler first if one is on the
 REM PATH too (a Visual C++ prompt's cl, another MinGW's gcc)
 cmake -S "%~dp0." -B "%~dp0cmake-build" -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ %*
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ !ARGS!
 if errorlevel 1 exit /b 1
-cmake --build "%~dp0cmake-build" --target CoderBox --parallel
+cmake --build "%~dp0cmake-build" !TARGET! --parallel
 if errorlevel 1 exit /b 1
