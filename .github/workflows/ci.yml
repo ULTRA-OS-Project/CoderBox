@@ -11,7 +11,9 @@
 #
 #   CoderBoxLauncherTests starts the programs CoderBox talks to while they
 #   run (gdb, lldb, a debug adapter, test programs) through PipedProcess,
-#   with a stand-in for each, then gdb itself (CODERBOX_REQUIRE_DEBUGGERS).
+#   with a stand-in for each, then the real ones a runner has - gdb (and the
+#   debug manager and test debugger over it), lldb, the Lua plugin's REPL -
+#   CODERBOX_REQUIRE_PROGRAMS naming the ones it must have.
 #
 # app: CoderBox itself, with the UltraCanvas submodule - on Linux, and on
 #   Windows as it is built there, through MSYS2 (which Visual C++ cannot
@@ -28,6 +30,13 @@
 # pull request from this repository (the push run already builds that
 # commit, and its checks show on the pull request), none for a change to the
 # docs alone.
+#
+# A runner of CoderBox's own takes the Linux jobs off that shared limit: set
+# the repository variable CODERBOX_LINUX_RUNNER to its label (Settings,
+# Secrets and variables, Actions, Variables), and the push runs' Linux jobs
+# go to it - the packages they install with apt and sudo on it - while
+# pull requests stay on GitHub's runners, so a fork's never runs on it.
+# Unset, every job runs on GitHub's.
 name: CI
 
 on:
@@ -51,7 +60,7 @@ jobs:
     name: tests (${{ matrix.name }})
     # A pull request from a branch of this repository: its push run covers it
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.os == 'ubuntu-24.04' && github.event_name == 'push' && vars.CODERBOX_LINUX_RUNNER) || matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -60,21 +69,23 @@ jobs:
           - name: Linux, GCC
             os: ubuntu-24.04
             require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
-            debuggers: gdb
+            programs: gdb,lldb,lua
           # gdb: the runner's MinGW one (C:\mingw64\bin)
           - name: Windows, Visual C++
             os: windows-2022
             require: msvc,cmake,python,java,go,rust,csharp,lua,freepascal
-            debuggers: gdb
+            # lldb: the runner's LLVM one does not answer --version, so the
+            # plugin is not offered there (the test checks that it is not)
+            programs: gdb,lua
     steps:
       # No submodule: the build code needs nothing of UltraCanvas
       - uses: actions/checkout@v5
 
-      - name: Install gfortran, Lua, Free Pascal and gdb (Linux)
+      - name: Install gfortran, Lua, Free Pascal, gdb and lldb (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler gdb
+          sudo apt-get install -y --no-install-recommends gfortran lua5.4 fp-compiler gdb lldb
 
       # Lua from the MSYS2 the runner comes with (UCRT64's build: MINGW64 has
       # none any more), copied with the DLLs it needs into a folder of its
@@ -168,7 +179,7 @@ jobs:
       - name: Debuggers and launchers
         shell: bash
         env:
-          CODERBOX_REQUIRE_DEBUGGERS: ${{ matrix.debuggers }}
+          CODERBOX_REQUIRE_PROGRAMS: ${{ matrix.programs }}
         run: ctest --no-tests=error --test-dir cmake-build -C Debug -R Launchers --output-on-failure 2>&1 | tee launchers.log; exit ${PIPESTATUS[0]}
 
       # bash puts Git's /usr/bin before Visual C++'s folders, and its
@@ -195,7 +206,7 @@ jobs:
     name: CoderBox (Linux)
     # A pull request from a branch of this repository: its push run covers it
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' && vars.CODERBOX_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
@@ -372,6 +383,58 @@ jobs:
           ("exit code {0} (0x{1:X8})" -f $code, $code) | Tee-Object -FilePath $log -Append
           if ($code -ne 0) { exit 1 }
 
+      # SignApp.ps1 as package-win.sh runs it (Windows PowerShell, -File), on
+      # a certificate of this run's own: made with a password from the
+      # environment (the file holds none), dist\CoderBox.exe signed and its
+      # signature checked; no password, refused; then the PFX put under a new
+      # password with the certificate out of the store (read from the PFX
+      # with the old one), and signed with again.
+      - name: Signing (SignApp.ps1)
+        shell: powershell
+        run: |
+          # GitHub starts the step with 'stop', which makes Windows PowerShell
+          # throw at the first line SignApp.ps1 writes to its error output
+          $ErrorActionPreference = 'Continue'
+          $log = Join-Path $PWD 'sign.log'
+          $pfx = Join-Path $env:RUNNER_TEMP 'coderbox-ci.pfx'
+          $subject = "CN=CoderBox CI $env:GITHUB_RUN_ID"
+          $exe = (Resolve-Path 'dist\CoderBox.exe').Path
+          function Invoke-SignApp([string[]]$arguments) {
+            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File .\SignApp.ps1 @arguments `
+                        -PfxPath $pfx -CertSubject $subject 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            "SignApp.ps1 $($arguments -join ' '): exit code $code`n$output" | Tee-Object -FilePath $log -Append | Out-Host
+            return [pscustomobject]@{ Code = $code; Output = $output }
+          }
+          function Fail([string]$why) { "::error::$why" | Tee-Object -FilePath $log -Append; exit 1 }
+
+          $first = [guid]::NewGuid().ToString()
+          $env:CODERBOX_SIGN_PFX_PASSWORD = $first
+          if ((Invoke-SignApp @('-Mode', 'CreateAndSign', '-ExePath', $exe)).Code -ne 0) { Fail "CreateAndSign failed" }
+          $signature = Get-AuthenticodeSignature $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -ne $subject) {
+            Fail "dist\CoderBox.exe: signature $($signature.Status), by $($signature.SignerCertificate.Subject)"
+          }
+
+          $env:CODERBOX_SIGN_PFX_PASSWORD = ''
+          $run = Invoke-SignApp @('-Mode', 'Sign', '-ExePath', $exe)
+          if ($run.Code -eq 0 -or $run.Output -notlike '*No PFX password*') { Fail "signed with no password given" }
+
+          Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq $subject } | Remove-Item
+          $env:CODERBOX_SIGN_OLD_PFX_PASSWORD = $first
+          $env:CODERBOX_SIGN_PFX_PASSWORD = [guid]::NewGuid().ToString()
+          if ((Invoke-SignApp @('-Mode', 'RotatePassword')).Code -ne 0) { Fail "RotatePassword failed" }
+          $x509 = [System.Security.Cryptography.X509Certificates.X509Certificate2]
+          $newOpens = $true
+          try { $opened = $x509::new($pfx, $env:CODERBOX_SIGN_PFX_PASSWORD) } catch { $newOpens = $false }
+          if (-not $newOpens -or $opened.Subject -ne $subject) { Fail "the PFX does not open with its new password" }
+          $oldOpens = $true
+          try { $null = $x509::new($pfx, $first) } catch { $oldOpens = $false }
+          if ($oldOpens) { Fail "the PFX still opens with its old password" }
+          if ((Invoke-SignApp @('-Mode', 'Sign', '-ExePath', $exe)).Code -ne 0) { Fail "Sign with the new password failed" }
+          "signing: every check passed" | Tee-Object -FilePath $log -Append
+          exit 0
+
       - name: Report the failure
         if: failure()
-        run: bash .github/report-failure.sh build.log parsers.log launchers.log toolchains.log package.log start.log
+        run: bash .github/report-failure.sh build.log parsers.log launchers.log toolchains.log package.log start.log sign.log
