@@ -126,6 +126,12 @@ struct CoderBoxConfig {
     // 1 = Variable Groups (partition into Current Line / Block / Function).
     int debuggerVariablesGrouping = 0;  // default: Flat
 
+    // The debugger Debug starts: "auto" (LLDB on macOS, gdb elsewhere),
+    // "gdb", "lldb", or "adapter" - a Debug Adapter Protocol program, as
+    // debugAdapter says: its command line (lldb-dap, or "python -m debugpy.adapter")
+    std::string debugger = "auto";
+    std::string debugAdapter = "lldb-dap";
+
     // View menu: which parts of the window show.
     bool showProjectTree = true;
     bool showOutputConsole = true;

@@ -6,12 +6,17 @@
 //                 environment variable, its arguments), then answers each
 //                 line: "out:<line>" on its output and "err:<line>" on its
 //                 error output; "exit N" ends it with N, "sleep" stops it
-//                 answering. With --program-run: says hello, its SHELL
-//                 and CODERBOX_TEST_VAR, and ends (the program gdb runs).
+//                 answering. With --debug-me: calls DebugTarget(20, 22),
+//                 says what it returned. With --program-run: says hello, its SHELL,
+//                 CODERBOX_TEST_VAR and folder, and ends (the program a
+//                 debugger runs).
 //   fake-gdb      a gdb with --interpreter=mi: a prompt, then ^done for
 //                 each command; -console-window says whether it has one
-//   fake-lldb     an lldb: "lldb version ..." for --version; answers "file",
-//                 "run", "continue", "kill", "quit" as lldb does. "run"
+//   fake-lldb     an lldb: "lldb version ..." for --version; echoes each
+//                 command, as lldb does from a pipe, and answers "file",
+//                 "settings set", "process launch", "process continue",
+//                 "process kill", "quit" as lldb does, any other with an
+//                 error. "process launch"
 //                 starts fake-echo --wait-for-break, the program, and names
 //                 its process ID. Stopped - SIGINT to lldb on POSIX; on
 //                 Windows a break-in to the program (DebugBreakProcess),
@@ -83,6 +88,25 @@ bool ReadLine(std::string& line) {
     return true;
 }
 
+
+// What the debuggers' tests stop in (fake-echo --debug-me): arguments, a
+// struct holding one, an array and a C string, a std::vector. The lines
+// matter: the tests step over the first two
+struct DebugPoint { int x; int y; };
+struct DebugShape { DebugPoint corner; int sides[3]; const char* name; };
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__)
+__attribute__((noinline))
+#endif
+int DebugTarget(int a, int b) {
+    DebugShape shape{{a, b}, {3, 4, 5}, "triangle"};
+    std::vector<int> numbers{1, 2, 3};
+    int sum = shape.corner.x + shape.corner.y;
+    sum += static_cast<int>(numbers.size());
+    return sum;
+}
+
 int Echo(const std::vector<std::string>& args) {
     if (args.size() > 1 && args[1] == "--wait-for-break") {
         std::string rest;
@@ -91,12 +115,17 @@ int Echo(const std::vector<std::string>& args) {
         std::this_thread::sleep_for(std::chrono::seconds(60));
         return 0;
     }
+    if (args.size() > 1 && args[1] == "--debug-me") {
+        std::cout << "debug-me says " << DebugTarget(20, 22) << std::endl;
+        return 0;
+    }
     if (args.size() > 1 && args[1] == "--program-run") {
         std::string rest;
         for (size_t i = 2; i < args.size(); ++i) rest += (i > 2 ? "|" : "") + args[i];
         std::cout << "program says hello, args=" << rest << std::endl;
         std::cout << "console-window=" << (HasConsoleWindow() ? 1 : 0) << std::endl;
-        std::cout << "shell=" << GetEnvVar("SHELL") << " var=" << GetEnvVar("CODERBOX_TEST_VAR") << std::endl;
+        std::cout << "shell=" << GetEnvVar("SHELL") << " var=" << GetEnvVar("CODERBOX_TEST_VAR")
+                  << " cwd=" << PathToUtf8(std::filesystem::current_path()) << std::endl;
         return 0;
     }
     std::string joined;
@@ -266,9 +295,12 @@ int Lldb(const std::vector<std::string>& args) {
     while (ReadLine(line)) {
         Log("lldb: " + line);
         std::lock_guard<std::mutex> lock(outputMutex);
+        std::cout << "(lldb) " << line << std::endl;   // lldb echoes what it reads from a pipe
         if (line.rfind("file ", 0) == 0) {
             std::cout << "Current executable set to " << line.substr(5) << " (x86_64)." << std::endl;
-        } else if (line == "run" && !running) {
+        } else if (line.rfind("settings set ", 0) == 0) {
+            // nothing to say
+        } else if (line.rfind("process launch", 0) == 0 && !running) {
             const fs::path self = PathFromUtf8(args[0]);
             const std::string echo = PathToUtf8(self.parent_path() / (std::string("fake-echo") + self.extension().string()));
 #ifdef _WIN32
@@ -284,14 +316,16 @@ int Lldb(const std::vector<std::string>& args) {
             std::snprintf(stoppedText, sizeof(stoppedText),
                           "Process %lld stopped\n* thread #1, stop reason = signal SIGSTOP\n", pid);
             std::cout << "Process " << pid << " launched: '" << echo << "' (x86_64)" << std::endl;
-        } else if (line == "continue") {
+        } else if (line == "process continue") {
             program.Continue();
             std::cout << "Process " << program.ProcessId() << " resuming" << std::endl;
-        } else if (line == "kill") {
+        } else if (line == "process kill") {
             program.Kill();
-            std::cout << "Process " << program.ProcessId() << " exited with status = 9" << std::endl;
+            std::cout << "Process " << program.ProcessId() << " exited with status = 9 (0x00000009)" << std::endl;
         } else if (line == "quit") {
             break;
+        } else {
+            std::cout << "error: '" << line.substr(0, line.find(' ')) << "' is not a valid command." << std::endl;
         }
     }
     program.Kill();

@@ -18,6 +18,7 @@
 #endif
 #include "Debug/Core/UCDebugManager.h"
 #include "Debug/DAP/UCDAPClient.h"
+#include "Debug/DAP/UCDAPDebuggerPlugin.h"
 #include "Debug/GDB/UCGDBProcess.h"
 #include "Debug/GDB/UCLLDBPlugin.h"
 #include "Debug/Testing/UCCatch2Adapter.h"
@@ -47,6 +48,10 @@ static void Check(const std::string& what, bool ok, const std::string& detail = 
 
 static bool Contains(const std::string& text, const std::string& part) {
     return text.find(part) != std::string::npos;
+}
+
+static bool EndsWith(const std::string& text, const std::string& end) {
+    return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
 }
 
 // The real programs this run must find (CODERBOX_REQUIRE_PROGRAMS, a comma
@@ -285,10 +290,71 @@ int main(int argc, char* argv[]) {
         Check("its arguments after --, each quoted (settings set took \"--flag\" for its own option)",
               Contains(logged, "lldb: settings set -- target.run-args \"--flag\" \"a \\\"b\\\"\" \"tick \\`x\\`\""),
               logged);
-        Check("then run, continue, kill and quit", Contains(logged, "lldb: run") && Contains(logged, "lldb: continue") &&
-                                                   Contains(logged, "lldb: kill") && Contains(logged, "lldb: quit"),
+        Check("then process launch, continue, kill and quit",
+              Contains(logged, "lldb: process launch") && Contains(logged, "lldb: process continue") &&
+                  Contains(logged, "lldb: process kill") && Contains(logged, "lldb: quit"),
               logged);
         Check("Terminate while it runs ends the session", plugin.GetSessionState() == DebugSessionState::Terminated);
+    }
+
+    std::cout << "== What lldb prints, read\n";
+    {
+        using namespace LLDBOutput;
+        ValueLine value;
+        Check("a value", ParseValueLine("(int) argc = 2", value) && value.type == "int" && value.name == "argc" &&
+                             value.value == "2" && !value.hasChildren && value.depth == 0);
+        Check("a struct not shown: children", ParseValueLine("(Point) p ={...}", value) && value.name == "p" &&
+                                                  value.hasChildren && value.value.empty());
+        Check("a std::vector's summary", ParseValueLine("(std::vector<int>) v = size=3{...}", value) &&
+                                             value.value == "size=3" && value.hasChildren);
+        Check("a type with parentheses", ParseValueLine("  (int (*)(int, char)) fn = 0x0000000000401136", value) &&
+                                             value.type == "int (*)(int, char)" && value.name == "fn" && value.depth == 1);
+        Check("a C string: not opened", ParseValueLine("(const char *) label = 0x0000555555559008 \"hi\"{...}", value) &&
+                                            !value.hasChildren && value.value == "0x0000555555559008 \"hi\"");
+        Check("a reference, shown", ParseValueLine("(Outer &) ro = 0x00007fffffffb150: {", value) && value.opens &&
+                                        value.value == "0x00007fffffffb150");
+        Check("not a value", !ParseValueLine("error: q 0x00001d20: DW_TAG_member", value) && !ParseValueLine("}", value));
+        const std::string shown = "(Outer) o = {\n"
+                                  "  (Inner) in = {\n"
+                                  "    (int) a = 1\n"
+                                  "    (double) b = 2.5\n"
+                                  "  }\n"
+                                  "  (int[3]) arr ={...}\n"
+                                  "  (Base) Base ={...}\n"
+                                  "}\n";
+        std::vector<ValueLine> children;
+        Check("its children", ChildrenAt(ParseValues(shown), {}, children) && children.size() == 3 &&
+                                  children[0].name == "in" && children[2].name == "Base");
+        Check("a child's children, by where they are", ChildrenAt(ParseValues(shown), {0}, children) &&
+                                                           children.size() == 2 && children[1].value == "2.5");
+        Check("none there", !ChildrenAt(ParseValues(shown), {5}, children));
+        StackFrame frame;
+        Check("a frame, in CoderBox's format",
+              ParseFrameLine("  * @@F\t0\t0x00005555555554b2\tmain\t/src/p.cpp\t11\tp", frame) && frame.level == 0 &&
+                  frame.address == 0x5555555554b2ULL && frame.functionName == "main" &&
+                  frame.location.filePath == "/src/p.cpp" && frame.location.line == 11 && frame.moduleName == "p" &&
+                  frame.hasDebugInfo);
+        Check("one without source", ParseFrameLine("    @@F\t4\t0x0000555555555305\t_start\t\t0\tp", frame) &&
+                                        frame.level == 4 && !frame.hasDebugInfo);
+        Check("a frame, in lldb's own",
+              ParseFrameLine("    frame #1: 0x00005555555554af p`main(argc=1, argv=0x7ffe) at p.cpp:10:20", frame) &&
+                  frame.level == 1 && frame.functionName == "main" && frame.location.filePath == "p.cpp" &&
+                  frame.location.line == 10 && frame.moduleName == "p");
+        ThreadInfo thread;
+        std::string reason;
+        Check("a stopped thread, in CoderBox's format",
+              ParseThreadLine("* @@T\t1\t0x29d1\tbreakpoint 1.1", thread, reason) && thread.id == 1 &&
+                  thread.isCurrent && reason == "breakpoint 1.1" && thread.stopReason == StopReason::Breakpoint);
+        Check("in lldb's own", ParseThreadLine("* thread #2, name = 'worker', stop reason = signal SIGSTOP", thread, reason) &&
+                                   thread.id == 2 && thread.name == "worker" && reason == "signal SIGSTOP");
+        Check("a Pause's stop", StopReasonOf("signal SIGSTOP", true) == StopReason::UserRequest &&
+                                    StopReasonOf("signal SIGSTOP", false) == StopReason::Signal &&
+                                    StopReasonOf("step out", false) == StopReason::FunctionFinished);
+        Check("a breakpoint's number", BreakpointNumber("Breakpoint 3: where = p`main + 4 at p.cpp:5:3") == 3 &&
+                                           BreakpointNumber("error: no such file") == -1);
+        Check("an error, without where in the expression",
+              ErrorOf("error: <user expression 2>:1:1: use of undeclared identifier 'nosuch'\n    1 | nosuch") ==
+                  "use of undeclared identifier 'nosuch'");
     }
 
     std::cout << "== The Debug Adapter Protocol client with a stand-in adapter\n";
@@ -549,6 +615,51 @@ int main(int argc, char* argv[]) {
             }
 #endif
 
+            {
+                // A launch that asks for LLDB gets it, though the session
+                // before had gdb; the breakpoints are set in it; and the next
+                // launch, which asks for none, gets the best one again
+                UCLLDBPlugin probe;
+                if (probe.IsAvailable()) {
+                    std::atomic<int> stops{0};
+                    std::atomic<int> reason{-1};
+                    manager.onTargetStop = [&](StopReason why, const SourceLocation&) {
+                        reason = static_cast<int>(why);
+                        ++stops;
+                    };
+                    const int breakpoint = manager.GetBreakpointManager().AddFunctionBreakpoint("DebugTarget");
+                    DebugLaunchConfig launch;
+                    launch.executablePath = plainCopy("fake-echo");
+                    launch.arguments = {"--debug-me"};
+                    launch.debuggerType = DebuggerType::LLDB;
+                    {
+                        std::lock_guard<std::mutex> lock(outputMutex);
+                        programOutput.clear();
+                    }
+                    const bool started = manager.StartDebugging(launch);
+                    Check("LLDB, asked for after gdb", started && manager.GetActiveDebugger() &&
+                                                           manager.GetActiveDebugger()->GetDebuggerType() ==
+                                                               DebuggerType::LLDB);
+                    Check("stops at the debug manager's breakpoint",
+                          WaitFor([&] { return stops > 0; }, 60) &&
+                              reason == static_cast<int>(StopReason::Breakpoint) &&
+                              manager.GetCallStack(10).size() >= 2,
+                          programSaid());
+                    manager.Continue();
+                    Check("then runs to the end", WaitFor([&] { return !manager.IsDebugging(); }, 60) &&
+                                                      WaitFor([&] { return Contains(programSaid(), "debug-me says 45"); }, 10),
+                          programSaid());
+                    manager.StopDebugging();
+                    manager.GetBreakpointManager().RemoveBreakpoint(breakpoint);
+                    manager.onTargetStop = nullptr;
+                    const std::string again = debugRun({"--program-run", "x"});
+                    Check("and the next launch, none asked for: gdb again",
+                          Contains(again, "args=x") && manager.GetActiveDebugger() &&
+                              manager.GetActiveDebugger()->GetDebuggerType() == DebuggerType::GDB,
+                          again);
+                }
+            }
+
             // The test debugger's debug run: the tests read from the program's
             // output, which the app's own handler still gets
             WatchedTestDebugger watched;
@@ -647,6 +758,281 @@ int main(int argc, char* argv[]) {
                       plugin.GetSessionState() == DebugSessionState::Terminated && !plugin.IsSessionActive() &&
                       seconds < 5, std::to_string(seconds) + " s");
             }
+            if (plugin.IsAvailable()) {
+                // What the debug view asks once the program has stopped
+                std::cout << "  what the debug view asks:\n";
+                UCLLDBPlugin lldb;
+                std::mutex stopMutex;
+                std::vector<std::pair<StopReason, SourceLocation>> stops;
+                std::string programOutput;
+                lldb.onTargetStop = [&](StopReason reason, const SourceLocation& where) {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    stops.emplace_back(reason, where);
+                };
+                lldb.onProgramOutput = [&](const std::string& text) {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    programOutput += text;
+                };
+                auto stopCount = [&] {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    return stops.size();
+                };
+                auto lastStop = [&] {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    return stops.empty() ? std::make_pair(StopReason::UnknownStop, SourceLocation{}) : stops.back();
+                };
+                Breakpoint breakpoint;
+                lldb.onBeforeRun = [&] { breakpoint = lldb.AddFunctionBreakpoint("DebugTarget"); };
+                DebugLaunchConfig launch;
+                launch.executablePath = fake("fake-echo");
+                launch.arguments = {"--debug-me"};
+                Check("a function breakpoint, set before the run", lldb.Launch(launch) && breakpoint.debuggerId > 0 &&
+                                                                       breakpoint.verified);
+                Check("stops there", WaitFor([&] { return stopCount() == 1; }, 30) &&
+                                         lastStop().first == StopReason::Breakpoint &&
+                                         lldb.GetSessionState() == DebugSessionState::Paused);
+                const SourceLocation at = lastStop().second;
+                Check("where: the source file and line", Contains(at.filePath, "standin_program.cpp") && at.line > 0,
+                      at.filePath + ":" + std::to_string(at.line));
+                const auto frames = lldb.GetCallStack(50);
+                // "DebugTarget", in an anonymous namespace: without its arguments
+                Check("the call stack", frames.size() >= 2 && EndsWith(frames[0].functionName, "::DebugTarget") &&
+                                            frames[0].location.line == at.line && frames[0].hasDebugInfo &&
+                                            frames[1].level == 1,
+                      frames.empty() ? "none" : frames[0].functionName);
+                const auto arguments = lldb.GetArguments();
+                Check("the arguments", arguments.size() == 2 && arguments[0].name == "a" && arguments[0].value == "20" &&
+                                           arguments[1].name == "b" && arguments[1].type == "int");
+                // Two lines on: the struct and the vector hold their values
+                Check("step over", lldb.StepOver() && WaitFor([&] { return stopCount() == 2; }, 30) &&
+                                       lastStop().first == StopReason::Step &&
+                                       lastStop().second.line == at.line + 1);
+                Check("again", lldb.StepOver() && WaitFor([&] { return stopCount() == 3; }, 30) &&
+                                   lastStop().second.line == at.line + 2);
+                const auto locals = lldb.GetLocals();
+                auto find = [](const std::vector<Variable>& variables, const std::string& name) {
+                    for (const auto& variable : variables) {
+                        if (variable.name == name) return variable;
+                    }
+                    return Variable{};
+                };
+                const Variable shape = find(locals, "shape"), numbers = find(locals, "numbers");
+                Check("the locals", shape.type == "DebugShape" && shape.variablesReference > 0 &&
+                                        Contains(numbers.value, "size=3") && find(locals, "sum").type == "int",
+                      std::to_string(locals.size()) + " locals");
+                const auto members = lldb.ExpandVariable(shape.variablesReference);
+                Check("a struct, opened", members.size() == 3 && members[0].name == "corner" &&
+                                              members[1].name == "sides" && Contains(members[2].value, "\"triangle\""));
+                const auto corner = members.empty() ? std::vector<Variable>{}
+                                                    : lldb.ExpandVariable(members[0].variablesReference);
+                Check("one inside it", corner.size() == 2 && corner[0].name == "x" && corner[0].value == "20" &&
+                                           corner[1].value == "22");
+                const auto elements = lldb.ExpandVariable(numbers.variablesReference);
+                Check("a std::vector, opened", elements.size() == 3 && elements[0].name == "[0]" &&
+                                                   elements[2].value == "3");
+                const EvaluationResult sum = lldb.Evaluate("shape.corner.x + shape.corner.y");
+                Check("an expression", sum.success && sum.variable.value == "42" && sum.variable.type == "int",
+                      sum.variable.value + sum.errorMessage);
+                const EvaluationResult missing = lldb.Evaluate("no_such_name");
+                Check("one that is not", !missing.success && Contains(missing.errorMessage, "no_such_name"),
+                      missing.errorMessage);
+                const EvaluationResult whole = lldb.Evaluate("shape");
+                Check("a struct as a watch, opened",
+                      whole.success && whole.variable.variablesReference > 0 &&
+                          lldb.ExpandVariable(whole.variable.variablesReference).size() == 3);
+                const auto threads = lldb.GetThreads();
+                Check("the threads", !threads.empty() && threads[0].isCurrent && threads[0].id == 1);
+                Check("the registers", !lldb.GetRegisters().empty());
+                Check("another frame", lldb.SwitchFrame(1) && lldb.GetCurrentFrame().level == 1 && lldb.SwitchFrame(0));
+                // Memory: the struct's first int, read, then written - which
+                // the program's answer shows: 7 + 22 + 3 elements
+                const EvaluationResult address = lldb.Evaluate("&shape.corner.x");
+                uint64_t where = 0;
+                try {
+                    where = std::stoull(address.variable.value, nullptr, 16);
+                } catch (...) {
+                }
+                const MemoryRegion memory = lldb.ReadMemory(where, 4);
+                Check("memory read", memory.data.size() == 4 && memory.data[0] == 20, address.variable.value);
+                Check("memory written", lldb.WriteMemory(where, {7}) &&
+                                            lldb.Evaluate("shape.corner.x").variable.value == "7");
+                Check("step out", lldb.StepOut() && WaitFor([&] { return stopCount() == 4; }, 30) &&
+                                      lastStop().first == StopReason::FunctionFinished);
+                Check("continue to the end", lldb.Continue() && WaitFor([&] {
+                          return lldb.GetSessionState() == DebugSessionState::Terminated;
+                      }, 30) && lastStop().first == StopReason::ExitNormal);
+                {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    Check("the program's output, and what it computed", Contains(programOutput, "debug-me says 32"),
+                          programOutput);
+                }
+                lldb.Terminate();
+                // Stop on entry, a working folder, a variable: where it starts
+                stops.clear();
+                const fs::path workFolder = folder / PathFromUtf8("lldb work \xC3\xA9");
+                fs::create_directories(workFolder, ec);
+                launch = DebugLaunchConfig{};
+                launch.executablePath = fake("fake-echo");
+                launch.arguments = {"--program-run", "a b"};
+                launch.workingDirectory = PathToUtf8(workFolder);
+                launch.environment["CODERBOX_TEST_VAR"] = "lldb's";
+                launch.stopOnEntry = true;
+                {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    programOutput.clear();
+                }
+                lldb.onBeforeRun = nullptr;
+                Check("stop on entry: at main", lldb.Launch(launch) && WaitFor([&] { return stopCount() == 1; }, 30) &&
+                                                    lldb.GetCallStack(1).size() == 1 &&
+                                                    lldb.GetCallStack(1)[0].functionName == "main");
+                Check("then on to the end", lldb.Continue() && WaitFor([&] {
+                          return lldb.GetSessionState() == DebugSessionState::Terminated;
+                      }, 30));
+                {
+                    std::lock_guard<std::mutex> lock(stopMutex);
+                    Check("its arguments, variables and folder",
+                          Contains(programOutput, "args=a b") && Contains(programOutput, "var=lldb's") &&
+                              Contains(programOutput, "cwd=" + PathToUtf8(workFolder)),
+                          programOutput);
+                }
+                lldb.Terminate();
+                DebugLaunchConfig none;
+                none.executablePath = PathToUtf8(folder / "no-such-program");
+                std::string error;
+                lldb.onError = [&](const std::string& text) { error = text; };
+                const bool launched = lldb.Launch(none);
+                lldb.onError = nullptr;
+                Check("a program that is not there: Launch says so",
+                      !launched && Contains(error, "Failed to load executable") &&
+                          lldb.GetSessionState() == DebugSessionState::ErrorState,
+                      error + " (" + DebugSessionStateToString(lldb.GetSessionState()) + ")");
+            }
+        }
+    }
+
+    std::cout << "== A debug adapter as the debugger, with lldb-dap\n";
+    {
+        Check("a command line, in words", SplitCommandLine("python -m  debugpy.adapter") ==
+                                              std::vector<std::string>{"python", "-m", "debugpy.adapter"});
+        Check("a word in quotes, with blanks and a quote",
+              SplitCommandLine("\"C:\\Program Files\\LLVM\\bin\\lldb-dap.exe\" --x \"a \\\"b\\\"\" \"\"") ==
+                  std::vector<std::string>{"C:\\Program Files\\LLVM\\bin\\lldb-dap.exe", "--x", "a \"b\"", ""});
+        std::string adapter;
+        for (const char* name : {"lldb-dap", "lldb-dap-20", "lldb-dap-19", "lldb-dap-18"}) {
+            if (adapter.empty()) adapter = FindCommand(name);
+        }
+        if (adapter.empty()) {
+            if (Required("lldb-dap")) Check("lldb-dap found", false, "not found, and CODERBOX_REQUIRE_PROGRAMS names it");
+            else std::cout << "  skipped: no lldb-dap\n";
+        } else {
+            std::cout << "  " << adapter << "\n";
+            UCDAPDebuggerPlugin dap;
+            dap.SetDebuggerPath(adapter);
+            std::mutex stopMutex;
+            std::vector<std::pair<StopReason, SourceLocation>> stops;
+            std::string programOutput, errors;
+            dap.onTargetStop = [&](StopReason reason, const SourceLocation& where) {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                stops.emplace_back(reason, where);
+            };
+            dap.onProgramOutput = [&](const std::string& text) {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                programOutput += text;
+            };
+            dap.onError = [&](const std::string& text) {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                errors += text + "\n";
+            };
+            auto stopCount = [&] {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                return stops.size();
+            };
+            auto lastStop = [&] {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                return stops.empty() ? std::make_pair(StopReason::UnknownStop, SourceLocation{}) : stops.back();
+            };
+            auto said = [&] {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                return programOutput + errors;
+            };
+            Check("available", dap.IsAvailable());
+            Breakpoint breakpoint;
+            dap.onBeforeRun = [&] { breakpoint = dap.AddFunctionBreakpoint("DebugTarget"); };
+            DebugLaunchConfig launch;
+            launch.executablePath = fake("fake-echo");
+            launch.arguments = {"--debug-me"};
+            Check("a function breakpoint, set before the run", dap.Launch(launch) && breakpoint.debuggerId > 0 &&
+                                                                   breakpoint.verified, said());
+            Check("stops there", WaitFor([&] { return stopCount() == 1; }, 30) &&
+                                     lastStop().first == StopReason::Breakpoint &&
+                                     Contains(lastStop().second.filePath, "standin_program.cpp"),
+                  said());
+            const int line = lastStop().second.line;
+            const auto frames = dap.GetCallStack(20);
+            Check("the call stack", frames.size() >= 2 && EndsWith(frames[0].functionName, "DebugTarget") &&
+                                        frames[0].location.line == line,
+                  frames.empty() ? "none" : frames[0].functionName);
+            Check("step over, twice", dap.StepOver() && WaitFor([&] { return stopCount() == 2; }, 30) &&
+                                          dap.StepOver() && WaitFor([&] { return stopCount() == 3; }, 30) &&
+                                          lastStop().first == StopReason::Step && lastStop().second.line == line + 2);
+            const auto locals = dap.GetLocals();
+            Variable shape;
+            for (const auto& variable : locals) {
+                if (variable.name == "shape") shape = variable;
+            }
+            Check("the locals", locals.size() >= 4 && shape.variablesReference > 0, std::to_string(locals.size()));
+            const auto members = dap.ExpandVariable(shape.variablesReference);
+            Check("a struct, opened", members.size() == 3 && members[0].name == "corner");
+            const EvaluationResult sum = dap.Evaluate("shape.corner.x + shape.corner.y");
+            Check("an expression", sum.success && sum.variable.value == "42", sum.variable.value + sum.errorMessage);
+            const EvaluationResult missing = dap.Evaluate("no_such_name");
+            Check("one that is not", !missing.success && Contains(missing.errorMessage, "no_such_name"),
+                  missing.errorMessage);
+            Check("the threads", dap.GetThreads().size() == 1);
+            Check("the registers", !dap.GetRegisters().empty());
+            Check("continue to the end", dap.Continue() && WaitFor([&] {
+                      return dap.GetSessionState() == DebugSessionState::Terminated;
+                  }, 30) && lastStop().first == StopReason::ExitNormal);
+            Check("the program's output", WaitFor([&] { return Contains(said(), "debug-me says 45"); }, 10), said());
+            dap.Terminate();
+            {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                stops.clear();
+                programOutput.clear();
+            }
+            const fs::path workFolder = folder / PathFromUtf8("dap work \xC3\xA9");
+            fs::create_directories(workFolder, ec);
+            launch = DebugLaunchConfig{};
+            launch.executablePath = fake("fake-echo");
+            launch.arguments = {"--program-run", "a b"};
+            launch.workingDirectory = PathToUtf8(workFolder);
+            launch.environment["CODERBOX_TEST_VAR"] = "the adapter's";
+            launch.stopOnEntry = true;
+            dap.onBeforeRun = nullptr;
+            Check("stop on entry: at main", dap.Launch(launch) && WaitFor([&] { return stopCount() == 1; }, 30) &&
+                                                lastStop().first == StopReason::LocationReached &&
+                                                dap.GetCurrentFrame().functionName == "main",
+                  said());
+            Check("then on to the end", dap.Continue() && WaitFor([&] {
+                      return dap.GetSessionState() == DebugSessionState::Terminated;
+                  }, 30));
+            Check("its arguments, variables and folder",
+                  WaitFor([&] {
+                      const std::string text = said();
+                      return Contains(text, "args=a b") && Contains(text, "var=the adapter's") &&
+                             Contains(text, "cwd=" + PathToUtf8(workFolder));
+                  }, 10),
+                  said());
+            dap.Terminate();
+            launch = DebugLaunchConfig{};
+            launch.executablePath = PathToUtf8(folder / "no-such-program");
+            {
+                std::lock_guard<std::mutex> lock(stopMutex);
+                errors.clear();
+            }
+            Check("a program that is not there: Launch says so",
+                  !dap.Launch(launch) && dap.GetSessionState() == DebugSessionState::ErrorState && !said().empty(),
+                  said());
         }
     }
 

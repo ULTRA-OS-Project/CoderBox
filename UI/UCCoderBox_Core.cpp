@@ -13,6 +13,7 @@
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "UCDebugView.h"
 #include "../Debug/Core/UCDebugManager.h"
+#include "../Debug/DAP/UCDAPDebuggerPlugin.h"   // SplitCommandLine
 #endif
 
 #include <filesystem>
@@ -995,7 +996,23 @@ void UCCoderBoxApplication::StartDebugSession() {
     DebugLaunchConfig cfg;
     cfg.executablePath   = exe;
     cfg.workingDirectory = workDir;
-    cfg.debuggerType     = DebuggerType::GDB;
+    // The debugger File > Configuration names: automatic is the registry's
+    // best (LLDB on macOS, gdb elsewhere); a debug adapter is a command line
+    const std::string& debugger = cb.GetConfig().debugger;
+    if (debugger == "gdb") {
+        cfg.debuggerType = DebuggerType::GDB;
+    } else if (debugger == "lldb") {
+        cfg.debuggerType = DebuggerType::LLDB;
+    } else if (debugger == "adapter") {
+        auto words = SplitCommandLine(cb.GetConfig().debugAdapter);
+        if (words.empty()) {
+            SetStatus("No debug adapter: name one in File > Configuration > Debugger");
+            return;
+        }
+        cfg.debuggerType = DebuggerType::CustomDebugger;
+        cfg.debuggerPath = words.front();
+        cfg.debuggerArgs.assign(words.begin() + 1, words.end());
+    }
     cfg.stopOnEntry      = true;   // stop at main so the stack/variables populate
     if (!cfg.IsValid()) { SetStatus("Invalid debug configuration"); return; }
 
@@ -1484,6 +1501,17 @@ void UCCoderBoxApplication::ShowConfigDialog() {
     configDialog_->SetEditorFontFamily(cfg.editorFontFamily);
     configDialog_->SetDebuggerVariablesDisplay(cfg.debuggerVariablesDisplay);
     configDialog_->SetDebuggerVariablesGrouping(cfg.debuggerVariablesGrouping);
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    {
+        auto& registry = UCDebuggerPluginRegistry::Instance();
+        auto gdb = registry.GetPlugin(DebuggerType::GDB);
+        auto lldb = registry.GetPlugin(DebuggerType::LLDB);
+        configDialog_->SetDebugger(cfg.debugger, gdb && gdb->IsAvailable(), lldb && lldb->IsAvailable());
+    }
+#else
+    configDialog_->SetDebugger(cfg.debugger, true, true);
+#endif
+    configDialog_->SetDebugAdapter(cfg.debugAdapter);
     configDialog_->Build();
 
     configDialog_->onApply = [this]() {
@@ -1492,6 +1520,8 @@ void UCCoderBoxApplication::ShowConfigDialog() {
         c.editorFontFamily          = configDialog_->GetEditorFontFamily();
         c.debuggerVariablesDisplay  = configDialog_->GetDebuggerVariablesDisplay();
         c.debuggerVariablesGrouping = configDialog_->GetDebuggerVariablesGrouping();
+        c.debugger                  = configDialog_->GetDebugger();
+        c.debugAdapter              = configDialog_->GetDebugAdapter();
         GetCoderBox().SaveConfig();
         ApplyEditorConfig();
 #ifdef CODERBOX_DEBUGGER_ENABLED

@@ -6,7 +6,8 @@
 
 #include "UCDebugManager.h"
 #include "../GDB/UCGDBPlugin.h"
-// LLDB plugin is out of scope this iteration (see plan); only GDB is registered.
+#include "../GDB/UCLLDBPlugin.h"
+#include "../DAP/UCDAPDebuggerPlugin.h"
 #include <iostream>
 #include <algorithm>
 
@@ -104,13 +105,7 @@ void UCDebugManager::Shutdown() {
         if (activeDebugger_->IsSessionActive()) {
             activeDebugger_->Terminate();
         }
-        activeDebugger_->onStateChange = nullptr;
-        activeDebugger_->onTargetStop = nullptr;
-        activeDebugger_->onBreakpointHit = nullptr;
-        activeDebugger_->onOutput = nullptr;
-        activeDebugger_->onProgramOutput = nullptr;
-        activeDebugger_->onBeforeRun = nullptr;
-        activeDebugger_->onError = nullptr;
+        DetachDebuggerCallbacks();
     }
 
     activeDebugger_.reset();
@@ -143,27 +138,33 @@ bool UCDebugManager::StartDebugging(const DebugLaunchConfig& config) {
         return false;
     }
     
-    // Select debugger
-    if (!activeDebugger_) {
-        if (config.debuggerType != DebuggerType::UnknownDebugger) {
-            activeDebugger_ = UCDebuggerPluginRegistry::Instance().GetPlugin(config.debuggerType);
+    // The debugger this launch asks for, or the best there is - each launch
+    // anew: the one a session before this one had may not be it
+    std::shared_ptr<IUCDebuggerPlugin> chosen;
+    if (config.debuggerType != DebuggerType::UnknownDebugger) {
+        chosen = UCDebuggerPluginRegistry::Instance().GetPlugin(config.debuggerType);
+        // A debug adapter: the program this launch names (its arguments are
+        // the launch's debuggerArgs)
+        if (chosen && config.debuggerType == DebuggerType::CustomDebugger && !config.debuggerPath.empty()) {
+            chosen->SetDebuggerPath(config.debuggerPath);
         }
-        if (!activeDebugger_) {
-            activeDebugger_ = UCDebuggerPluginRegistry::Instance().GetBestDebugger();
+        if (!chosen || !chosen->IsAvailable()) {
+            const std::string name = chosen ? chosen->GetDebuggerName() : DebuggerTypeToString(config.debuggerType);
+            std::cerr << "[DebugManager] " << name << " is not available" << std::endl;
+            FireFatalError("Debugger Error", name + " is not available on this system. Choose another debugger "
+                                             "in File > Configuration, or install it.");
+            return false;
         }
+    } else {
+        chosen = UCDebuggerPluginRegistry::Instance().GetBestDebugger();
     }
-    
-    if (!activeDebugger_) {
+    if (!chosen) {
         std::cerr << "[DebugManager] No debugger available" << std::endl;
         FireFatalError("Debugger Error", "No debugger available. Please install GDB or LLDB.");
         return false;
     }
-
-    if (!activeDebugger_->IsAvailable()) {
-        std::cerr << "[DebugManager] Selected debugger not available" << std::endl;
-        FireFatalError("Debugger Error", "Selected debugger is not available on this system.");
-        return false;
-    }
+    if (activeDebugger_ && activeDebugger_ != chosen) DetachDebuggerCallbacks();
+    activeDebugger_ = chosen;
 
     // Setup callbacks
     SetupDebuggerCallbacks();
@@ -714,6 +715,17 @@ bool UCDebugManager::SelectDebugger(DebuggerType type) {
 // PRIVATE HELPERS
 // ============================================================================
 
+void UCDebugManager::DetachDebuggerCallbacks() {
+    if (!activeDebugger_) return;
+    activeDebugger_->onStateChange = nullptr;
+    activeDebugger_->onTargetStop = nullptr;
+    activeDebugger_->onBreakpointHit = nullptr;
+    activeDebugger_->onOutput = nullptr;
+    activeDebugger_->onProgramOutput = nullptr;
+    activeDebugger_->onBeforeRun = nullptr;
+    activeDebugger_->onError = nullptr;
+}
+
 void UCDebugManager::SetupDebuggerCallbacks() {
     if (!activeDebugger_) return;
     
@@ -861,7 +873,18 @@ void RegisterBuiltInDebuggerPlugins() {
     }
     std::cout << std::endl;
 
-    // LLDB plugin registration intentionally omitted this iteration (GDB-only scope).
+    // A Debug Adapter Protocol program (lldb-dap, debugpy's): chosen in
+    // File > Configuration, which names it - never the automatic choice
+    registry.RegisterPlugin(std::make_shared<UCDAPDebuggerPlugin>());
+    std::cout << "  - Registered Debug Adapter plugin" << std::endl;
+
+    // LLDB: the best on macOS, a choice elsewhere (File > Configuration)
+    auto lldbPlugin = std::make_shared<UCLLDBPlugin>();
+    registry.RegisterPlugin(lldbPlugin);
+    std::cout << "  - Registered LLDB plugin"
+              << (lldbPlugin->IsAvailable() ? " [Available: " + lldbPlugin->GetDebuggerVersion() + "]"
+                                            : std::string(" [Not Available]"))
+              << std::endl;
 }
 
 } // namespace CoderBox

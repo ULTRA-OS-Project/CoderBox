@@ -163,9 +163,10 @@ public:
         if (lldb && lldb->IsAvailable()) return lldb;
 #endif
         
-        // Fall back to any available debugger
+        // Fall back to any available debugger - not a debug adapter, which
+        // is the one a configuration names
         for (const auto& pair : plugins_) {
-            if (pair.second && pair.second->IsAvailable()) {
+            if (pair.second && pair.first != DebuggerType::CustomDebugger && pair.second->IsAvailable()) {
                 return pair.second;
             }
         }

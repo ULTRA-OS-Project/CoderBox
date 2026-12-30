@@ -103,6 +103,10 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesGrouping") {
             try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
         }
+        else if (key == "debugger") {
+            if (value == "auto" || value == "gdb" || value == "lldb" || value == "adapter") debugger = value;
+        }
+        else if (key == "debugAdapter") debugAdapter = value;
         else if (key == "showProjectTree")   showProjectTree   = (value == "true" || value == "1");
         else if (key == "showOutputConsole") showOutputConsole = (value == "true" || value == "1");
         else if (key == "showToolbar")       showToolbar       = (value == "true" || value == "1");
@@ -143,7 +147,9 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
 
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
-    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n\n";
+    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n";
+    file << "debugger=" << debugger << "\n";
+    file << "debugAdapter=" << debugAdapter << "\n\n";
 
     file << "[View]\n";
     file << "showProjectTree=" << (showProjectTree ? "true" : "false") << "\n";

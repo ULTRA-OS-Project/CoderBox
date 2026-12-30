@@ -312,10 +312,10 @@ set(CODERBOX_EDITOR_HEADERS
     # Editor/UCIDEEditor.h
 )
 
-# Debugger subsystem (GDB-only this iteration). The Debug/ tree also contains
-# out-of-scope code (LLDB, DAP, registers/memory/disassembly, etc.) which is
-# intentionally NOT listed here.
-option(CODERBOX_ENABLE_DEBUGGER "Build the GDB debugger subsystem" ON)
+# Debugger subsystem: gdb, LLDB and a Debug Adapter Protocol program
+# (File > Configuration > Debugger). The rest of the Debug/ tree (the DAP
+# server, the disassembly and memory views) is not built.
+option(CODERBOX_ENABLE_DEBUGGER "Build the debugger subsystem" ON)
 set(CODERBOX_DEBUG_SOURCES "")
 set(CODERBOX_DEBUG_HEADERS "")
 if(CODERBOX_ENABLE_DEBUGGER)
@@ -328,6 +328,10 @@ if(CODERBOX_ENABLE_DEBUGGER)
         Debug/GDB/UCGDBPlugin.cpp
         Debug/GDB/UCGDBPluginCommands.cpp
         Debug/GDB/UCGDBPluginInspection.cpp
+        Debug/Breakpoints/UCLLDBPlugin.cpp
+        Debug/DAP/UCDAPClient.cpp
+        Debug/DAP/UCDAPTypes.cpp
+        Debug/DAP/UCDAPDebuggerPlugin.cpp
         UI/UCDebugView.cpp
     )
     list(APPEND CODERBOX_DEBUG_HEADERS
@@ -398,6 +402,8 @@ endif()
 # propagated via the UltraCanvas target's PUBLIC interface).
 target_include_directories(CoderBox PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    # nlohmann/json, which the DAP client reads its messages with
+    ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party
 )
 
 # ============================================================================
@@ -423,6 +429,7 @@ elseif(WIN32)
         ole32
         comdlg32
         advapi32
+        ws2_32      # the DAP client's socket
     )
 
     # Set Windows subsystem (GUI application)
@@ -562,12 +569,15 @@ if(CODERBOX_BUILD_TESTS)
         Debug/Breakpoints/UCLLDBPlugin.cpp
         Debug/DAP/UCDAPClient.cpp
         Debug/DAP/UCDAPTypes.cpp
+        Debug/DAP/UCDAPDebuggerPlugin.cpp
         Debug/Testing/UCTestTypes.cpp
         Debug/Testing/UCTestDebugger.cpp
         Debug/Testing/UCGoogleTestAdapter.cpp
         Debug/Testing/UCCatch2Adapter.cpp
     )
     target_link_libraries(CoderBoxLaunchers PUBLIC CoderBoxBuildCore)
+    # nlohmann/json, which the DAP client reads its messages with: UltraCanvas's copy
+    target_include_directories(CoderBoxLaunchers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party)
     if(WIN32)
         target_link_libraries(CoderBoxLaunchers PUBLIC ws2_32)   # the DAP client's socket
     endif()

@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCDAPClient.h"
+#include <nlohmann/json.hpp>
 #include <iostream>
 #include <sstream>
 #include <cstring>
@@ -169,52 +170,51 @@ void UCDAPClient::ReaderThread() {
             break;
         }
         
-        // Parse message type
-        size_t typePos = message.find("\"type\":\"");
-        if (typePos == std::string::npos) continue;
-        
-        size_t typeStart = typePos + 8;
-        size_t typeEnd = message.find("\"", typeStart);
-        std::string msgType = message.substr(typeStart, typeEnd - typeStart);
-        
+        // One message, read whole: a field's name inside a string (an output
+        // event's text) is not the field
+        nlohmann::json json = nlohmann::json::parse(message, nullptr, false);
+        if (json.is_discarded() || !json.is_object()) continue;
+        const std::string msgType = json.value("type", "");
         if (msgType == "response") {
             Response response;
-            
-            // Parse seq
-            size_t seqPos = message.find("\"request_seq\":");
-            if (seqPos != std::string::npos) {
-                size_t start = seqPos + 14;
-                size_t end = message.find_first_of(",}", start);
-                response.request_seq = std::stoi(message.substr(start, end - start));
-            }
-            
-            // Parse success
-            response.success = message.find("\"success\":true") != std::string::npos;
-            
-            // Parse command
-            size_t cmdPos = message.find("\"command\":\"");
-            if (cmdPos != std::string::npos) {
-                size_t start = cmdPos + 11;
-                size_t end = message.find("\"", start);
-                response.command = message.substr(start, end - start);
-            }
-            
+            response.seq = json.value("seq", 0);
+            response.request_seq = json.value("request_seq", 0);
+            response.success = json.value("success", false);
+            response.command = json.value("command", "");
+            response.message = json.value("message", "");
+            response.raw = message;
             ProcessResponse(response);
-            
         } else if (msgType == "event") {
             Event event;
-            
-            // Parse event name
-            size_t eventPos = message.find("\"event\":\"");
-            if (eventPos != std::string::npos) {
-                size_t start = eventPos + 9;
-                size_t end = message.find("\"", start);
-                event.event = message.substr(start, end - start);
-            }
-            
+            event.seq = json.value("seq", 0);
+            event.event = json.value("event", "");
+            event.bodyJson = json.contains("body") ? json["body"].dump() : "{}";
             ProcessEvent(event);
+        } else if (msgType == "request" && json.value("command", "") == "runInTerminal") {
+            // Not offered (supportsRunInTerminalRequest false): said so
+            nlohmann::json answer = {{"seq", nextSeq_++},
+                                     {"type", "response"},
+                                     {"request_seq", json.value("seq", 0)},
+                                     {"success", false},
+                                     {"command", "runInTerminal"},
+                                     {"message", "not supported"}};
+            SendMessage(answer.dump());
         }
     }
+    FailPendingRequests("The debug adapter has ended");
+}
+
+void UCDAPClient::FailPendingRequests(const std::string& why) {
+    std::lock_guard<std::mutex> lock(requestMutex_);
+    for (auto& [seq, pending] : pendingRequests_) {
+        Response response;
+        response.request_seq = seq;
+        response.command = pending.command;
+        response.success = false;
+        response.message = why;
+        pending.promise.set_value(response);
+    }
+    pendingRequests_.clear();
 }
 
 bool UCDAPClient::ReadMessage(std::string& message) {
@@ -274,24 +274,47 @@ void UCDAPClient::SendMessage(const std::string& json) {
 
 std::future<Response> UCDAPClient::SendRequest(const std::string& command, const JsonObject& args) {
     Request request;
-    request.seq = nextSeq_++;
     request.command = command;
     request.arguments = args;
-    
+    return Send(request, "");
+}
+
+std::future<Response> UCDAPClient::SendJson(const std::string& command, const std::string& argumentsJson) {
+    Request request;
+    request.command = command;
+    return Send(request, argumentsJson);
+}
+
+std::future<Response> UCDAPClient::Send(Request request, const std::string& argumentsJson) {
     PendingRequest pending;
-    pending.seq = request.seq;
-    pending.command = command;
+    pending.command = request.command;
     pending.timestamp = std::chrono::steady_clock::now();
-    
     std::future<Response> future = pending.promise.get_future();
-    
+    std::string message;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
+        request.seq = nextSeq_++;
+        pending.seq = request.seq;
+        if (argumentsJson.empty()) {
+            message = request.ToJson();
+        } else {
+            nlohmann::json json = {{"seq", request.seq}, {"type", "request"}, {"command", request.command}};
+            json["arguments"] = nlohmann::json::parse(argumentsJson, nullptr, false);
+            if (json["arguments"].is_discarded()) json["arguments"] = nlohmann::json::object();
+            message = json.dump();
+        }
+        if (!running_) {
+            Response response;
+            response.request_seq = request.seq;
+            response.command = request.command;
+            response.success = false;
+            response.message = "Not connected to a debug adapter";
+            pending.promise.set_value(response);
+            return future;
+        }
         pendingRequests_[request.seq] = std::move(pending);
     }
-    
-    SendMessage(request.ToJson());
-    
+    SendMessage(message);
     return future;
 }
 
@@ -306,49 +329,68 @@ void UCDAPClient::ProcessResponse(const Response& response) {
 }
 
 void UCDAPClient::ProcessEvent(const Event& event) {
+    if (onEvent) onEvent(event.event, event.bodyJson);
+    nlohmann::json body = nlohmann::json::parse(event.bodyJson, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) body = nlohmann::json::object();
     if (event.event == "initialized") {
         state_ = DAPClientState::Ready;
         if (onInitialized) onInitialized();
-    }
-    else if (event.event == "stopped") {
+    } else if (event.event == "stopped") {
         if (onStopped) {
-            DAPStopReason reason = DAPStopReason::Pause;
-            int threadId = 1;
-            onStopped(reason, threadId, "");
+            static const std::map<std::string, DAPStopReason> reasons = {
+                {"step", DAPStopReason::Step},
+                {"breakpoint", DAPStopReason::Breakpoint},
+                {"exception", DAPStopReason::Exception},
+                {"pause", DAPStopReason::Pause},
+                {"entry", DAPStopReason::Entry},
+                {"goto", DAPStopReason::Goto},
+                {"function breakpoint", DAPStopReason::FunctionBreakpoint},
+                {"data breakpoint", DAPStopReason::DataBreakpoint},
+                {"instruction breakpoint", DAPStopReason::InstructionBreakpoint},
+            };
+            const auto it = reasons.find(body.value("reason", ""));
+            onStopped(it == reasons.end() ? DAPStopReason::Pause : it->second, body.value("threadId", 0),
+                      body.value("text", body.value("description", "")));
         }
-    }
-    else if (event.event == "continued") {
-        if (onContinued) onContinued(1, true);
-    }
-    else if (event.event == "exited") {
-        if (onExited) onExited(0);
-    }
-    else if (event.event == "terminated") {
-        if (onTerminated) onTerminated(false);
-    }
-    else if (event.event == "thread") {
-        if (onThread) onThread("started", 1);
-    }
-    else if (event.event == "output") {
+    } else if (event.event == "continued") {
+        if (onContinued) onContinued(body.value("threadId", 0), body.value("allThreadsContinued", true));
+    } else if (event.event == "exited") {
+        if (onExited) onExited(body.value("exitCode", 0));
+    } else if (event.event == "terminated") {
+        if (onTerminated) onTerminated(body.contains("restart"));
+    } else if (event.event == "thread") {
+        if (onThread) onThread(body.value("reason", ""), body.value("threadId", 0));
+    } else if (event.event == "output") {
         if (onOutput) {
+            const std::string category = body.value("category", "console");
+            const OutputCategory kind = category == "stdout"      ? OutputCategory::Stdout
+                                      : category == "stderr"      ? OutputCategory::Stderr
+                                      : category == "important"   ? OutputCategory::Important
+                                      : category == "telemetry"   ? OutputCategory::Telemetry
+                                                                  : OutputCategory::Console;
             Source src;
-            onOutput("", OutputCategory::Console, src, 0);
+            if (body.contains("source") && body["source"].is_object()) src.path = body["source"].value("path", "");
+            onOutput(body.value("output", ""), kind, src, body.value("line", 0));
         }
-    }
-    else if (event.event == "breakpoint") {
+    } else if (event.event == "breakpoint") {
         if (onBreakpoint) {
             Breakpoint bp;
-            onBreakpoint("changed", bp);
+            if (body.contains("breakpoint") && body["breakpoint"].is_object()) {
+                const auto& b = body["breakpoint"];
+                bp.id = b.value("id", 0);
+                bp.verified = b.value("verified", false);
+                bp.message = b.value("message", "");
+                bp.line = b.value("line", 0);
+            }
+            onBreakpoint(body.value("reason", "changed"), bp);
         }
-    }
-    else if (event.event == "module") {
+    } else if (event.event == "module") {
         if (onModule) {
             Module mod;
-            onModule("new", mod);
+            onModule(body.value("reason", "new"), mod);
         }
-    }
-    else if (event.event == "process") {
-        if (onProcess) onProcess("", 0);
+    } else if (event.event == "process") {
+        if (onProcess) onProcess(body.value("name", ""), body.value("systemProcessId", 0));
     }
 }
 
