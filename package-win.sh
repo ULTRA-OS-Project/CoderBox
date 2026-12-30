@@ -7,7 +7,8 @@
 # builds it (MINGW64 no longer has cairo, pango, libvips or tinyxml2) - after
 # the build:
 #   ./package-win.sh [--no-sign] [--build-dir DIR] [package-name.zip]
-#     --no-sign        Skip Authenticode signing of CoderBox.exe (SignApp.ps1)
+#     --no-sign        Skip Authenticode signing of CoderBox.exe (SignApp.ps1;
+#                      the PFX's password from CODERBOX_SIGN_PFX_PASSWORD)
 #     --build-dir DIR  Where CoderBox was built (default: cmake-build)
 # Needs zip (pacman -S zip). CI runs it, then starts dist/CoderBox.exe with
 # nothing of MSYS2 on the PATH (.github/workflows/ci.yml, app-windows).
