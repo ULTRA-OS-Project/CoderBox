@@ -581,8 +581,14 @@ if(CODERBOX_BUILD_TESTS)
         Debug/Testing/UCCatch2Adapter.cpp
     )
     target_link_libraries(CoderBoxLaunchers PUBLIC CoderBoxBuildCore)
-    # nlohmann/json, which the DAP client reads its messages with: UltraCanvas's copy
-    target_include_directories(CoderBoxLaunchers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party)
+    # nlohmann/json, which the DAP client reads its messages with: UltraCanvas's
+    # copy (CI's tests job, without the submodule, fetches that one file)
+    set(CODERBOX_JSON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party)
+    if(NOT EXISTS ${CODERBOX_JSON_DIR}/nlohmann/json.hpp)
+        message(FATAL_ERROR "nlohmann/json.hpp is not in ${CODERBOX_JSON_DIR}: "
+                            "run git submodule update --init UltraCanvas")
+    endif()
+    target_include_directories(CoderBoxLaunchers PRIVATE ${CODERBOX_JSON_DIR})
     if(WIN32)
         target_link_libraries(CoderBoxLaunchers PUBLIC ws2_32)   # the DAP client's socket
     endif()

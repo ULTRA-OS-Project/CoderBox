@@ -1,7 +1,8 @@
 # CoderBox CI
 #
 # tests: the build code (Build/, the plugins, the project file) and its
-#   tests, without UltraCanvas, on Linux with GCC and on Windows with Visual
+#   tests, without UltraCanvas (but for one header of it, nlohmann/json), on
+#   Linux with GCC and on Windows with Visual
 #   C++. CoderBoxParserTests reads lines real toolchains print;
 #   CoderBoxToolchainTests runs the compilers each runner has - Visual C++
 #   (cl), a CMake build (make; MSBuild), the .NET SDK, Python, Java, Go,
@@ -40,7 +41,7 @@
 # steps installed beforehand - or with sudo that asks no password, for them
 # to be installed by the jobs (.github/install-linux-packages.sh installs
 # only those missing; with none missing it needs neither apt nor sudo).
-# Also git, CMake and g++.
+# Also git, curl, CMake and g++.
 name: CI
 
 on:
@@ -82,8 +83,18 @@ jobs:
             # plugin is not offered there (the test checks that it is not)
             programs: gdb,lua
     steps:
-      # No submodule: the build code needs nothing of UltraCanvas
+      # No submodule: of UltraCanvas the build code needs only nlohmann/json,
+      # which the debug-adapter client reads its messages with - that one
+      # file, at the commit the submodule names
       - uses: actions/checkout@v5
+
+      - name: nlohmann/json, from the UltraCanvas submodule's commit
+        shell: bash
+        run: |
+          sha=$(git ls-tree HEAD UltraCanvas | awk '{print $3}')
+          mkdir -p UltraCanvas/UltraCanvas/third_party/nlohmann
+          curl -fsSL --retry 3 -o UltraCanvas/UltraCanvas/third_party/nlohmann/json.hpp \
+            "https://raw.githubusercontent.com/ULTRA-OS-Project/UltraCanvas/$sha/UltraCanvas/third_party/nlohmann/json.hpp"
 
       - name: Install gfortran, Lua, Free Pascal, gdb and lldb (Linux)
         if: runner.os == 'Linux'
