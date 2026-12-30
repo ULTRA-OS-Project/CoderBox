@@ -45,10 +45,12 @@ UCLLDBPlugin::UCLLDBPlugin(const LLDBPluginConfig& config) : config_(config) {
         lldbPath_ = config_.lldbPath;
     }
     
-    available_ = !lldbPath_.empty();
-    if (available_) {
+    // Available when it answers: an lldb that is there but does not start
+    // (as LLVM's on the Windows CI runner) is not
+    if (!lldbPath_.empty()) {
         lldbVersion_ = GetLLDBVersion(lldbPath_);
     }
+    available_ = !lldbVersion_.empty();
 }
 
 UCLLDBPlugin::~UCLLDBPlugin() {
@@ -73,8 +75,8 @@ std::string UCLLDBPlugin::GetDebuggerPath() { return lldbPath_; }
 
 void UCLLDBPlugin::SetDebuggerPath(const std::string& path) {
     lldbPath_ = path;
-    available_ = !lldbPath_.empty();
-    if (available_) lldbVersion_ = GetLLDBVersion(lldbPath_);
+    lldbVersion_ = lldbPath_.empty() ? "" : GetLLDBVersion(lldbPath_);
+    available_ = !lldbVersion_.empty();   // as in the constructor
 }
 
 std::string UCLLDBPlugin::GetDebuggerVersion() { return lldbVersion_; }

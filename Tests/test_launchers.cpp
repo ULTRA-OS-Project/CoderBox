@@ -205,6 +205,9 @@ int main(int argc, char* argv[]) {
         UCLLDBPlugin plugin(config);
         Check("its version, asked through RunProgram", plugin.GetDebuggerVersion() == "lldb version 99.0.0 (stand-in)",
               plugin.GetDebuggerVersion());
+        UCLLDBPlugin silent(LLDBPluginConfig{});
+        silent.SetDebuggerPath(fake("fake-gtest"));   // there, but no lldb: --version is an unknown option to it
+        Check("a program that does not answer --version: not available", !silent.IsAvailable());
         DebugLaunchConfig launch;
         launch.executablePath = PathToUtf8(folder / PathFromUtf8("program \xC3\xA9"));
         Check("Launch starts it and loads the program", plugin.Launch(launch));
@@ -272,8 +275,8 @@ int main(int argc, char* argv[]) {
     {
         const std::string gdbPath = FindGDBExecutable();
         if (gdbPath.empty()) {
-            Check("gdb found", !Required("gdb"), "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
-            if (!Required("gdb")) std::cout << "  skipped: no gdb\n";
+            if (Required("gdb")) Check("gdb found", false, "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
+            else std::cout << "  skipped: no gdb\n";
         } else {
             std::cout << "  " << GetGDBVersion(gdbPath) << " (" << gdbPath << ")\n";
             UCGDBProcess gdb;
@@ -319,12 +322,27 @@ int main(int argc, char* argv[]) {
     {
         const std::string lldbPath = FindLLDBExecutable();
         if (lldbPath.empty()) {
-            Check("lldb found", !Required("lldb"), "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
-            if (!Required("lldb")) std::cout << "  skipped: no lldb\n";
+            if (Required("lldb")) Check("lldb found", false, "not found, and CODERBOX_REQUIRE_DEBUGGERS names it");
+            else std::cout << "  skipped: no lldb\n";
         } else {
             const std::string version = GetLLDBVersion(lldbPath);
-            std::cout << "  " << version << " (" << lldbPath << ")\n";
-            Check("its version", version.rfind("lldb", 0) == 0, version);
+            std::cout << "  " << (version.empty() ? "(no answer)" : version) << " (" << lldbPath << ")\n";
+            if (version.empty() && !Required("lldb")) {
+                // Found, but it does not start: say how it ended
+                RunOptions options;
+                options.timeLimit = std::chrono::seconds(10);
+                const ProgramRun run = RunProgram({lldbPath, "--version"}, options);
+                std::ostringstream how;
+                how << "exit code " << run.exitCode << " (0x" << std::hex << static_cast<unsigned>(run.exitCode)
+                    << std::dec << "), " << (run.started ? "started" : "not started")
+                    << (run.timedOut ? ", timed out" : "") << ": " << run.output.substr(0, 300) << run.error.substr(0, 300);
+                std::cout << "  skipped: it does not answer --version - " << how.str() << "\n";
+            } else {
+                Check("its version", version.rfind("lldb", 0) == 0, version);
+            }
+            UCLLDBPlugin plugin;
+            Check("the plugin: available exactly when it answers", plugin.IsAvailable() == !version.empty() &&
+                                                                  plugin.GetDebuggerVersion() == version);
         }
     }
 
