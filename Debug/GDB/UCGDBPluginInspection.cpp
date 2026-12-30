@@ -220,7 +220,7 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto addrIt = frame.find("addr");
     if (addrIt != frame.end()) {
-        sf.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+        sf.address = ParseGDBAddress(addrIt->second.stringValue);
     }
     
     auto argsIt = frame.find("args");
@@ -786,7 +786,7 @@ std::vector<DisassemblyLine> UCGDBPlugin::GetDisassembly(uint64_t address, int c
         
         auto addrIt = lineVal.tupleValue.find("address");
         if (addrIt != lineVal.tupleValue.end()) {
-            line.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+            line.address = ParseGDBAddress(addrIt->second.stringValue);
         }
         
         auto instIt = lineVal.tupleValue.find("inst");
@@ -826,7 +826,7 @@ std::vector<DisassemblyLine> UCGDBPlugin::GetFunctionDisassembly(const std::stri
         
         auto addrIt = lineVal.tupleValue.find("address");
         if (addrIt != lineVal.tupleValue.end()) {
-            line.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+            line.address = ParseGDBAddress(addrIt->second.stringValue);
         }
         
         auto instIt = lineVal.tupleValue.find("inst");
@@ -868,12 +868,12 @@ std::vector<ModuleInfo> UCGDBPlugin::GetModules() {
         
         auto fromIt = libVal.tupleValue.find("from");
         if (fromIt != libVal.tupleValue.end()) {
-            mod.baseAddress = std::stoull(fromIt->second.stringValue, nullptr, 16);
+            mod.baseAddress = ParseGDBAddress(fromIt->second.stringValue);
         }
         
         auto toIt = libVal.tupleValue.find("to");
         if (toIt != libVal.tupleValue.end()) {
-            uint64_t endAddr = std::stoull(toIt->second.stringValue, nullptr, 16);
+            uint64_t endAddr = ParseGDBAddress(toIt->second.stringValue);
             mod.size = endAddr - mod.baseAddress;
         }
         
