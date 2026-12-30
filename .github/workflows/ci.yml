@@ -73,7 +73,7 @@ jobs:
           - name: Linux, GCC
             os: ubuntu-24.04
             require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
-            programs: gdb,lldb,lua
+            programs: gdb,lldb,lldb-dap,lua   # lldb-dap: lldb-18 has lldb-dap-18
           # gdb: the runner's MinGW one (C:\mingw64\bin)
           - name: Windows, Visual C++
             os: windows-2022

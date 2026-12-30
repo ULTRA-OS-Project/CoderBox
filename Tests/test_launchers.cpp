@@ -928,9 +928,18 @@ int main(int argc, char* argv[]) {
         for (const char* name : {"lldb-dap", "lldb-dap-20", "lldb-dap-19", "lldb-dap-18"}) {
             if (adapter.empty()) adapter = FindCommand(name);
         }
-        if (adapter.empty()) {
-            if (Required("lldb-dap")) Check("lldb-dap found", false, "not found, and CODERBOX_REQUIRE_PROGRAMS names it");
-            else std::cout << "  skipped: no lldb-dap\n";
+        // One that is there but does not start (as LLVM's lldb on the Windows
+        // CI runner): not tested, as lldb is not
+        std::string usage;
+        if (!adapter.empty()) {
+            RunOptions options;
+            options.timeLimit = std::chrono::seconds(20);
+            usage = RunProgram({adapter, "--help"}, options).output;
+        }
+        if (adapter.empty() || !Contains(usage, "USAGE")) {
+            const std::string why = adapter.empty() ? "no lldb-dap" : adapter + " does not start";
+            if (Required("lldb-dap")) Check("lldb-dap runs", false, why + ", and CODERBOX_REQUIRE_PROGRAMS names it");
+            else std::cout << "  skipped: " << why << "\n";
         } else {
             std::cout << "  " << adapter << "\n";
             UCDAPDebuggerPlugin dap;
