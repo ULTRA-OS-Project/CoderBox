@@ -1126,7 +1126,7 @@ bool UCLuaPlugin::StartRepl(std::function<void(const std::string&)> onOutput) {
         for (;;) {
             const int n = s->process.ReadOutput(buffer, static_cast<int>(sizeof(buffer)), 100);
             if (n < 0) break;                     // lua has ended
-            if (n > 0 && s->onOutput) s->onOutput(std::string(buffer, static_cast<size_t>(n)));
+            if (n > 0) s->Received(std::string(buffer, static_cast<size_t>(n)));
             if (n == 0 && !s->isRunning) break;   // stopped, and something else holds its output open
         }
         s->isRunning = false;
@@ -1138,9 +1138,55 @@ bool UCLuaPlugin::StartRepl(std::function<void(const std::string&)> onOutput) {
 
 bool UCLuaPlugin::SendReplInput(const std::string& input) {
     if (!IsReplRunning()) return false;
-    if (!replSession->process.Write(input + "\n")) return false;
+    if (!replSession->Send(input)) return false;
     replSession->history.push_back(input);
     return true;
+}
+
+bool LuaReplSession::Send(const std::string& line) {
+    std::lock_guard<std::mutex> lock(outputMutex);
+    if (!prompted) {
+        waiting.push_back(line);
+        return true;
+    }
+    return Write(line);
+}
+
+bool LuaReplSession::Write(const std::string& line) {
+    if (!process.Write(line + "\n")) return false;
+    if (echo == Echo::No) {
+        if (onOutput) onOutput(line + "\n");
+    } else if (echo == Echo::Unknown) {
+        unechoed.push_back(line);
+    }
+    return true;
+}
+
+void LuaReplSession::Received(std::string text) {
+    std::lock_guard<std::mutex> lock(outputMutex);
+    if (!prompted) {
+        if (onOutput) onOutput(text);
+        // Its banner ends a line, its prompt does not: it reads its first line now
+        if (!text.empty() && text.back() != '\n') {
+            prompted = true;
+            for (const auto& line : waiting) Write(line);
+            waiting.clear();
+        }
+        return;
+    }
+    if (echo == Echo::Unknown && !unechoed.empty()) {
+        // The first answer after a line: that line again, or what it did
+        const std::string first = unechoed.front() + "\n";
+        const size_t k = std::min(first.size(), text.size());
+        echo = text.compare(0, k, first, 0, k) == 0 ? Echo::Yes : Echo::No;
+        if (echo == Echo::No) {
+            std::string lines;
+            for (const auto& line : unechoed) lines += line + "\n";
+            text = lines + text;
+        }
+        unechoed.clear();
+    }
+    if (onOutput) onOutput(text);
 }
 
 void UCLuaPlugin::StopRepl() {

@@ -1073,13 +1073,25 @@ int main(int argc, char* argv[]) {
             });
             Check("starts (lua -i, on Windows too: it ran each line as a program of its own there)", started);
             if (started) {
+                auto times = [](const std::string& text, const std::string& part) {
+                    int n = 0;
+                    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++n;
+                    return n;
+                };
+                // Sent at once: before lua has asked for a line
                 Check("a line answered", lua.SendReplInput("print(6 * 7)") &&
                                          WaitFor([&] { return Contains(said(), "42"); }, 15), said());
+                // Lua built with readline repeats it, one without does not
+                // (Windows'): either way it shows once, after the prompt
+                Check("the line, once, after the prompt",
+                      times(said(), "print(6 * 7)") == 1 && Contains(said(), "> print(6 * 7)\n"), said());
                 // One session: a variable set by one line is there for the next
                 Check("one session for every line", lua.SendReplInput("x = '\xC3\xA9'") &&
                                                     lua.SendReplInput("print('length', #x)") &&
                                                     WaitFor([&] { return Contains(said(), "length\t2"); }, 15),
                       said());
+                Check("two lines sent at once: each once",
+                      times(said(), "x = '\xC3\xA9'") == 1 && times(said(), "print('length', #x)") == 1, said());
                 Check("its errors with its output", lua.SendReplInput("error('boom')") &&
                                                     WaitFor([&] { return Contains(said(), "boom"); }, 15), said());
                 lua.StopRepl();

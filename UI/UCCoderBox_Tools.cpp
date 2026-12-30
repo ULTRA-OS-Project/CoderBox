@@ -238,8 +238,8 @@ void UCCoderBoxApplication::SendLuaLine(const std::string& line) {
     // Ended by itself (os.exit), or not started: started now
     if (!lua || !lua->IsReplRunning()) ShowLuaConsole();
     if (!lua || !lua->IsReplRunning()) return;
-    // Not repeated here: lua -i prints its prompt, and - built with readline,
-    // as Linux's is - the line it read
+    // Not repeated here: lua -i prints its prompt, and the plugin the line
+    // (lua itself does, built with readline)
     lua->SendReplInput(line);
     if (luaInput) luaInput->SetText("");
 #else

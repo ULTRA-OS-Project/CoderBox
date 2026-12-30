@@ -15,6 +15,7 @@
 #include <map>
 #include <functional>
 #include <atomic>
+#include <mutex>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -199,6 +200,23 @@ public:
     // output - errors, tracebacks - with its output
     PipedProcess process;
     std::thread readerThread;   // what lua says, to onOutput
+
+    // A line sent shows in the output once, whichever lua it is: one built
+    // with readline (as Linux's and macOS's are) repeats each line it reads,
+    // one without (as Windows' is) does not, and the line is then given to
+    // onOutput here. Its first answer shows which; lines reach it once it
+    // has asked for its first one, so that answer is not its banner.
+    bool Send(const std::string& line);
+    void Received(std::string text);   // from the reader thread
+
+private:
+    bool Write(const std::string& line);   // with outputMutex held
+    enum class Echo { Unknown, Yes, No };
+    std::mutex outputMutex;
+    bool prompted = false;               // lua has asked for its first line
+    Echo echo = Echo::Unknown;
+    std::vector<std::string> waiting;    // sent before that
+    std::vector<std::string> unechoed;   // sent before echo was known
 };
 
 // ============================================================================
