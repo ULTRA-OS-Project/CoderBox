@@ -14,13 +14,36 @@
 #include <thread>
 #include <algorithm>
 #include <cstring>
+#include <regex>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 
 namespace UltraCanvas {
 namespace CoderBox {
+
+namespace {
+// Text in double quotes, as lldb reads it back: in them \\, \" and \`
+// are escapes (a backtick alone starts an expression), any other backslash
+// is itself - so a Windows path needs only these three
+std::string LLDBQuoted(const std::string& text) {
+    std::string quoted = "\"";
+    for (char c : text) {
+        if (c == '\\' || c == '"' || c == '`') quoted += '\\';
+        quoted += c;
+    }
+    return quoted + "\"";
+}
+} // namespace
 
 // ============================================================================
 // CONFIGURATION
@@ -108,7 +131,7 @@ bool UCLLDBPlugin::Launch(const DebugLaunchConfig& config) {
     
     // Load executable
     if (!config.executablePath.empty()) {
-        std::string cmd = "file \"" + config.executablePath + "\"";
+        std::string cmd = "file " + LLDBQuoted(config.executablePath);
         std::string result = SendCommand(cmd);
         if (result.find("error") != std::string::npos) {
             Terminate();
@@ -119,16 +142,17 @@ bool UCLLDBPlugin::Launch(const DebugLaunchConfig& config) {
     
     // Set working directory
     if (!config.workingDirectory.empty()) {
-        SendCommand("settings set target.process.working-directory \"" + 
-                    config.workingDirectory + "\"");
+        SendCommand("settings set target.process.working-directory " + LLDBQuoted(config.workingDirectory));
     }
     
     // Set arguments
     if (!config.arguments.empty()) {
         std::ostringstream args;
-        args << "settings set target.run-args";
+        // "--": an argument such as "--verbose" is the program's, not an
+        // option of settings set (which refused it)
+        args << "settings set -- target.run-args";
         for (const auto& arg : config.arguments) {
-            args << " \"" << arg << "\"";
+            args << " " << LLDBQuoted(arg);
         }
         SendCommand(args.str());
     }
@@ -144,6 +168,7 @@ bool UCLLDBPlugin::Launch(const DebugLaunchConfig& config) {
         if (onError) onError("Failed to run program");
         return false;
     }
+    NoteTargetPid(runResult);   // "Process 1234 launched: ..."
     
     SetState(DebugSessionState::Running);
     sessionActive = true;
@@ -182,6 +207,7 @@ bool UCLLDBPlugin::Attach(int pid) {
         if (onError) onError("Failed to attach");
         return false;
     }
+    targetPid_ = pid;
     
     SetState(DebugSessionState::Paused);
     sessionActive = true;
@@ -202,11 +228,12 @@ bool UCLLDBPlugin::AttachByName(const std::string& processName) {
     
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     
-    std::string result = SendCommand("attach -n \"" + processName + "\"");
+    std::string result = SendCommand("attach -n " + LLDBQuoted(processName));
     if (result.find("error") != std::string::npos) {
         Terminate();
         return false;
     }
+    NoteTargetPid(result);   // "Process 1234 stopped"
     
     SetState(DebugSessionState::Paused);
     sessionActive = true;
@@ -248,6 +275,15 @@ bool UCLLDBPlugin::Detach() {
 bool UCLLDBPlugin::Terminate() {
     if (state_ == DebugSessionState::Inactive) return true;
     
+    // While the program runs, lldb hands what it reads to the program, as
+    // its input: "kill" would reach the program, not lldb. Stopped first.
+    if (state_ == DebugSessionState::Running && Pause()) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (GetSessionState() == DebugSessionState::Running && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    
     SetState(DebugSessionState::Stopping);
     SendCommand("kill");
     SendCommand("quit");
@@ -276,9 +312,23 @@ bool UCLLDBPlugin::Continue() {
 
 bool UCLLDBPlugin::Pause() {
     if (state_ != DebugSessionState::Running) return false;
-    // SIGINT, as Ctrl+C at lldb's prompt. Windows has none for a program with
-    // no console window: false there.
+    // Not a command: while the program runs, lldb hands what it reads to the
+    // program as its input ("process interrupt" would reach the program).
+#ifdef _WIN32
+    // What lldb's own interrupt does on Windows (ProcessDebugger::HaltProcess):
+    // DebugBreakProcess on the program, which its debugger - lldb - sees as a
+    // stop. Windows has no Ctrl+C for lldb, which has no console window.
+    const long long pid = targetPid_;
+    if (pid <= 0) return false;
+    HANDLE program = OpenProcess(PROCESS_ALL_ACCESS, FALSE, static_cast<DWORD>(pid));
+    if (!program) return false;
+    const BOOL broken = DebugBreakProcess(program);
+    CloseHandle(program);
+    return broken != FALSE;
+#else
+    // SIGINT, as Ctrl+C at lldb's prompt: lldb stops the program (SIGSTOP)
     return process_.Interrupt();
+#endif
 }
 
 bool UCLLDBPlugin::StepOver() {
@@ -308,13 +358,12 @@ bool UCLLDBPlugin::StepTo(const std::string& file, int line) {
 
 bool UCLLDBPlugin::RunToCursor(const std::string& file, int line) {
     std::string location = file + ":" + std::to_string(line);
-    SendCommand("breakpoint set --one-shot true --file \"" + file + 
-                "\" --line " + std::to_string(line));
+    SendCommand("breakpoint set --one-shot true --file " + LLDBQuoted(file) + " --line " + std::to_string(line));
     return Continue();
 }
 
 bool UCLLDBPlugin::SetNextStatement(const std::string& file, int line) {
-    std::string cmd = "thread jump --file \"" + file + "\" --line " + std::to_string(line);
+    std::string cmd = "thread jump --file " + LLDBQuoted(file) + " --line " + std::to_string(line);
     std::string result = SendCommand(cmd);
     return result.find("error") == std::string::npos;
 }
@@ -339,7 +388,7 @@ Breakpoint UCLLDBPlugin::AddBreakpoint(const std::string& file, int line) {
     bp.location.line = line;
     bp.type = BreakpointType::LineBreakpoint;
     
-    std::string cmd = "breakpoint set --file \"" + file + "\" --line " + std::to_string(line);
+    std::string cmd = "breakpoint set --file " + LLDBQuoted(file) + " --line " + std::to_string(line);
     std::string result = SendCommand(cmd);
     
     // Parse breakpoint ID from result
@@ -362,7 +411,7 @@ Breakpoint UCLLDBPlugin::AddFunctionBreakpoint(const std::string& functionName) 
     bp.functionName = functionName;
     bp.type = BreakpointType::FunctionBreakpoint;
     
-    std::string result = SendCommand("breakpoint set --name \"" + functionName + "\"");
+    std::string result = SendCommand("breakpoint set --name " + LLDBQuoted(functionName));
     
     size_t pos = result.find("Breakpoint ");
     if (pos != std::string::npos) {
@@ -379,7 +428,7 @@ Breakpoint UCLLDBPlugin::AddConditionalBreakpoint(const std::string& file, int l
                                                    const std::string& condition) {
     Breakpoint bp = AddBreakpoint(file, line);
     if (bp.debuggerId >= 0 && !condition.empty()) {
-        SendCommand("breakpoint modify -c \"" + condition + "\" " + 
+        SendCommand("breakpoint modify -c " + LLDBQuoted(condition) + " " + 
                     std::to_string(bp.debuggerId));
         bp.condition = condition;
         if (bp.debuggerId >= 0) breakpoints_[bp.debuggerId] = bp;  // key by LLDB breakpoint number, not the plugin-internal bp.id
@@ -416,7 +465,7 @@ Breakpoint UCLLDBPlugin::AddLogpoint(const std::string& file, int line,
     bp.type = BreakpointType::Logpoint;
     bp.logMessage = logMessage;
     
-    std::string cmd = "breakpoint set --file \"" + file + "\" --line " + 
+    std::string cmd = "breakpoint set --file " + LLDBQuoted(file) + " --line " + 
                       std::to_string(line) + " -C \"script print(\\\"" + 
                       logMessage + "\\\")\" --auto-continue true";
     std::string result = SendCommand(cmd);
@@ -454,7 +503,7 @@ bool UCLLDBPlugin::SetBreakpointCondition(int breakpointId, const std::string& c
     auto it = breakpoints_.find(breakpointId);
     if (it == breakpoints_.end()) return false;
     
-    SendCommand("breakpoint modify -c \"" + condition + "\" " + 
+    SendCommand("breakpoint modify -c " + LLDBQuoted(condition) + " " + 
                 std::to_string(it->second.debuggerId));
     it->second.condition = condition;
     return true;
@@ -718,7 +767,16 @@ std::string UCLLDBPlugin::SendCommand(const std::string& command) {
     return result;
 }
 
+void UCLLDBPlugin::NoteTargetPid(const std::string& output) {
+    static const std::regex processLine(R"(Process (\d+) (launched|stopped|resuming|attached))");
+    std::smatch match;
+    if (std::regex_search(output, match, processLine)) {
+        targetPid_ = std::stoll(match[1].str());
+    }
+}
+
 void UCLLDBPlugin::ProcessOutput(const std::string& output) {
+    NoteTargetPid(output);
     if (output.find("Process") != std::string::npos && 
         output.find("stopped") != std::string::npos) {
         SetState(DebugSessionState::Paused);
@@ -756,6 +814,7 @@ void UCLLDBPlugin::Cleanup() {
     process_.Stop(500);   // after "quit", gone already as a rule
     process_.ClosePipes();
     
+    targetPid_ = 0;
     breakpoints_.clear();
     nextBreakpointId_ = 1;  // fresh session restarts the debugger's breakpoint numbering
     watchpoints_.clear();

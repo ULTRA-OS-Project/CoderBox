@@ -158,6 +158,10 @@ private:
     
     // lldb, and the pipes to and from it (on every platform)
     PipedProcess process_;
+    // The program lldb runs (its process ID, as lldb prints it), for Pause
+    // on Windows: 0 when none is known
+    std::atomic<long long> targetPid_{0};
+    void NoteTargetPid(const std::string& output);
     
     std::thread outputThread_;
     std::atomic<bool> stopOutputThread_{false};
