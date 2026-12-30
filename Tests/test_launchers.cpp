@@ -673,7 +673,7 @@ int main(int argc, char* argv[]) {
                 programOutput.clear();
             }
             // Break on failure (the default) sets breakpoints on Google Test's
-            // and Catch2's failure functions, which this program has none of
+            // failure functions, which this program has none of
             Check("the test debugger: a debug run", watched.debugger.DebugAllTests(config) &&
                                                     watched.debugger.WaitForRun(90000));
             TestRunResult result = watched.debugger.GetLastResult();
@@ -682,8 +682,15 @@ int main(int argc, char* argv[]) {
                   Outcome(result) + "\n" + result.outputLog);
             Check("the app's own handler still given the program's output",
                   Contains(programSaid(), "[ RUN      ] Math.Adds"), programSaid());
-            Check("its arguments reached the program (the debugger: break on failure)",
-                  Contains(result.outputLog, "fake-gtest: break on failure"), result.outputLog);
+            // Stopped at a failure by a breakpoint where Google Test reports
+            // it - not also by --gtest_break_on_failure's trap, after it: two
+            // stops for one failure
+            bool failureBreakpoint = false;
+            for (const auto& bp : UCDebugManager::Instance().GetBreakpointManager().GetAllBreakpoints()) {
+                if (bp.GetFunctionName() == "testing::internal::AssertHelper::operator=") failureBreakpoint = true;
+            }
+            Check("break on failure: a breakpoint where Google Test reports one, once",
+                  failureBreakpoint && !Contains(result.outputLog, "fake-gtest: break on failure"), result.outputLog);
             watched.Reset();
             Check("a debug run that would not end", watched.debugger.DebugTest(config, "Wait.Forever"));
             Check("starts its test", WaitFor([&] { return watched.started == 1; }, 60));

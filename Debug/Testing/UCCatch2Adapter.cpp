@@ -274,7 +274,7 @@ void UCCatch2Adapter::BeginRun() {
     runTest_.clear();
     runTestFailed_ = false;
     runTestSkipped_ = false;
-    header_ = Header::None;
+    header_ = Header::Nothing;
     collectingFailure_ = false;
 }
 
@@ -328,7 +328,7 @@ void UCCatch2Adapter::ParseConsoleOutput(const std::string& output, TestRunResul
         std::smatch match;
         
         if (ruleOf(line, '-')) {
-            header_ = header_ == Header::None ? Header::Name : Header::Place;
+            header_ = header_ == Header::Nothing ? Header::Name : Header::Place;
             continue;
         }
         if (header_ == Header::Name) {
@@ -345,7 +345,7 @@ void UCCatch2Adapter::ParseConsoleOutput(const std::string& output, TestRunResul
         }
         if (header_ == Header::Sections) continue;   // a section's name
         if (header_ == Header::Place) {
-            header_ = Header::None;
+            header_ = Header::Nothing;
             TestCase* test = RunTest(result);
             if (test && test->sourceFile.empty() && std::regex_match(line, match, place)) {
                 test->sourceFile = match[1].str();

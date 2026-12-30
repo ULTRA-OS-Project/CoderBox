@@ -629,6 +629,14 @@ bool UCCoderBoxApplication::CanRun(CoderBoxCommand cmd) const {
         case CoderBoxCommand::BuildCMakeBuild:
             return project && project->cmake.enabled && idle;
 
+        case CoderBoxCommand::TestRunAll:
+        case CoderBoxCommand::TestDebug:
+            return project && idle && !running && !TestsRunning();
+        case CoderBoxCommand::TestRunFailed:
+            return project && idle && !running && !TestsRunning() && TestsFailedLastRun();
+        case CoderBoxCommand::TestStop:
+            return TestsRunning();
+
         case CoderBoxCommand::ProjectAddFile:
         case CoderBoxCommand::ProjectAddFolder:
         case CoderBoxCommand::ProjectRefresh:

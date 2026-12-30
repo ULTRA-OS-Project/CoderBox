@@ -10,6 +10,7 @@
 #include "UltraCanvasTabbedContainer.h"
 #include "UltraCanvasTreeView.h"
 #include "UltraCanvasTextArea.h"
+#include "UltraCanvasTextInput.h"
 #include "UltraCanvasLabel.h"
 #include "UltraCanvasButton.h"
 #include "UltraCanvasCommonTypes.h"
@@ -31,6 +32,7 @@
 namespace UltraCanvas {
 class UltraCanvasGoToLineDialog;   // UltraCanvasGoToLineDialog.h, where the library has it
 namespace CoderBox {
+class UCTestDebugger;
 
 class UCCoderBoxProject;
 class UCDebugView;
@@ -66,6 +68,12 @@ enum class CoderBoxCommand {
     // Project
     ProjectAddFile, ProjectAddFolder, ProjectRemoveFile,
     ProjectRefresh, ProjectProperties,
+
+    // Test: the project's program, as Google Test or Catch2 tests
+    TestRunAll, TestRunFailed, TestDebug, TestStop,
+
+    // Tools
+    ToolsLuaConsole,
 
     // Help
     HelpAbout
@@ -369,6 +377,24 @@ private:
     std::shared_ptr<UltraCanvasTextArea> messagesOutput;
     std::shared_ptr<UltraCanvasTextArea> applicationOutput;
     std::shared_ptr<UltraCanvasTextArea> debugTabOutput;   // fallback when debugger disabled
+
+    // The Test menu's runs, their results in the Tests tab (a failure's
+    // file:line opens it), and Tools > Lua Console's tab: a Lua session with
+    // a line to type in (UI/UCCoderBox_Tools.cpp)
+    void CreateToolTabs();
+    void RunProjectTests(CoderBoxCommand how);
+    void StopProjectTests();
+    bool TestsRunning() const;
+    bool TestsFailedLastRun() const;
+    void ShowLuaConsole();
+    void SendLuaLine(const std::string& line);
+    std::shared_ptr<UltraCanvasTextArea> testsOutput;
+    int testsTabIndex = -1;
+    std::shared_ptr<UltraCanvasContainer> luaConsole;
+    std::shared_ptr<UltraCanvasTextArea> luaOutput;
+    std::shared_ptr<UltraCanvasTextInput> luaInput;
+    int luaTabIndex = -1;
+    std::shared_ptr<UCTestDebugger> testDebugger_;   // made at the first run
 
     int debugTabIndex = -1;   // index of the "Debug" tab in outputConsole
 #ifdef CODERBOX_DEBUGGER_ENABLED

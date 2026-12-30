@@ -168,6 +168,7 @@ endif() # CODERBOX_BUILD_APP
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
     UI/UCCoderBox_Commands.cpp
+    UI/UCCoderBox_Tools.cpp
     UI/UltraCanvasSearchBar.cpp
     UI/UCCoderBoxTextArea.cpp
     UI/UCConfigDialog.cpp
@@ -332,6 +333,10 @@ if(CODERBOX_ENABLE_DEBUGGER)
         Debug/DAP/UCDAPClient.cpp
         Debug/DAP/UCDAPTypes.cpp
         Debug/DAP/UCDAPDebuggerPlugin.cpp
+        Debug/Testing/UCTestTypes.cpp
+        Debug/Testing/UCTestDebugger.cpp
+        Debug/Testing/UCGoogleTestAdapter.cpp
+        Debug/Testing/UCCatch2Adapter.cpp
         UI/UCDebugView.cpp
     )
     list(APPEND CODERBOX_DEBUG_HEADERS

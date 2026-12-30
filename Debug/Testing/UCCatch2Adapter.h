@@ -85,8 +85,8 @@ private:
     void FinishRunTest(TestRunResult& result);       // passed, failed or skipped
     
     // Where the console output is (ParseConsoleOutput): kept between its calls
-    enum class Header { None, Name, Sections, Place };
-    Header header_ = Header::None;
+    enum class Header { Nothing, Name, Sections, Place };
+    Header header_ = Header::Nothing;
     std::string runTest_;
     bool runTestFailed_ = false;
     bool runTestSkipped_ = false;

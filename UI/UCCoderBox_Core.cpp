@@ -305,6 +305,22 @@ void UCCoderBoxApplication::PopulateMenuBar() {
         item("Properties...", C::ProjectProperties, "properties.svg"),
     }; }));
 
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // The program the project builds - the target chosen in the toolbar - as
+    // Google Test or Catch2 tests
+    menuBar->AddItem(MenuItemData::Submenu("Test", [item]() -> std::vector<MenuItemData> { return {
+        item("Run Tests",        C::TestRunAll,    "play.svg"),
+        item("Run Failed Tests", C::TestRunFailed, "refresh.svg"),
+        item("Debug Tests",      C::TestDebug,     "bug-play.svg"),
+        MenuItemData::Separator(),
+        item("Stop Tests",       C::TestStop,      "stop.svg"),
+    }; }));
+#endif
+
+    menuBar->AddItem(MenuItemData::Submenu("Tools", [item]() -> std::vector<MenuItemData> { return {
+        item("Lua Console", C::ToolsLuaConsole, "console.svg"),
+    }; }));
+
     menuBar->AddItem(MenuItemData::Submenu("Help", [item]() -> std::vector<MenuItemData> { return {
         item("About CoderBox", C::HelpAbout, "info.svg"),
     }; }));
@@ -538,6 +554,7 @@ void UCCoderBoxApplication::CreateLayout() {
     debugTabOutput = MakeOutputArea();
     outputConsole->AddTab("Debug", debugTabOutput);
 #endif
+    CreateToolTabs();   // Tests, Lua
     outputConsole->SetActiveTab(0);
 
     // Click a line in the Errors or Warnings tab → jump to file:line in editor.
@@ -559,6 +576,7 @@ void UCCoderBoxApplication::CreateLayout() {
     };
     attachClickToNavigate(errorsOutput);
     attachClickToNavigate(warningsOutput);
+    attachClickToNavigate(testsOutput);   // a failed test's file:line
 
     bottomPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
 
@@ -1442,6 +1460,11 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         case CoderBoxCommand::ProjectRefresh:     RefreshProjectTree(); return;
         case CoderBoxCommand::ProjectProperties:  ShowProjectProperties(); return;
         case CoderBoxCommand::HelpAbout:          ShowAbout(); return;
+        case CoderBoxCommand::TestRunAll:
+        case CoderBoxCommand::TestRunFailed:
+        case CoderBoxCommand::TestDebug:          RunProjectTests(cmd); return;
+        case CoderBoxCommand::TestStop:           StopProjectTests(); return;
+        case CoderBoxCommand::ToolsLuaConsole:    ShowLuaConsole(); return;
         case CoderBoxCommand::FileConfiguration:
             ShowConfigDialog();
             return;

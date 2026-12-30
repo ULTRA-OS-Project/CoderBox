@@ -337,15 +337,19 @@ bool UCTestDebugger::DebugAllTests(const TestDebugConfig& config) {
 
     DebugLaunchConfig launchConfig;
     launchConfig.executablePath = config.executablePath;
-    launchConfig.arguments = adapter->BuildCommandLine(config);
+    // Stopped at a failure, once: Google Test at a breakpoint where it reports
+    // the failure, a frame above the test - not also at the trap
+    // --gtest_break_on_failure sets off after it, a second stop for the same
+    // failure; Catch2 by its own -b, at failures only
+    TestDebugConfig commandConfig = config;
+    if (config.breakOnFailure && adapter->GetFramework() == TestFramework::GoogleTest) {
+        commandConfig.breakOnFailure = false;
+        SetFailureBreakpoint(true);
+    }
+    launchConfig.arguments = adapter->BuildCommandLine(commandConfig);
     launchConfig.workingDirectory = config.workingDirectory;
     launchConfig.environment = config.environment;
     launchConfig.stopOnEntry = false;
-
-    // Set breakpoints for failure assertions if configured
-    if (config.breakOnFailure) {
-        SetFailureBreakpoint(true);
-    }
 
     // Set breakpoints on specific tests
     for (const auto& testBp : testBreakpoints_) {
@@ -483,11 +487,11 @@ void UCTestDebugger::SetFailureBreakpoint(bool enable) {
     breakOnFailure_ = enable;
 
     if (debugManager_ && enable) {
-        // Set breakpoint on common assertion failure functions; removed
-        // before the next debug run sets them again
-        for (const char* function : {"testing::internal::AssertHelper::operator=",   // Google Test
-                                     "testing::internal::GTestLog",
-                                     "Catch::AssertionHandler::handleExpr"}) {       // Catch2
+        // Where Google Test reports a failure; removed before the next
+        // debug run sets them again. Not Catch2's handleExpr, which every
+        // assertion goes through, passed or not: Catch2 stops by its own -b
+        for (const char* function : {"testing::internal::AssertHelper::operator=",
+                                     "testing::internal::GTestLog"}) {
             const int id = debugManager_->AddFunctionBreakpoint(function);
             if (id >= 0) runBreakpointIds_.push_back(id);
         }

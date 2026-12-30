@@ -279,6 +279,13 @@ void UCGoogleTestAdapter::ParseResultLine(const std::string& line, TestRunResult
         test.state = TestState::Failed;
         test.duration = std::chrono::milliseconds(duration);
         test.errorMessage = currentFailureMessage_;
+        // Where it failed first: the place a click on the failure opens
+        if (test.sourceFile.empty() && !currentStackTrace_.empty()) {
+            const std::string& first = currentStackTrace_.front();
+            const size_t colon = first.rfind(':');
+            test.sourceFile = first.substr(0, colon);
+            test.sourceLine = std::stoi(first.substr(colon + 1));
+        }
         
         std::ostringstream stack;
         for (const auto& frame : currentStackTrace_) {
