@@ -342,5 +342,13 @@ TestFramework StringToTestFramework(const std::string& str);
 std::string TestStateToString(TestState state);
 TestState StringToTestState(const std::string& str);
 
+// What a test program prints when started with @p args - its output, then
+// its error output (what "2>&1" gave, not interleaved) - started as every
+// program CoderBox runs (RunProgram): no shell, which split a path with a
+// space and, on Windows, read it in the ANSI code page. Ten seconds at most:
+// an adapter's CanHandle may be asked about a program that is no test
+// program and would not end by itself. (UCTestTypes.cpp)
+std::string RunTestProgram(const std::string& executable, const std::vector<std::string>& args);
+
 } // namespace CoderBox
 } // namespace UltraCanvas

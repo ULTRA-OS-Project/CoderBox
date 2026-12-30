@@ -9,13 +9,8 @@
 #include <fstream>
 #include <cstdlib>
 #include <algorithm>
+#include "../../Build/UCPathUtf8.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <sys/wait.h>
-#endif
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -33,29 +28,7 @@ UCGoogleTestAdapter::UCGoogleTestAdapter() {
 
 bool UCGoogleTestAdapter::CanHandle(const std::string& executable) const {
     // Run executable with --gtest_list_tests to check if it's a Google Test executable
-    std::string command = "\"" + executable + "\" --gtest_list_tests 2>&1";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return false;
-    
-    char buffer[256];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-        // Check early to avoid reading too much
-        if (output.length() > 1000) break;
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    const std::string output = RunTestProgram(executable, {"--gtest_list_tests"});
     
     // Google Test list output starts with test suite names followed by dots
     // or contains "Running main()"
@@ -78,27 +51,7 @@ std::vector<TestCase> UCGoogleTestAdapter::DiscoverTests(const std::string& exec
     std::vector<TestCase> tests;
     
     // Run with --gtest_list_tests
-    std::string command = "\"" + executable + "\" --gtest_list_tests 2>&1";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return tests;
-    
-    char buffer[4096];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    const std::string output = RunTestProgram(executable, {"--gtest_list_tests"});
     
     return ParseTestList(output);
 }
@@ -368,7 +321,7 @@ TestState UCGoogleTestAdapter::ParseTestResult(const std::string& testOutput) {
 TestRunResult UCGoogleTestAdapter::ParseXMLOutput(const std::string& xmlPath) {
     TestRunResult result;
     
-    std::ifstream file(xmlPath);
+    std::ifstream file(PathFromUtf8(xmlPath));   // UTF-8, as every path
     if (!file.is_open()) {
         return result;
     }
@@ -380,8 +333,8 @@ TestRunResult UCGoogleTestAdapter::ParseXMLOutput(const std::string& xmlPath) {
     // In production, use a proper XML parser
     
     // Extract testsuite elements
-    std::regex suitePattern(R"(<testsuite name="([^"]+)" tests="(\d+)" failures="(\d+)" disabled="(\d+)" errors="(\d+)" time="([^"]+)")");
-    std::regex testPattern(R"(<testcase name="([^"]+)" status="([^"]+)" time="([^"]+)" classname="([^"]+)")");
+    std::regex suitePattern(R"re(<testsuite name="([^"]+)" tests="(\d+)" failures="(\d+)" disabled="(\d+)" errors="(\d+)" time="([^"]+)")re");
+    std::regex testPattern(R"re(<testcase name="([^"]+)" status="([^"]+)" time="([^"]+)" classname="([^"]+)")re");
     std::regex failurePattern(R"(<failure[^>]*>([\s\S]*?)</failure>)");
     
     std::smatch match;
@@ -405,7 +358,7 @@ TestRunResult UCGoogleTestAdapter::ParseXMLOutput(const std::string& xmlPath) {
 bool UCGoogleTestAdapter::ExtractTestLocation(const std::string& sourceFile, 
                                                const std::string& testName,
                                                std::string& file, int& line) {
-    std::ifstream source(sourceFile);
+    std::ifstream source(PathFromUtf8(sourceFile));
     if (!source.is_open()) return false;
     
     std::string content((std::istreambuf_iterator<char>(source)),

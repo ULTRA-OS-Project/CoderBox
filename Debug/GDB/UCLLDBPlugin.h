@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../Core/IUCDebuggerPlugin.h"
+#include "../../Build/UCProcess.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -100,7 +101,7 @@ public:
     
     // Stack
     std::vector<StackFrame> GetCallStack(int maxFrames = 100) override;
-    std::vector<StackFrame> GetCallStack(int threadId, int maxFrames = 100) override;
+    std::vector<StackFrame> GetCallStack(int threadId, int maxFrames) override;
     bool SwitchFrame(int frameLevel) override;
     StackFrame GetCurrentFrame() override;
     
@@ -133,6 +134,9 @@ public:
     std::vector<DebugCompletionItem> GetCompletions(const std::string& text, int column) override;
     
 private:
+    // lldb with lldbArgs and @p args, its error output with its output (a
+    // command's "error: ..." is part of its answer): false when it did not start
+    bool StartLLDB(const std::vector<std::string>& args);
     std::string SendCommand(const std::string& command);
     void ProcessOutput(const std::string& output);
     void SetState(DebugSessionState newState);
@@ -152,14 +156,8 @@ private:
     int nextBreakpointId_ = 1;
     int nextWatchpointId_ = 1;
     
-    // Process handles (platform specific)
-#ifdef _WIN32
-    void* processHandle_ = nullptr;
-#else
-    int pid_ = -1;
-    int stdinFd_ = -1;
-    int stdoutFd_ = -1;
-#endif
+    // lldb, and the pipes to and from it (on every platform)
+    PipedProcess process_;
     
     std::thread outputThread_;
     std::atomic<bool> stopOutputThread_{false};

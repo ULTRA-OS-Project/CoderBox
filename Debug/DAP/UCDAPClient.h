@@ -6,6 +6,7 @@
 #pragma once
 
 #include "UCDAPTypes.h"
+#include "../../Build/UCProcess.h"
 #include <string>
 #include <vector>
 #include <map>
@@ -367,6 +368,9 @@ public:
 private:
     // Message handling
     void ReaderThread();
+    // Up to @p size bytes from the adapter (socket or pipe), waiting for some:
+    // -1 once the connection is closed or Disconnect has been asked for
+    int ReadSome(char* buffer, int size);
     void ProcessEvent(const Event& event);
     void ProcessResponse(const Response& response);
     
@@ -389,16 +393,10 @@ private:
     std::atomic<bool> running_{false};
     std::mutex sendMutex_;
     
-    // Process handles (for stdio transport)
-#ifdef _WIN32
-    void* processHandle_ = nullptr;
-    void* stdinWrite_ = nullptr;
-    void* stdoutRead_ = nullptr;
-#else
-    int processPid_ = -1;
-    int stdinFd_ = -1;
-    int stdoutFd_ = -1;
-#endif
+    // The adapter, for the stdio transport (PipedProcess: started as every
+    // program CoderBox talks to)
+    PipedProcess adapter_;
+    bool usingStdio_ = false;
     
     // Socket (for socket transport)
     int socket_ = -1;

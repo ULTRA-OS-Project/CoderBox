@@ -8,12 +8,7 @@
 #include <sstream>
 #include <fstream>
 #include <algorithm>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
+#include "../../Build/UCPathUtf8.h"
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -33,28 +28,7 @@ UCCatch2Adapter::UCCatch2Adapter() {
 
 bool UCCatch2Adapter::CanHandle(const std::string& executable) const {
     // Run executable with --list-tests to check if it's a Catch2 executable
-    std::string command = "\"" + executable + "\" --list-tests 2>&1";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return false;
-    
-    char buffer[256];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-        if (output.length() > 1000) break;
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    const std::string output = RunTestProgram(executable, {"--list-tests"});
     
     return IsCatch2Output(output);
 }
@@ -73,27 +47,7 @@ bool UCCatch2Adapter::IsCatch2Output(const std::string& output) {
 }
 
 int UCCatch2Adapter::GetCatch2Version(const std::string& executable) {
-    std::string command = "\"" + executable + "\" --version 2>&1";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return 3;  // Assume v3
-    
-    char buffer[256];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    const std::string output = RunTestProgram(executable, {"--version"});
     
     // Parse version from "Catch v2.x.x" or "Catch2 v3.x.x"
     std::regex versionPattern(R"(Catch2?\s+v(\d+))");
@@ -112,27 +66,7 @@ std::vector<TestCase> UCCatch2Adapter::DiscoverTests(const std::string& executab
     
     // Use appropriate list command based on version
     std::string listArg = (catch2Version_ >= 3) ? "--list-tests" : "-l";
-    std::string command = "\"" + executable + "\" " + listArg + " 2>&1";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return tests;
-    
-    char buffer[4096];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    const std::string output = RunTestProgram(executable, {listArg});
     
     return ParseTestList(output);
 }
@@ -142,22 +76,45 @@ std::vector<TestCase> UCCatch2Adapter::ParseTestList(const std::string& output) 
     std::istringstream stream(output);
     std::string line;
     
+    // The suite and the state a test's tags give it
+    auto applyTags = [](TestCase& test) {
+        test.suiteName.clear();
+        for (const auto& tag : test.tags) {
+            if (tag != "." && tag.find("!") != 0) {
+                test.suiteName = tag;
+                break;
+            }
+        }
+        if (test.suiteName.empty()) {
+            test.suiteName = "Default";
+        }
+        for (const auto& tag : test.tags) {
+            if (tag == "." || tag == "!hide" || tag == "!skip") {
+                test.state = TestState::Skipped;   // hidden: listed, not run
+                break;
+            }
+            // "!mayfail": still run, a failure not counted
+        }
+    };
+    // The count at the end: "2 test cases", "1 test case", "3 matching test cases"
+    static const std::regex countLine(R"(^\s*\d+ (matching )?test cases?\s*$)");
+    
     // Skip header lines
     bool headerDone = false;
     
     while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         // Skip empty lines and header
         if (line.empty()) continue;
-        if (line.find("All available") != std::string::npos) {
+        if (line.find("All available") != std::string::npos ||
+            line.find("Matching test cases") != std::string::npos) {
             headerDone = true;
             continue;
         }
         if (!headerDone && line.find("test case") == std::string::npos) continue;
         headerDone = true;
         
-        // Skip summary lines
-        if (line.find("test cases") != std::string::npos && 
-            line.find("Matching") != std::string::npos) continue;
+        if (std::regex_match(line, countLine)) continue;
         
         // Parse test line
         // Format: "  Test Name [tag1][tag2]" or "Test Name"
@@ -171,13 +128,24 @@ std::vector<TestCase> UCCatch2Adapter::ParseTestList(const std::string& output) 
         // Extract tags
         std::vector<std::string> tags = ExtractTags(testLine);
         
+        // A line of tags alone: the tags of the test above it, where Catch2
+        // (v2 and v3) lists them
+        if (testLine[0] == '[' && !tags.empty()) {
+            if (!tests.empty()) {
+                TestCase& previous = tests.back();
+                previous.tags.insert(previous.tags.end(), tags.begin(), tags.end());
+                applyTags(previous);
+            }
+            continue;
+        }
+        
         // Remove tags from name
         std::string testName = testLine;
         size_t tagStart = testLine.find('[');
         if (tagStart != std::string::npos) {
             testName = testLine.substr(0, tagStart);
             // Trim trailing whitespace
-            while (!testName.empty() && std::isspace(testName.back())) {
+            while (!testName.empty() && std::isspace(static_cast<unsigned char>(testName.back()))) {
                 testName.pop_back();
             }
         }
@@ -188,29 +156,7 @@ std::vector<TestCase> UCCatch2Adapter::ParseTestList(const std::string& output) 
             test.fullName = testName;
             test.tags = tags;
             test.state = TestState::NotRun;
-            
-            // Determine suite from tags or use "Default"
-            for (const auto& tag : tags) {
-                if (tag != "." && tag.find("!") != 0) {
-                    test.suiteName = tag;
-                    break;
-                }
-            }
-            if (test.suiteName.empty()) {
-                test.suiteName = "Default";
-            }
-            
-            // Check for hidden/skip tags
-            for (const auto& tag : tags) {
-                if (tag == "." || tag == "!hide" || tag == "!skip") {
-                    test.state = TestState::Skipped;
-                    break;
-                }
-                if (tag == "!mayfail") {
-                    // May fail tag - still run but don't count failure
-                }
-            }
-            
+            applyTags(test);
             tests.push_back(test);
         }
     }
@@ -423,9 +369,9 @@ TestRunResult UCCatch2Adapter::ParseXMLOutput(const std::string& xmlContent) {
     // <TestCase name="..."> elements
     
     // Simple regex-based parsing (use proper XML parser in production)
-    std::regex testCasePattern(R"(<TestCase name="([^"]+)"[^>]*>)");
-    std::regex resultPattern(R"(<OverallResult success="([^"]+)")");
-    std::regex durationPattern(R"(durationInSeconds="([^"]+)")");
+    std::regex testCasePattern(R"re(<TestCase name="([^"]+)"[^>]*>)re");
+    std::regex resultPattern(R"re(<OverallResult success="([^"]+)")re");
+    std::regex durationPattern(R"re(durationInSeconds="([^"]+)")re");
     std::regex failurePattern(R"(<Failure[^>]*>([\s\S]*?)</Failure>)");
     
     std::sregex_iterator it(xmlContent.begin(), xmlContent.end(), testCasePattern);
@@ -456,15 +402,15 @@ TestRunResult UCCatch2Adapter::ParseXMLOutput(const std::string& xmlContent) {
 TestRunResult UCCatch2Adapter::ParseJUnitOutput(const std::string& xmlPath) {
     TestRunResult result;
     
-    std::ifstream file(xmlPath);
+    std::ifstream file(PathFromUtf8(xmlPath));   // UTF-8, as every path
     if (!file.is_open()) return result;
     
     std::string content((std::istreambuf_iterator<char>(file)),
                          std::istreambuf_iterator<char>());
     
     // JUnit format parsing similar to Google Test
-    std::regex testsuitePattern(R"(<testsuite[^>]+name="([^"]+)"[^>]+tests="(\d+)"[^>]+failures="(\d+)")");
-    std::regex testcasePattern(R"(<testcase[^>]+name="([^"]+)"[^>]+classname="([^"]+)"[^>]+time="([^"]+)")");
+    std::regex testsuitePattern(R"re(<testsuite[^>]+name="([^"]+)"[^>]+tests="(\d+)"[^>]+failures="(\d+)")re");
+    std::regex testcasePattern(R"re(<testcase[^>]+name="([^"]+)"[^>]+classname="([^"]+)"[^>]+time="([^"]+)")re");
     
     std::smatch match;
     std::string::const_iterator searchStart = content.cbegin();
@@ -484,7 +430,7 @@ TestRunResult UCCatch2Adapter::ParseJUnitOutput(const std::string& xmlPath) {
 bool UCCatch2Adapter::ExtractTestLocation(const std::string& sourceFile,
                                            const std::string& testName,
                                            std::string& file, int& line) {
-    std::ifstream source(sourceFile);
+    std::ifstream source(PathFromUtf8(sourceFile));
     if (!source.is_open()) return false;
     
     std::string content((std::istreambuf_iterator<char>(source)),

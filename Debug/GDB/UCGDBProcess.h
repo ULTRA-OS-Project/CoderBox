@@ -14,6 +14,8 @@
 #include <queue>
 #include <condition_variable>
 
+#include "../../Build/UCProcess.h"
+
 namespace UltraCanvas {
 namespace CoderBox {
 
@@ -52,19 +54,8 @@ private:
     void ReadThreadFunc();
     void ErrorThreadFunc();
     
-#ifdef _WIN32
-    // Windows handles
-    void* processHandle_ = nullptr;
-    void* threadHandle_ = nullptr;
-    void* stdinWrite_ = nullptr;
-    void* stdoutRead_ = nullptr;
-    void* stderrRead_ = nullptr;
-#else
-    // POSIX file descriptors
-    int stdinFd_ = -1;
-    int stdoutFd_ = -1;
-    int stderrFd_ = -1;
-#endif
+    // gdb, and the pipes to and from it
+    PipedProcess process_;
     
     int pid_ = -1;
     std::atomic<bool> running_{false};

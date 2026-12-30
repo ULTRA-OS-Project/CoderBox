@@ -197,6 +197,79 @@ ProgramRun RunProgram(const std::vector<std::string>& commandLine, const RunOpti
 bool RunCommand(const std::vector<std::string>& commandLine, std::string& output, std::string& error,
                 int& exitCode, const RunOptions& options = {});
 
+// A program CoderBox talks to while it runs - gdb, lldb, a debug adapter -
+// through pipes to its input and from its output (in UCPipedProcess.cpp).
+// ExecuteProcess and RunProgram are for programs that run to their end.
+// Started as they are: the command line as UTF-8 (CreateProcessW on
+// Windows), and on Windows with no console window of its own.
+class PipedProcess {
+public:
+    // Where the program's error output goes
+    enum class ErrorOutput {
+        Separate,    // a pipe of its own, read with ReadError - read it, or the
+                     // program waits once it has filled the pipe (a few KB)
+        WithOutput,  // the output pipe, in the order the program wrote both
+    };
+
+    PipedProcess() = default;
+    ~PipedProcess();   // Stop, then ClosePipes
+    PipedProcess(const PipedProcess&) = delete;
+    PipedProcess& operator=(const PipedProcess&) = delete;
+
+    // @p commandLine[0] (looked for on the PATH) with the rest as its
+    // arguments, in options.workDir with options.environment added
+    // (options.stopper and timeLimit are not used). False when it could not
+    // be started - or one is still running, or its pipes are still open.
+    bool Start(const std::vector<std::string>& commandLine, const RunOptions& options = {},
+               ErrorOutput errors = ErrorOutput::Separate);
+
+    // All of @p data to the program's input: false once it has gone (no
+    // SIGPIPE on POSIX). Not from two threads at once.
+    bool Write(const std::string& data);
+    // Closes the program's input: it reads its end
+    void CloseInput();
+
+    // What has come of its output (error output), up to @p size bytes: waits
+    // up to @p timeoutMs (-1: until something comes) and returns the count;
+    // 0 when nothing came in time, -1 once the pipe is closed and empty. One
+    // thread for each pipe.
+    int ReadOutput(char* buffer, int size, int timeoutMs);
+    int ReadError(char* buffer, int size, int timeoutMs);
+
+    bool IsRunning() const;
+    int ProcessId() const;   // -1 when none was started
+
+    // SIGINT, what Ctrl+C sends (POSIX). Windows has no Ctrl+C for a program
+    // with no console window: false there.
+    bool Interrupt();
+
+    // Ends the program - on POSIX SIGTERM, then SIGKILL when it is still
+    // there after @p graceMs; on Windows TerminateProcess - and waits for it.
+    // Its exit code (-1 when none was started). The pipes stay open: a thread
+    // reading them sees them closed once what the program started has gone
+    // too, and ClosePipes ends them after that thread has finished.
+    int Stop(int graceMs = 1000);
+    // Waits for it to end by itself: its exit code (-1 when none was started)
+    int Wait();
+    // Closes the pipes - once no thread reads or writes them any more
+    void ClosePipes();
+
+private:
+    int Read(int which, char* buffer, int size, int timeoutMs);
+    int Reap(bool wait);
+
+    mutable std::mutex mutex;
+    int processId = -1;
+    int exitCode = -1;
+    bool running = false;
+#ifdef _WIN32
+    void* process = nullptr;      // HANDLE
+    void* pipes[3] = {nullptr, nullptr, nullptr};   // input (write end), output, error (read ends)
+#else
+    int pipes[3] = {-1, -1, -1};
+#endif
+};
+
 // A compiler plugin's Cancel: it ends the programs of the operation in
 // progress - a build: the one running, and any it would start next - and
 // nothing after it. CompileSync holds a Scope while it runs; the plugin runs

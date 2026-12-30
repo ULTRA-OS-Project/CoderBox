@@ -4,7 +4,9 @@
 // Last Modified: 2025-12-28
 // Author: UltraCanvas Framework / ULTRA IDE
 
-#include "UCLLDBPlugin.h"
+#include "../GDB/UCLLDBPlugin.h"   // the header is in GDB/
+#include "../../Build/UCPathUtf8.h"
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <fstream>
@@ -15,10 +17,6 @@
 
 #ifndef _WIN32
 #include <unistd.h>
-#include <sys/wait.h>
-#include <signal.h>
-#include <fcntl.h>
-#include <poll.h>
 #endif
 
 namespace UltraCanvas {
@@ -98,41 +96,11 @@ bool UCLLDBPlugin::Launch(const DebugLaunchConfig& config) {
     
     SetState(DebugSessionState::Starting);
     
-#ifndef _WIN32
-    int stdinPipe[2], stdoutPipe[2];
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0) {
+    if (!StartLLDB({})) {
         SetState(DebugSessionState::ErrorState);
+        if (onError) onError("Failed to start LLDB");
         return false;
     }
-    
-    pid_ = fork();
-    if (pid_ < 0) {
-        close(stdinPipe[0]); close(stdinPipe[1]);
-        close(stdoutPipe[0]); close(stdoutPipe[1]);
-        SetState(DebugSessionState::ErrorState);
-        return false;
-    }
-    
-    if (pid_ == 0) {
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stdoutPipe[1], STDERR_FILENO);
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        
-        execlp(lldbPath_.c_str(), lldbPath_.c_str(), nullptr);
-        _exit(127);
-    }
-    
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    
-    fcntl(stdoutFd_, F_SETFL, fcntl(stdoutFd_, F_GETFL) | O_NONBLOCK);
-#endif
     
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     
@@ -198,32 +166,11 @@ bool UCLLDBPlugin::Attach(int pid) {
     SetState(DebugSessionState::Starting);
     
     // Start LLDB process (similar to Launch)
-#ifndef _WIN32
-    int stdinPipe[2], stdoutPipe[2];
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0) {
+    if (!StartLLDB({})) {
         SetState(DebugSessionState::ErrorState);
+        if (onError) onError("Failed to start LLDB");
         return false;
     }
-    
-    pid_ = fork();
-    if (pid_ == 0) {
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stdoutPipe[1], STDERR_FILENO);
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        execlp(lldbPath_.c_str(), lldbPath_.c_str(), nullptr);
-        _exit(127);
-    }
-    
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    fcntl(stdoutFd_, F_SETFL, fcntl(stdoutFd_, F_GETFL) | O_NONBLOCK);
-#endif
     
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     
@@ -245,31 +192,11 @@ bool UCLLDBPlugin::AttachByName(const std::string& processName) {
     // Similar setup as Attach
     SetState(DebugSessionState::Starting);
     
-#ifndef _WIN32
-    int stdinPipe[2], stdoutPipe[2];
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0) {
+    if (!StartLLDB({})) {
         SetState(DebugSessionState::ErrorState);
+        if (onError) onError("Failed to start LLDB");
         return false;
     }
-    
-    pid_ = fork();
-    if (pid_ == 0) {
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        execlp(lldbPath_.c_str(), lldbPath_.c_str(), nullptr);
-        _exit(127);
-    }
-    
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    fcntl(stdoutFd_, F_SETFL, fcntl(stdoutFd_, F_GETFL) | O_NONBLOCK);
-#endif
     
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     
@@ -296,29 +223,13 @@ bool UCLLDBPlugin::LoadCoreDump(const std::string& corePath, const std::string& 
     SetState(DebugSessionState::Starting);
     
     // Start LLDB and load core
-#ifndef _WIN32
-    int stdinPipe[2], stdoutPipe[2];
-    pipe(stdinPipe);
-    pipe(stdoutPipe);
-    
-    pid_ = fork();
-    if (pid_ == 0) {
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        execlp(lldbPath_.c_str(), lldbPath_.c_str(), "-c", corePath.c_str(), 
-               executablePath.c_str(), nullptr);
-        _exit(127);
+    std::vector<std::string> args = {"-c", corePath};
+    if (!executablePath.empty()) args.push_back(executablePath);
+    if (!StartLLDB(args)) {
+        SetState(DebugSessionState::ErrorState);
+        if (onError) onError("Failed to start LLDB");
+        return false;
     }
-    
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-#endif
     
     SetState(DebugSessionState::Paused);
     sessionActive = true;
@@ -363,10 +274,9 @@ bool UCLLDBPlugin::Continue() {
 
 bool UCLLDBPlugin::Pause() {
     if (state_ != DebugSessionState::Running) return false;
-#ifndef _WIN32
-    if (pid_ > 0) kill(pid_, SIGINT);
-#endif
-    return true;
+    // SIGINT, as Ctrl+C at lldb's prompt. Windows has none for a program with
+    // no console window: false there.
+    return process_.Interrupt();
 }
 
 bool UCLLDBPlugin::StepOver() {
@@ -777,32 +687,33 @@ std::vector<DebugCompletionItem> UCLLDBPlugin::GetCompletions(const std::string&
 // PRIVATE HELPERS
 // ============================================================================
 
+bool UCLLDBPlugin::StartLLDB(const std::vector<std::string>& args) {
+    process_.ClosePipes();   // a session before this one's
+    std::vector<std::string> commandLine = {lldbPath_};
+    commandLine.insert(commandLine.end(), config_.lldbArgs.begin(), config_.lldbArgs.end());
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    // Started as every program CoderBox talks to (PipedProcess): UTF-8 paths
+    // on Windows too, and no console window there
+    return process_.Start(commandLine, {}, PipedProcess::ErrorOutput::WithOutput);
+}
+
 std::string UCLLDBPlugin::SendCommand(const std::string& command) {
     std::lock_guard<std::mutex> lock(mutex_);
     
-#ifndef _WIN32
-    if (stdinFd_ < 0 || stdoutFd_ < 0) return "";
-    
-    if (!command.empty()) {
-        std::string cmd = command + "\n";
-        write(stdinFd_, cmd.c_str(), cmd.size());
+    if (!command.empty() && !process_.Write(command + "\n")) {
+        return "";   // lldb is not running
     }
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
+    // What it has written by now
     std::string result;
     char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutFd_, buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        result += buffer;
+    int bytesRead;
+    while ((bytesRead = process_.ReadOutput(buffer, static_cast<int>(sizeof(buffer)), 0)) > 0) {
+        result.append(buffer, static_cast<size_t>(bytesRead));
     }
-    
     return result;
-#else
-    return "";
-#endif
 }
 
 void UCLLDBPlugin::ProcessOutput(const std::string& output) {
@@ -840,15 +751,8 @@ void UCLLDBPlugin::Cleanup() {
     stopOutputThread_ = true;
     if (outputThread_.joinable()) outputThread_.join();
     
-#ifndef _WIN32
-    if (pid_ > 0) {
-        kill(pid_, SIGTERM);
-        waitpid(pid_, nullptr, WNOHANG);
-        pid_ = -1;
-    }
-    if (stdinFd_ >= 0) { close(stdinFd_); stdinFd_ = -1; }
-    if (stdoutFd_ >= 0) { close(stdoutFd_); stdoutFd_ = -1; }
-#endif
+    process_.Stop(500);   // after "quit", gone already as a rule
+    process_.ClosePipes();
     
     breakpoints_.clear();
     nextBreakpointId_ = 1;  // fresh session restarts the debugger's breakpoint numbering
@@ -861,62 +765,44 @@ void UCLLDBPlugin::Cleanup() {
 // ============================================================================
 
 std::string FindLLDBExecutable() {
-    std::vector<std::string> paths = {
-#ifdef __APPLE__
+    // Where it is installed, which a program started from the desktop may
+    // not have on its PATH
+    const std::vector<std::string> paths = {
+#if defined(_WIN32)
+        "C:\\Program Files\\LLVM\\bin\\lldb.exe",
+#elif defined(__APPLE__)
         "/usr/bin/lldb",
         "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb",
-        "/Library/Developer/CommandLineTools/usr/bin/lldb"
+        "/Library/Developer/CommandLineTools/usr/bin/lldb",
 #else
         "/usr/bin/lldb",
-        "/usr/local/bin/lldb"
+        "/usr/local/bin/lldb",
 #endif
     };
-    
     for (const auto& path : paths) {
-#ifndef _WIN32
+#ifdef _WIN32
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(PathFromUtf8(path), ec)) return path;
+#else
         if (access(path.c_str(), X_OK) == 0) return path;
 #endif
     }
     
-#ifndef _WIN32
-    FILE* pipe = popen("which lldb 2>/dev/null", "r");
-    if (pipe) {
-        char buffer[256];
-        if (fgets(buffer, sizeof(buffer), pipe)) {
-            std::string result(buffer);
-            while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-                result.pop_back();
-            }
-            pclose(pipe);
-            if (!result.empty()) return result;
-        }
-        pclose(pipe);
-    }
-#endif
-    
-    return "";
+    // On the PATH (lldb.exe on Windows): as every program CoderBox looks for
+    return FindCommand("lldb");
 }
 
 std::string GetLLDBVersion(const std::string& lldbPath) {
     if (lldbPath.empty()) return "";
     
-#ifndef _WIN32
-    FILE* pipe = popen((lldbPath + " --version").c_str(), "r");
-    if (!pipe) return "";
-    
-    char buffer[256];
-    std::string result;
-    if (fgets(buffer, sizeof(buffer), pipe)) {
-        result = buffer;
-        while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-            result.pop_back();
-        }
-    }
-    pclose(pipe);
-    return result;
-#else
-    return "";
-#endif
+    // Started as the build tools are (RunProgram): no shell, which split a
+    // path with a space and read it in the ANSI code page on Windows
+    RunOptions options;
+    options.timeLimit = std::chrono::seconds(10);
+    const ProgramRun run = RunProgram({lldbPath, "--version"}, options);
+    std::string version = run.output.substr(0, run.output.find('\n'));   // "lldb version 18.1.3"
+    while (!version.empty() && version.back() == '\r') version.pop_back();
+    return version;
 }
 
 } // namespace CoderBox

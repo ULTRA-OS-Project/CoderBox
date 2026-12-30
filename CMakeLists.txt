@@ -202,6 +202,7 @@ set(CODERBOX_PROJECT_HEADERS
 # Build system sources
 set(CODERBOX_BUILD_SOURCES
     Build/UCBuildManager.cpp
+    Build/UCPipedProcess.cpp
     Build/UCBuildOutput.cpp
     Build/UCCMakeParser.cpp
 )
@@ -541,6 +542,31 @@ if(CODERBOX_BUILD_TESTS)
     target_link_libraries(CoderBoxToolchainTests PRIVATE CoderBoxBuildCore)
     add_test(NAME Toolchains COMMAND CoderBoxToolchainTests)
     set_tests_properties(Toolchains PROPERTIES TIMEOUT 1800)
+
+    # The programs CoderBox talks to while they run, all started through
+    # PipedProcess: gdb's process, and the launchers the app does not build
+    # yet (the LLDB plugin, the Debug Adapter Protocol client, the Google Test
+    # and Catch2 adapters) - compiled here so they keep compiling, and run
+    # against a stand-in for each program
+    add_library(CoderBoxLaunchers STATIC
+        Debug/GDB/UCGDBProcess.cpp
+        Debug/Breakpoints/UCLLDBPlugin.cpp
+        Debug/DAP/UCDAPClient.cpp
+        Debug/DAP/UCDAPTypes.cpp
+        Debug/Testing/UCTestTypes.cpp
+        Debug/Testing/UCGoogleTestAdapter.cpp
+        Debug/Testing/UCCatch2Adapter.cpp
+    )
+    target_link_libraries(CoderBoxLaunchers PUBLIC CoderBoxBuildCore)
+    if(WIN32)
+        target_link_libraries(CoderBoxLaunchers PUBLIC ws2_32)   # the DAP client's socket
+    endif()
+    add_executable(CoderBoxStandIn Tests/standin_program.cpp)
+    target_link_libraries(CoderBoxStandIn PRIVATE CoderBoxBuildCore)
+    add_executable(CoderBoxLauncherTests Tests/test_launchers.cpp)
+    target_link_libraries(CoderBoxLauncherTests PRIVATE CoderBoxLaunchers)
+    add_test(NAME Launchers COMMAND CoderBoxLauncherTests $<TARGET_FILE:CoderBoxStandIn>)
+    set_tests_properties(Launchers PROPERTIES TIMEOUT 600)
 endif()
 
 # ============================================================================

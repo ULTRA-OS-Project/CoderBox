@@ -11,15 +11,19 @@
 #include <chrono>
 
 #ifdef _WIN32
+// Winsock 2 before windows.h, which brings in the old winsock.h otherwise
+// (no inet_pton); linked with ws2_32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+// windows.h makes SendMessage the macro SendMessageA (user32's): the
+// member UCDAPClient::SendMessage is meant here
+#undef SendMessage
 #else
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#include <signal.h>
-#include <sys/wait.h>
-#include <fcntl.h>
 #endif
 
 namespace UltraCanvas {
@@ -35,100 +39,21 @@ UCDAPClient::~UCDAPClient() {
 bool UCDAPClient::ConnectStdio(const std::string& adapterPath, 
                                 const std::vector<std::string>& args) {
     state_ = DAPClientState::Connecting;
+    adapter_.ClosePipes();   // a connection before this one's
     
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = nullptr;
-    
-    HANDLE stdinReadPipe, stdinWritePipe;
-    HANDLE stdoutReadPipe, stdoutWritePipe;
-    
-    if (!CreatePipe(&stdinReadPipe, &stdinWritePipe, &sa, 0) ||
-        !CreatePipe(&stdoutReadPipe, &stdoutWritePipe, &sa, 0)) {
+    // Started as every program CoderBox talks to (PipedProcess): the command
+    // line as UTF-8 - CreateProcessW on Windows, where CreateProcessA read it
+    // in the ANSI code page and joined the arguments unquoted - with no
+    // console window there, and false when the adapter is not there (on
+    // POSIX the child exited 1 and this reported a connection). Its error
+    // output comes with its output, as it did.
+    std::vector<std::string> commandLine = {adapterPath};
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    if (!adapter_.Start(commandLine, {}, PipedProcess::ErrorOutput::WithOutput)) {
         state_ = DAPClientState::Error;
         return false;
     }
-    
-    SetHandleInformation(stdinWritePipe, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(stdoutReadPipe, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.hStdInput = stdinReadPipe;
-    si.hStdOutput = stdoutWritePipe;
-    si.hStdError = stdoutWritePipe;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    ZeroMemory(&pi, sizeof(pi));
-    
-    std::string cmdLine = adapterPath;
-    for (const auto& arg : args) {
-        cmdLine += " " + arg;
-    }
-    
-    if (!CreateProcessA(nullptr, const_cast<char*>(cmdLine.c_str()), 
-                        nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    CloseHandle(stdinReadPipe);
-    CloseHandle(stdoutWritePipe);
-    
-    processHandle_ = pi.hProcess;
-    stdinWrite_ = stdinWritePipe;
-    stdoutRead_ = stdoutReadPipe;
-    CloseHandle(pi.hThread);
-    
-#else
-    int stdinPipe[2], stdoutPipe[2];
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    processPid_ = fork();
-    if (processPid_ < 0) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    if (processPid_ == 0) {
-        // Child process
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stdoutPipe[1], STDERR_FILENO);
-        
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(adapterPath.c_str()));
-        for (const auto& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
-        
-        execvp(adapterPath.c_str(), argv.data());
-        _exit(1);
-    }
-    
-    // Parent process
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    
-    // Set non-blocking
-    fcntl(stdoutFd_, F_SETFL, O_NONBLOCK);
-#endif
+    usingStdio_ = true;
     
     state_ = DAPClientState::Connected;
     running_ = true;
@@ -140,7 +65,16 @@ bool UCDAPClient::ConnectStdio(const std::string& adapterPath,
 bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
     state_ = DAPClientState::Connecting;
     
+#ifdef _WIN32
+    WSADATA winsock;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+        state_ = DAPClientState::Error;
+        return false;
+    }
+    socket_ = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));   // INVALID_SOCKET: -1
+#else
     socket_ = socket(AF_INET, SOCK_STREAM, 0);
+#endif
     if (socket_ < 0) {
         state_ = DAPClientState::Error;
         return false;
@@ -155,6 +89,7 @@ bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
     if (connect(socket_, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
 #ifdef _WIN32
         closesocket(socket_);
+        WSACleanup();
 #else
         close(socket_);
 #endif
@@ -173,43 +108,30 @@ bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
 void UCDAPClient::Disconnect() {
     running_ = false;
     
-    if (readerThread_.joinable()) {
+    // A recv waiting in the reader ends when the socket is shut down; the
+    // pipe's reads look at running_ every tenth of a second
+    if (socket_ >= 0) {
+#ifdef _WIN32
+        shutdown(socket_, SD_BOTH);
+#else
+        shutdown(socket_, SHUT_RDWR);
+#endif
+    }
+    if (readerThread_.joinable() && readerThread_.get_id() != std::this_thread::get_id()) {
         readerThread_.join();
     }
     
-#ifdef _WIN32
-    if (stdinWrite_) {
-        CloseHandle(stdinWrite_);
-        stdinWrite_ = nullptr;
+    if (usingStdio_) {
+        adapter_.CloseInput();
+        adapter_.Stop();
+        adapter_.ClosePipes();
+        usingStdio_ = false;
     }
-    if (stdoutRead_) {
-        CloseHandle(stdoutRead_);
-        stdoutRead_ = nullptr;
-    }
-    if (processHandle_) {
-        TerminateProcess(processHandle_, 0);
-        CloseHandle(processHandle_);
-        processHandle_ = nullptr;
-    }
-#else
-    if (stdinFd_ >= 0) {
-        close(stdinFd_);
-        stdinFd_ = -1;
-    }
-    if (stdoutFd_ >= 0) {
-        close(stdoutFd_);
-        stdoutFd_ = -1;
-    }
-    if (processPid_ > 0) {
-        kill(processPid_, SIGTERM);
-        waitpid(processPid_, nullptr, 0);
-        processPid_ = -1;
-    }
-#endif
     
     if (socket_ >= 0) {
 #ifdef _WIN32
         closesocket(socket_);
+        WSACleanup();
 #else
         close(socket_);
 #endif
@@ -221,6 +143,19 @@ void UCDAPClient::Disconnect() {
     if (onDisconnected) {
         onDisconnected();
     }
+}
+
+int UCDAPClient::ReadSome(char* buffer, int size) {
+    if (socket_ >= 0) {
+        const int got = static_cast<int>(recv(socket_, buffer, size, 0));
+        return got > 0 ? got : -1;
+    }
+    if (!usingStdio_) return -1;
+    while (running_) {
+        const int got = adapter_.ReadOutput(buffer, size, 100);
+        if (got != 0) return got;
+    }
+    return -1;
 }
 
 void UCDAPClient::ReaderThread() {
@@ -289,27 +224,11 @@ bool UCDAPClient::ReadMessage(std::string& message) {
     
     while (true) {
         char c;
-        bool readOk = false;
-        
-        if (socket_ >= 0) {
-            readOk = recv(socket_, &c, 1, 0) == 1;
-        }
-#ifdef _WIN32
-        else if (stdoutRead_) {
-            DWORD bytesRead;
-            readOk = ReadFile(stdoutRead_, &c, 1, &bytesRead, nullptr) && bytesRead == 1;
-        }
-#else
-        else if (stdoutFd_ >= 0) {
-            readOk = read(stdoutFd_, &c, 1) == 1;
-        }
-#endif
-        
-        if (!readOk) return false;
+        if (ReadSome(&c, 1) != 1) return false;
         
         header += c;
         
-        if (header.length() >= 4 && header.substr(header.length() - 4) == "\r\n\r\n") {
+        if (header.length() >= 4 && header.compare(header.length() - 4, 4, "\r\n\r\n") == 0) {
             break;
         }
     }
@@ -330,24 +249,7 @@ bool UCDAPClient::ReadMessage(std::string& message) {
     int totalRead = 0;
     
     while (totalRead < contentLength) {
-        int bytesRead = 0;
-        
-        if (socket_ >= 0) {
-            bytesRead = recv(socket_, &message[totalRead], contentLength - totalRead, 0);
-        }
-#ifdef _WIN32
-        else if (stdoutRead_) {
-            DWORD br;
-            if (ReadFile(stdoutRead_, &message[totalRead], contentLength - totalRead, &br, nullptr)) {
-                bytesRead = br;
-            }
-        }
-#else
-        else if (stdoutFd_ >= 0) {
-            bytesRead = read(stdoutFd_, &message[totalRead], contentLength - totalRead);
-        }
-#endif
-        
+        const int bytesRead = ReadSome(&message[totalRead], contentLength - totalRead);
         if (bytesRead <= 0) return false;
         totalRead += bytesRead;
     }
@@ -364,18 +266,10 @@ void UCDAPClient::SendMessage(const std::string& json) {
     std::string message = header.str() + json;
     
     if (socket_ >= 0) {
-        send(socket_, message.c_str(), message.length(), 0);
+        send(socket_, message.c_str(), static_cast<int>(message.length()), 0);
+    } else if (usingStdio_) {
+        adapter_.Write(message);   // false once the adapter has gone: no SIGPIPE
     }
-#ifdef _WIN32
-    else if (stdinWrite_) {
-        DWORD written;
-        WriteFile(stdinWrite_, message.c_str(), message.length(), &written, nullptr);
-    }
-#else
-    else if (stdinFd_ >= 0) {
-        write(stdinFd_, message.c_str(), message.length());
-    }
-#endif
 }
 
 std::future<Response> UCDAPClient::SendRequest(const std::string& command, const JsonObject& args) {
