@@ -35,6 +35,7 @@
 #include <memory>
 #include <functional>
 #include <map>
+#include <thread>
 
 // IDE Component includes
 #include "Project/UCCoderBoxProject.h"
@@ -124,6 +125,12 @@ struct CoderBoxConfig {
     // 0 = Flat (all variables in one list),
     // 1 = Variable Groups (partition into Current Line / Block / Function).
     int debuggerVariablesGrouping = 0;  // default: Flat
+
+    // The debugger Debug starts: "auto" (LLDB on macOS, gdb elsewhere),
+    // "gdb", "lldb", or "adapter" - a Debug Adapter Protocol program, as
+    // debugAdapter says: its command line (lldb-dap, or "python -m debugpy.adapter")
+    std::string debugger = "auto";
+    std::string debugAdapter = "lldb-dap";
 
     // View menu: which parts of the window show.
     bool showProjectTree = true;
@@ -259,6 +266,17 @@ public:
      * @brief Detect all available compilers
      */
     void DetectCompilers();
+
+    /**
+     * @brief Build the built-in plugins and find their toolchains on a thread
+     * of their own; registry lookups wait until it has finished
+     */
+    void StartCompilerDetection();
+
+    /**
+     * @brief Wait for the background detection, if it is still running
+     */
+    void WaitForCompilerDetection();
     
     /**
      * @brief Print plugin status to console
@@ -444,10 +462,13 @@ private:
     
     bool InitializeBuildSystem();
     bool InitializeProjectSystem();
+
+    static std::vector<std::shared_ptr<IUCCompilerPlugin>> CreateBuiltInPlugins();
     
     // ===== STATE =====
     
     bool initialized = false;
+    std::thread compilerDetection;   // StartCompilerDetection's thread
     CoderBoxState currentState = CoderBoxState::Initializing;
     
     CoderBoxConfig config;

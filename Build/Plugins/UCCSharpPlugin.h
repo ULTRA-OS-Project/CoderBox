@@ -29,6 +29,7 @@ enum class DotNetType {
     DotNetCore,         // .NET Core (2.x, 3.x)
     DotNetFramework,    // .NET Framework (Windows only)
     Mono,               // Mono runtime (cross-platform)
+    Csc,                // csc on its own: Roslyn's (Visual Studio, Mono), or the .NET Framework's
     Unknown
 };
 
@@ -103,7 +104,8 @@ struct CSharpPluginConfig {
     // SDK/Runtime paths
     std::string dotnetPath;             // Path to dotnet CLI
     std::string cscPath;                // Path to csc.exe (Roslyn)
-    std::string monoPath;               // Path to mono/mcs
+    std::string monoPath;               // Path to the mono runtime
+    std::string mcsPath;                // Path to mcs, Mono's compiler (empty: "mcs" on the PATH)
     std::string msbuildPath;            // Path to MSBuild
     
     // Active implementation
@@ -350,6 +352,9 @@ public:
     bool IsAvailable() override;
     std::string GetCompilerPath() override;
     void SetCompilerPath(const std::string& path) override;
+    std::vector<std::pair<std::string, std::string>> GetCompilerKinds() const override;
+    std::string GetCompilerKind() const override { return activeTool; }
+    void SetCompilerKind(const std::string& kind) override { toolKind = kind; }
     std::string GetCompilerVersion() override;
     std::vector<std::string> GetSupportedExtensions() const override;
     bool CanCompile(const std::string& filePath) const override;
@@ -384,6 +389,9 @@ public:
         const std::vector<std::string>& sourceFiles,
         const BuildConfiguration& config
     ) override;
+    std::vector<std::string> GetRunCommand(const std::vector<std::string>& sourceFiles,
+                                           const BuildConfiguration& config,
+                                           const BuildResult& lastBuild) override;
     
     // ===== C#-SPECIFIC METHODS =====
     
@@ -632,9 +640,22 @@ private:
     std::string GetDotNetExecutable() const;
     std::string GetCscExecutable() const;
     std::string GetMonoExecutable() const;
+    std::string GetMcsExecutable() const;
+    std::string GetMonoRuntime() const;
     
     bool DetectDotNetSDK();
     bool DetectMono();
+    bool DetectCsc();
+    std::string toolKind;        // SetCompilerKind's: the kind the next SetCompilerPath names (empty: told by its name)
+    std::string preferredTool;   // the kind SetCompilerPath was given: looked for first
+    bool kindNamed = false;      // ... named, not guessed from the file's name: taken if it runs at all
+    std::string activeTool;      // "dotnet", "mono", "mcs" or "csc": the one builds use
+    bool legacyCsc = false;      // the .NET Framework's own csc, which knows C# 5 at most
+
+    // The .NET SDK builds projects: loose sources get one written for them
+    BuildResult BuildSourcesWithDotNet(const std::vector<std::string>& files, const BuildConfiguration& cfg);
+    // Reads a build's output into result's messages and counts, each place once
+    void CollectMessages(const std::string& out, const std::string& err, BuildResult& result);
     DotNetVersion ParseDotNetVersion(const std::string& versionStr);
     
     std::string TargetFrameworkToString(TargetFramework tf) const;
@@ -654,9 +675,7 @@ private:
     std::vector<std::string> installedRuntimes;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     bool installationDetected = false;
 };
@@ -671,6 +690,7 @@ inline std::string DotNetTypeToString(DotNetType type) {
         case DotNetType::DotNetCore:      return ".NET Core";
         case DotNetType::DotNetFramework: return ".NET Framework";
         case DotNetType::Mono:            return "Mono";
+        case DotNetType::Csc:             return "C# compiler (csc)";
         default: return "Unknown";
     }
 }

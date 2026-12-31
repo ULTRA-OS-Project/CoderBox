@@ -8,6 +8,11 @@
 namespace UltraCanvas {
 namespace CoderBox {
 
+namespace {
+// The Debugger dropdown's items, as the configuration stores them
+const char* const kDebuggers[4] = {"auto", "gdb", "lldb", "adapter"};
+}
+
 UCConfigDialog::UCConfigDialog() = default;
 
 const std::vector<std::string>& UCConfigDialog::FontFamilies() {
@@ -185,6 +190,20 @@ std::shared_ptr<UltraCanvasContainer> UCConfigDialog::BuildDebuggerPanel() {
     varGroupingDropdown_->AddItem("Variable Groups");  // index 1
     panel->AddChild(MakeRow("cfg-dbg-group", "Variables grouping", varGroupingDropdown_));
 
+    // Which debugger Debug starts. Items in the order of kDebuggers
+    debuggerDropdown_ = std::make_shared<UltraCanvasDropdown>("cfg-dbg-which", 0, 0, 220, 28);
+    debuggerDropdown_->AddItem("Automatic");
+    debuggerDropdown_->AddItem(gdbFound_ ? "GDB" : "GDB (not found)");
+    debuggerDropdown_->AddItem(lldbFound_ ? "LLDB" : "LLDB (not found)");
+    debuggerDropdown_->AddItem("Debug adapter");
+    panel->AddChild(MakeRow("cfg-dbg-which", "Debugger", debuggerDropdown_));
+
+    // A Debug Adapter Protocol program's command line: lldb-dap, or
+    // "python -m debugpy.adapter" for Python
+    debugAdapterInput_ = std::make_shared<UltraCanvasTextInput>("cfg-dbg-adapter", 0, 0, 220, 28);
+    debugAdapterInput_->SetPlaceholder("lldb-dap");
+    panel->AddChild(MakeRow("cfg-dbg-adapter", "Debug adapter", debugAdapterInput_));
+
 #ifndef CODERBOX_DEBUGGER_ENABLED
     auto note = CreateLabel("cfg-dbg-note", 0, 0, 400, 40,
         "(Debugger not built in this configuration; the setting is saved for future use.)");
@@ -237,6 +256,14 @@ void UCConfigDialog::ApplyValuesToWidgets() {
         // 1:1 with the stored ordinal (0=Flat, 1=Variable Groups).
         varGroupingDropdown_->SetSelectedIndex(pendingVarGrouping_ == 1 ? 1 : 0, false);
     }
+    if (debuggerDropdown_) {
+        int index = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (pendingDebugger_ == kDebuggers[i]) index = i;
+        }
+        debuggerDropdown_->SetSelectedIndex(index, false);
+    }
+    if (debugAdapterInput_) debugAdapterInput_->SetText(pendingDebugAdapter_);
 }
 
 float UCConfigDialog::GetEditorFontSize() const {
@@ -268,6 +295,26 @@ int UCConfigDialog::GetDebuggerVariablesGrouping() const {
     // Dropdown maps 1:1 to the stored ordinal (0=Flat, 1=Variable Groups).
     if (!varGroupingDropdown_) return pendingVarGrouping_;
     return varGroupingDropdown_->GetSelectedIndex() == 1 ? 1 : 0;
+}
+
+std::string UCConfigDialog::GetDebugger() const {
+    if (!debuggerDropdown_) return pendingDebugger_;
+    const int index = debuggerDropdown_->GetSelectedIndex();
+    return index >= 0 && index < 4 ? kDebuggers[index] : "auto";
+}
+
+std::string UCConfigDialog::GetDebugAdapter() const {
+    return debugAdapterInput_ ? debugAdapterInput_->GetText() : pendingDebugAdapter_;
+}
+
+void UCConfigDialog::SetDebugger(const std::string& debugger, bool gdbFound, bool lldbFound) {
+    pendingDebugger_ = debugger;
+    gdbFound_ = gdbFound;
+    lldbFound_ = lldbFound;
+}
+
+void UCConfigDialog::SetDebugAdapter(const std::string& commandLine) {
+    pendingDebugAdapter_ = commandLine;
 }
 
 void UCConfigDialog::SetEditorFontSize(float size) {

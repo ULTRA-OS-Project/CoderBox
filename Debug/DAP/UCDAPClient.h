@@ -6,6 +6,7 @@
 #pragma once
 
 #include "UCDAPTypes.h"
+#include "../../Build/UCProcess.h"
 #include <string>
 #include <vector>
 #include <map>
@@ -345,6 +346,10 @@ public:
     // EVENTS
     // =========================================================================
     
+    // Every event as it comes, its body as JSON text, before the callbacks
+    // below (which read a few of its fields). Called on the client's reader
+    // thread: a request sent from it is answered, but not while it waits
+    std::function<void(const std::string& event, const std::string& bodyJson)> onEvent;
     std::function<void()> onInitialized;
     std::function<void(DAPStopReason reason, int threadId, const std::string& text)> onStopped;
     std::function<void(int threadId, bool allThreadsContinued)> onContinued;
@@ -367,17 +372,28 @@ public:
 private:
     // Message handling
     void ReaderThread();
+    // Up to @p size bytes from the adapter (socket or pipe), waiting for some:
+    // -1 once the connection is closed or Disconnect has been asked for
+    int ReadSome(char* buffer, int size);
     void ProcessEvent(const Event& event);
     void ProcessResponse(const Response& response);
     
     std::future<Response> SendRequest(const std::string& command, const JsonObject& args = {});
+public:
+    // Any request, its arguments as JSON text ("" for none); the answer's
+    // raw holds the whole response. Unanswered when the adapter has gone:
+    // then success is false, its message says so
+    std::future<Response> SendJson(const std::string& command, const std::string& argumentsJson);
+private:
+    std::future<Response> Send(Request request, const std::string& argumentsJson);
+    void FailPendingRequests(const std::string& why);
     void SendMessage(const std::string& json);
     bool ReadMessage(std::string& message);
     
     // State
     std::atomic<DAPClientState> state_{DAPClientState::Disconnected};
     Capabilities capabilities_;
-    int nextSeq_ = 1;
+    std::atomic<int> nextSeq_{1};
     
     // Pending requests
     std::map<int, PendingRequest> pendingRequests_;
@@ -389,16 +405,10 @@ private:
     std::atomic<bool> running_{false};
     std::mutex sendMutex_;
     
-    // Process handles (for stdio transport)
-#ifdef _WIN32
-    void* processHandle_ = nullptr;
-    void* stdinWrite_ = nullptr;
-    void* stdoutRead_ = nullptr;
-#else
-    int processPid_ = -1;
-    int stdinFd_ = -1;
-    int stdoutFd_ = -1;
-#endif
+    // The adapter, for the stdio transport (PipedProcess: started as every
+    // program CoderBox talks to)
+    PipedProcess adapter_;
+    bool usingStdio_ = false;
     
     // Socket (for socket transport)
     int socket_ = -1;

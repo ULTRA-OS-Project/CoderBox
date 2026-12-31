@@ -251,6 +251,7 @@ void UCPythonPlugin::CompileAsync(
             CompilerMessageType::Error,
             "",
             0, 0,
+            "",   // code
             "Another Python process is already running"
         });
         if (onComplete) onComplete(result);
@@ -258,7 +259,7 @@ void UCPythonPlugin::CompileAsync(
     }
     
     buildInProgress = true;
-    cancelRequested = false;
+   
     
     buildThread = std::thread([this, sourceFiles, config, onComplete, onOutputLine, onProgress]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -270,6 +271,7 @@ void UCPythonPlugin::CompileAsync(
 BuildResult UCPythonPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     
     BuildResult result;
     result.success = false;
@@ -279,14 +281,31 @@ BuildResult UCPythonPlugin::CompileSync(
             CompilerMessageType::Error,
             "",
             0, 0,
+            "",   // code
             "No Python files specified"
         });
         result.errorCount = 1;
         return result;
     }
     
-    // Generate command line
-    auto commandLine = GenerateCommandLine(sourceFiles, config);
+    // Build checks every file's syntax without running the program (Run runs
+    // it): compile() reports each error as Python itself does, a File line
+    // and the error under it, which ParseOutputLine reads
+    static const char* kSyntaxCheck =
+        "import sys\n"
+        "ok = True\n"
+        "for f in sys.argv[1:]:\n"
+        "    try:\n"
+        "        with open(f, 'rb') as src:\n"
+        "            compile(src.read(), f, 'exec')\n"
+        "    except SyntaxError as e:\n"
+        "        ok = False\n"
+        "        print('  File \"%s\", line %d' % (e.filename, e.lineno or 0), file=sys.stderr)\n"
+        "        print('%s: %s' % (type(e).__name__, e.msg), file=sys.stderr)\n"
+        "sys.exit(0 if ok else 1)\n";
+    std::vector<std::string> commandLine = {GetPythonExecutable(), "-c", kSyntaxCheck};
+    for (const auto& file : sourceFiles) commandLine.push_back(file);
+    (void)config;
     
     std::string output, error;
     int exitCode;
@@ -295,15 +314,18 @@ BuildResult UCPythonPlugin::CompileSync(
     
     // Execute Python
     bool executed = ExecuteCommand(commandLine, output, error, exitCode);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!executed) {
         result.messages.push_back({
             CompilerMessageType::FatalError,
             "",
             0, 0,
+            "",   // code
             "Failed to execute Python interpreter"
         });
         result.errorCount = 1;
@@ -331,23 +353,13 @@ BuildResult UCPythonPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputPath = sourceFiles[0];  // Main script
+    result.outputFile = PickMainSource(sourceFiles, {"main.py", "__main__.py"});  // Main script
     
     return result;
 }
 
 void UCPythonPlugin::Cancel() {
-    cancelRequested = true;
-    
-    // Kill current process if running
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCPythonPlugin::IsBuildInProgress() const {
@@ -378,7 +390,7 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         
         // Parse file/line from traceback
         // Format: File "filename.py", line N, in <module>
-        std::regex fileLineRegex(R"(File "([^"]+)", line (\d+))");
+        static const std::regex fileLineRegex(R"re(File "([^"]+)", line (\d+))re");
         std::smatch match;
         if (std::regex_search(line, match, fileLineRegex)) {
             currentTracebackFile = match[1].str();
@@ -386,15 +398,15 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
         }
         
         // Check for error line (ErrorType: message)
-        std::regex errorRegex(R"(^(\w+Error|\w+Exception): (.+)$)");
+        static const std::regex errorRegex(R"(^(\w+Error|\w+Exception): (.+)$)");
         if (std::regex_search(line, match, errorRegex)) {
             inTraceback = false;
             
             msg.type = CompilerMessageType::Error;
-            msg.file = currentTracebackFile;
+            msg.filePath = currentTracebackFile;
             msg.line = currentTracebackLine;
             msg.message = match[1].str() + ": " + match[2].str();
-            msg.rawOutput = currentTraceback;
+            msg.rawLine = currentTraceback;
             
             currentTraceback.clear();
             currentTracebackFile.clear();
@@ -411,35 +423,45 @@ CompilerMessage UCPythonPlugin::ParseOutputLine(const std::string& line) {
     //     code
     //     ^
     // SyntaxError: message
-    std::regex syntaxErrorRegex(R"(^SyntaxError: (.+)$)");
+    // A syntax error comes with no "Traceback" line: its location is the
+    // File line before it, kept here for the error line that follows
     std::smatch match;
+    static const std::regex syntaxLocationRegex(R"re(^\s*File "([^"]+)", line (\d+))re");
+    if (std::regex_search(line, match, syntaxLocationRegex)) {
+        currentTracebackFile = match[1].str();
+        currentTracebackLine = std::stoi(match[2].str());
+        return msg;
+    }
+    static const std::regex syntaxErrorRegex(R"(^(SyntaxError|IndentationError|TabError): (.+)$)");
     if (std::regex_search(line, match, syntaxErrorRegex)) {
         msg.type = CompilerMessageType::Error;
-        msg.message = "SyntaxError: " + match[1].str();
-        msg.file = currentTracebackFile;
+        msg.message = match[1].str() + ": " + match[2].str();
+        msg.filePath = currentTracebackFile;
         msg.line = currentTracebackLine;
+        currentTracebackFile.clear();
+        currentTracebackLine = 0;
         return msg;
     }
     
     // Parse warning format
     // filename.py:N: WarningType: message
-    std::regex warningRegex(R"(^(.+):(\d+): (\w+Warning): (.+)$)");
+    static const std::regex warningRegex(R"(^(.+):(\d+): (\w+Warning): (.+)$)");
     if (std::regex_search(line, match, warningRegex)) {
         msg.type = CompilerMessageType::Warning;
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = match[3].str() + ": " + match[4].str();
         return msg;
     }
     
     // Parse DeprecationWarning etc from stderr
-    std::regex deprecationRegex(R"(^(.+):(\d+): (\w+): (.+)$)");
+    static const std::regex deprecationRegex(R"(^(.+):(\d+): (\w+): (.+)$)");
     if (std::regex_search(line, match, deprecationRegex)) {
         std::string warningType = match[3].str();
         if (warningType.find("Warning") != std::string::npos || 
             warningType.find("Deprecat") != std::string::npos) {
             msg.type = CompilerMessageType::Warning;
-            msg.file = match[1].str();
+            msg.filePath = match[1].str();
             msg.line = std::stoi(match[2].str());
             msg.message = warningType + ": " + match[4].str();
             return msg;
@@ -454,11 +476,11 @@ CompilerMessage UCPythonPlugin::ParsePylintMessage(const std::string& line) {
     msg.type = CompilerMessageType::Info;
     
     // Pylint format: filename.py:line:column: code: message
-    std::regex pylintRegex(R"(^(.+):(\d+):(\d+): ([CRWEF]\d+): (.+)$)");
+    static const std::regex pylintRegex(R"(^(.+):(\d+):(\d+): ([CRWEF]\d+): (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, pylintRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string code = match[4].str();
@@ -491,11 +513,11 @@ CompilerMessage UCPythonPlugin::ParseMypyMessage(const std::string& line) {
     
     // Mypy format: filename.py:line: error: message
     //              filename.py:line: note: message
-    std::regex mypyRegex(R"(^(.+):(\d+): (error|warning|note): (.+)$)");
+    static const std::regex mypyRegex(R"(^(.+):(\d+): (error|warning|note): (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, mypyRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         msg.message = match[4].str();
@@ -517,11 +539,11 @@ CompilerMessage UCPythonPlugin::ParseFlake8Message(const std::string& line) {
     msg.type = CompilerMessageType::Info;
     
     // Flake8 format: filename.py:line:column: code message
-    std::regex flake8Regex(R"(^(.+):(\d+):(\d+): ([A-Z]\d+) (.+)$)");
+    static const std::regex flake8Regex(R"(^(.+):(\d+):(\d+): ([A-Z]\d+) (.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, flake8Regex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string code = match[4].str();
@@ -574,6 +596,20 @@ std::vector<std::string> UCPythonPlugin::GenerateCommandLine(
         args.push_back(arg);
     }
     
+    return args;
+}
+
+// Run: the interpreter, unbuffered so the output panel shows each line as
+// it comes, with the main script (main.py, else the first) and its arguments
+std::vector<std::string> UCPythonPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& config,
+    const BuildResult& lastBuild) {
+    (void)lastBuild;
+    std::string script = PickMainSource(sourceFiles, {"main.py", "__main__.py"});
+    if (script.empty()) return {};
+    std::vector<std::string> args = {GetPythonExecutable(), "-u", script};
+    for (const auto& arg : config.extraArgs) args.push_back(arg);
     return args;
 }
 
@@ -944,7 +980,7 @@ PythonLintResult UCPythonPlugin::RunPylint(const std::vector<std::string>& files
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParsePylintMessage(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             switch (msg.type) {
@@ -961,7 +997,7 @@ PythonLintResult UCPythonPlugin::RunPylint(const std::vector<std::string>& files
         
         // Parse score
         if (line.find("Your code has been rated at") != std::string::npos) {
-            std::regex scoreRegex(R"(rated at (-?\d+\.?\d*)/10)");
+            static const std::regex scoreRegex(R"(rated at (-?\d+\.?\d*)/10)");
             std::smatch match;
             if (std::regex_search(line, match, scoreRegex)) {
                 result.score = std::stof(match[1].str());
@@ -1011,7 +1047,7 @@ PythonLintResult UCPythonPlugin::RunMypy(const std::vector<std::string>& files,
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParseMypyMessage(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error) {
@@ -1060,7 +1096,7 @@ PythonLintResult UCPythonPlugin::RunFlake8(const std::vector<std::string>& files
     
     while (std::getline(iss, line)) {
         CompilerMessage msg = ParseFlake8Message(line);
-        if (!msg.file.empty()) {
+        if (!msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error) {
@@ -1109,7 +1145,7 @@ PythonLintResult UCPythonPlugin::CheckBlackFormatting(const std::vector<std::str
     result.passed = (exitCode == 0);
     
     // Parse "would reformat" messages
-    std::regex reformatRegex(R"(would reformat (.+)$)");
+    static const std::regex reformatRegex(R"(would reformat (.+)$)");
     std::istringstream iss(error);
     std::string line;
     
@@ -1118,7 +1154,7 @@ PythonLintResult UCPythonPlugin::CheckBlackFormatting(const std::vector<std::str
         if (std::regex_search(line, match, reformatRegex)) {
             CompilerMessage msg;
             msg.type = CompilerMessageType::Warning;
-            msg.file = match[1].str();
+            msg.filePath = match[1].str();
             msg.message = "File would be reformatted by black";
             result.messages.push_back(msg);
             result.warningCount++;
@@ -1197,8 +1233,8 @@ PythonTestSummary UCPythonPlugin::RunPytest(const std::string& testPath,
     std::istringstream iss(output);
     std::string line;
     
-    std::regex testResultRegex(R"(^(.+)::(.+)::(.+) (PASSED|FAILED|ERROR|SKIPPED).*$)");
-    std::regex summaryRegex(R"((\d+) passed.*?(\d+) failed.*?(\d+) error)");
+    static const std::regex testResultRegex(R"(^(.+)::(.+)::(.+) (PASSED|FAILED|ERROR|SKIPPED).*$)");
+    static const std::regex summaryRegex(R"((\d+) passed.*?(\d+) failed.*?(\d+) error)");
     
     while (std::getline(iss, line)) {
         std::smatch match;
@@ -1272,7 +1308,7 @@ PythonTestSummary UCPythonPlugin::RunUnittest(const std::string& testPath,
     std::istringstream iss(combined);
     std::string line;
     
-    std::regex testResultRegex(R"(^(.+) \((.+)\) \.\.\. (ok|FAIL|ERROR|skipped)$)");
+    static const std::regex testResultRegex(R"(^(.+) \((.+)\) \.\.\. (ok|FAIL|ERROR|skipped)$)");
     
     while (std::getline(iss, line)) {
         std::smatch match;
@@ -1362,13 +1398,16 @@ bool UCPythonPlugin::StartDebugServer(const std::string& scriptPath, int port, b
     
     args.push_back(scriptPath);
     
-    // Start async
+    // Start async, with a stopper of its own: StopDebugServer ends it (it
+    // killed a process handle that was never set, and the server ran on)
+    if (debugThread.joinable()) debugThread.join();   // the last one has ended
     debugServerRunning = true;
+    debugStopper.Reset();
     
     debugThread = std::thread([this, args]() {
-        std::string output, error;
-        int exitCode;
-        ExecuteCommand(args, output, error, exitCode);
+        RunOptions options;
+        options.stopper = &debugStopper;
+        RunProgram(args, options);
         debugServerRunning = false;
     });
     
@@ -1377,16 +1416,8 @@ bool UCPythonPlugin::StartDebugServer(const std::string& scriptPath, int port, b
 
 void UCPythonPlugin::StopDebugServer() {
     if (!debugServerRunning) return;
-    
-    if (debugProcess) {
-#ifdef _WIN32
-        TerminateProcess(debugProcess, 0);
-#else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(debugProcess)), SIGTERM);
-#endif
-        debugProcess = nullptr;
-    }
-    
+    debugStopper.Stop();
+    if (debugThread.joinable()) debugThread.join();
     debugServerRunning = false;
 }
 
@@ -1427,7 +1458,7 @@ void UCPythonPlugin::StopREPL() {
 #ifdef _WIN32
         TerminateProcess(replProcess, 0);
 #else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(replProcess)), SIGTERM);
+        kill(static_cast<pid_t>(reinterpret_cast<intptr_t>(replProcess)), SIGTERM);
 #endif
         replProcess = nullptr;
     }
@@ -1443,146 +1474,9 @@ bool UCPythonPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                     std::string& output,
                                     std::string& error,
                                     int& exitCode) {
-    if (args.empty()) return false;
-    
-    // Build command string
-    std::stringstream cmdStream;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) cmdStream << " ";
-        
-        // Quote arguments with spaces
-        if (args[i].find(' ') != std::string::npos) {
-            cmdStream << "\"" << args[i] << "\"";
-        } else {
-            cmdStream << args[i];
-        }
-    }
-    
-    std::string command = cmdStream.str();
-    
-#ifdef _WIN32
-    // Windows implementation using CreateProcess
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE hStdOutRead, hStdOutWrite;
-    HANDLE hStdErrRead, hStdErrWrite;
-    
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &sa, 0);
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &sa, 0);
-    SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.hStdOutput = hStdOutWrite;
-    si.hStdError = hStdErrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    
-    PROCESS_INFORMATION pi = {};
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(command.c_str()), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-        return false;
-    }
-    
-    CloseHandle(hStdOutWrite);
-    CloseHandle(hStdErrWrite);
-    
-    currentProcess = pi.hProcess;
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(hStdOutRead, hStdErrRead,
-                      [&](const char* data, size_t size) { output.append(data, size); },
-                      [&](const char* data, size_t size) { error.append(data, size); });
-    
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    
-    DWORD dwExitCode;
-    GetExitCodeProcess(pi.hProcess, &dwExitCode);
-    exitCode = static_cast<int>(dwExitCode);
-    
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hStdOutRead);
-    CloseHandle(hStdErrRead);
-    
-    currentProcess = nullptr;
-    return true;
-    
-#else
-    // Unix implementation using fork/exec
-    int stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdoutPipe) == -1 || pipe(stderrPipe) == -1) {
-        return false;
-    }
-    
-    pid_t pid = fork();
-    
-    if (pid == -1) {
-        return false;
-    }
-    
-    if (pid == 0) {
-        // Child process
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        // Convert args to char**
-        std::vector<char*> cargs;
-        for (const auto& arg : args) {
-            cargs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        cargs.push_back(nullptr);
-        
-        execvp(cargs[0], cargs.data());
-        _exit(127);
-    }
-    
-    // Parent process
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
-    
-    close(stdoutPipe[0]);
-    close(stderrPipe[0]);
-    
-    int status;
-    waitpid(pid, &status, 0);
-    
-    if (WIFEXITED(status)) {
-        exitCode = WEXITSTATUS(status);
-    } else {
-        exitCode = -1;
-    }
-    
-    currentProcess = nullptr;
-    return true;
-#endif
+    RunOptions options;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 void UCPythonPlugin::SetConfig(const PythonPluginConfig& config) {

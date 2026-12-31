@@ -6,6 +6,8 @@
 
 #include "UCFreePascalPlugin.h"
 #include "../UCBuildManager.h"
+#include "../UCPathUtf8.h"
+#include <filesystem>
 #include <sstream>
 #include <algorithm>
 #include <cstdlib>
@@ -15,8 +17,6 @@
 // Platform-specific includes
 #ifdef _WIN32
     #include <windows.h>
-    #include <direct.h>
-    #define mkdir(path, mode) _mkdir(path)
 #else
     #include <unistd.h>
     #include <sys/stat.h>
@@ -151,7 +151,7 @@ std::string UCFreePascalPlugin::GetCompilerVersion() {
     );
     
     // Extract just the version number
-    std::regex versionRegex(R"((\d+\.\d+\.\d+))");
+    static const std::regex versionRegex(R"((\d+\.\d+\.\d+))");
     std::smatch match;
     if (std::regex_search(version, match, versionRegex)) {
         cachedVersion = match[1].str();
@@ -226,6 +226,50 @@ bool UCFreePascalPlugin::DetectInstallation() {
         }
     }
     
+#ifdef _WIN32
+    // Where the installers put it: a folder per version, then one per target
+    // - "C:\FPC\3.2.2\bin\i386-win32" (Free Pascal's),
+    // "C:\lazarus\fpc\3.2.2\bin\x86_64-win64" (Lazarus's),
+    // "C:\tools\freepascal\bin\i386-win32" (Chocolatey's). The newest version
+    // first, a 64-bit compiler before a 32-bit one.
+    {
+        namespace fs = std::filesystem;
+        std::vector<fs::path> binFolders;
+        auto targetsIn = [&binFolders](const fs::path& bin) {
+            std::error_code ec;
+            std::vector<fs::path> targets;
+            for (fs::directory_iterator it(bin, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code typeError;
+                if (it->is_directory(typeError)) targets.push_back(it->path());
+            }
+            std::sort(targets.begin(), targets.end(), [](const fs::path& a, const fs::path& b) {
+                const bool a64 = PathToUtf8(a.filename()).find("64") != std::string::npos;
+                const bool b64 = PathToUtf8(b.filename()).find("64") != std::string::npos;
+                return a64 != b64 ? a64 : a < b;
+            });
+            binFolders.insert(binFolders.end(), targets.begin(), targets.end());
+        };
+        for (const char* root : {"C:\\FPC", "C:\\lazarus\\fpc"}) {
+            std::error_code ec;
+            std::vector<fs::path> versions;
+            for (fs::directory_iterator it(fs::path(root), ec), end; !ec && it != end; it.increment(ec)) {
+                versions.push_back(it->path());
+            }
+            std::sort(versions.rbegin(), versions.rend());
+            for (const auto& version : versions) targetsIn(version / "bin");
+        }
+        targetsIn(fs::path("C:\\tools\\freepascal\\bin"));
+        for (const auto& folder : binFolders) {
+            std::error_code ec;
+            const fs::path fpc = folder / "fpc.exe";
+            if (fs::is_regular_file(fpc, ec)) {
+                pluginConfig.fpcPath = PathToUtf8(fpc);
+                return true;
+            }
+        }
+    }
+#endif
+
     // Try version-specific paths on Linux
 #ifndef _WIN32
     // Check /usr/lib/fpc/<version>/fpc
@@ -281,7 +325,6 @@ void UCFreePascalPlugin::CompileAsync(
     asyncOnProgress = onProgress;
     
     buildInProgress = true;
-    cancelRequested = false;
     
     buildThread = std::thread([this, sourceFiles, config]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -300,6 +343,7 @@ BuildResult UCFreePascalPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config
 ) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result;
     result.success = false;
     result.exitCode = -1;
@@ -360,7 +404,9 @@ BuildResult UCFreePascalPlugin::CompileSync(
             if (asyncOnOutputLine) {
                 asyncOnOutputLine(line);
             }
-        }
+        },
+        nullptr,          // error output: the same lines
+        runs.Stopper()    // Cancel ends it
     );
     
     auto endTime = std::chrono::steady_clock::now();
@@ -381,13 +427,7 @@ BuildResult UCFreePascalPlugin::CompileSync(
 // ============================================================================
 
 void UCFreePascalPlugin::Cancel() {
-    cancelRequested = true;
-    
-#ifndef _WIN32
-    if (currentProcessId > 0) {
-        kill(currentProcessId, SIGTERM);
-    }
-#endif
+    runs.Cancel();   // the build in progress, the compiler it runs included
 }
 
 bool UCFreePascalPlugin::IsBuildInProgress() const {
@@ -509,9 +549,11 @@ std::vector<std::string> UCFreePascalPlugin::BuildCompileArgs(
         args.push_back("-FU" + config.outputDirectory);  // Units output dir
     }
     
-    // Output filename
+    // Output filename: the one GetOutputPath() names, extension and all, so
+    // the file run is the file written - fpc took "-ohello" as it is, and
+    // on Windows the run looked for hello.exe
     if (!config.outputName.empty()) {
-        args.push_back("-o" + config.outputName);
+        args.push_back("-o" + PathToUtf8(PathFromUtf8(config.GetOutputPath()).filename()));
     }
     
     // Additional compiler flags
@@ -556,20 +598,22 @@ std::string UCFreePascalPlugin::GetSyntaxModeFlag() const {
     }
 }
 
+// "b": messages name the file with its full path ("C:\src\app\hello.pas(3,5)
+// Error: ..."), not its name alone, so the Errors tab finds it in any folder
 std::string UCFreePascalPlugin::GetVerbosityFlag() const {
     switch (pluginConfig.verbosity) {
         case FreePascalPluginConfig::Verbosity::Quiet:
             return "-v0";
         case FreePascalPluginConfig::Verbosity::Errors:
-            return "-ve";
+            return "-veb";
         case FreePascalPluginConfig::Verbosity::ErrorsWarnings:
-            return "-vew";
+            return "-vewb";
         case FreePascalPluginConfig::Verbosity::All:
-            return "-vewnh";
+            return "-vewnhb";
         case FreePascalPluginConfig::Verbosity::Debug:
-            return "-va";
+            return "-vab";
         default:
-            return "-vewnh";
+            return "-vewnhb";
     }
 }
 
@@ -594,41 +638,16 @@ int UCFreePascalPlugin::ExecuteCompiler(
     std::function<void(const std::string&)> outputCallback
 ) {
     std::string compilerExe = GetCompilerPath();
-    return ExecuteProcess(compilerExe, args, workDir, outputCallback);
+    return ExecuteProcess(compilerExe, args, workDir, outputCallback, nullptr, runs.Stopper());
 }
 
 bool UCFreePascalPlugin::EnsureDirectoryExists(const std::string& path) {
     if (path.empty()) return true;
-    
-#ifdef _WIN32
-    std::string currentPath;
-    for (char c : path) {
-        if (c == '/' || c == '\\') {
-            if (!currentPath.empty()) {
-                _mkdir(currentPath.c_str());
-            }
-        }
-        currentPath += c;
-    }
-    if (!currentPath.empty()) {
-        _mkdir(currentPath.c_str());
-    }
-    return true;
-#else
-    std::string currentPath;
-    for (char c : path) {
-        if (c == '/') {
-            if (!currentPath.empty()) {
-                mkdir(currentPath.c_str(), 0755);
-            }
-        }
-        currentPath += c;
-    }
-    if (!currentPath.empty()) {
-        mkdir(currentPath.c_str(), 0755);
-    }
-    return true;
-#endif
+    // Every folder of it, as UTF-8: _mkdir read the name in the Windows code
+    // page, so a project under "C:\\Users\\José" wrote to a folder of another name
+    std::error_code error;
+    std::filesystem::create_directories(PathFromUtf8(path), error);
+    return !error;
 }
 
 std::vector<std::pair<FreePascalPluginConfig::SyntaxMode, std::string>> 

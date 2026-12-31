@@ -4,6 +4,8 @@
 //   Editor   — Font Size (text input) + Font Family (dropdown)
 //   Debugger — Display variables (dropdown: Columns / Classic)
 //            + Variables grouping (dropdown: Flat / Variable Groups)
+//            + Debugger (Automatic / GDB / LLDB / Debug adapter) and the
+//              debug adapter's command line
 //
 // Built as a Custom UltraCanvasModalDialog whose content is added directly to the
 // dialog window (see UltraMailAccountWizard) — NOT via AddDialogElement, whose deep
@@ -48,12 +50,18 @@ public:
     std::string GetEditorFontFamily() const;           // selected dropdown text
     int         GetDebuggerVariablesDisplay() const;   // TreeDisplayMode ordinal: 0=Classic, 1=Columns
     int         GetDebuggerVariablesGrouping() const;  // 0=Flat, 1=Variable Groups
+    std::string GetDebugger() const;                   // "auto", "gdb", "lldb" or "adapter"
+    std::string GetDebugAdapter() const;               // the adapter's command line
 
     // ----- Seed values (call BEFORE Build(); they only store, never touch widgets) -----
     void SetEditorFontSize(float size);
     void SetEditorFontFamily(const std::string& family);
     void SetDebuggerVariablesDisplay(int mode);        // TreeDisplayMode ordinal: 0=Classic, 1=Columns
     void SetDebuggerVariablesGrouping(int mode);       // 0=Flat, 1=Variable Groups
+    // The debuggers to choose from: each with whether it was found ("GDB
+    // (not found)"), so a choice that cannot start is seen as such
+    void SetDebugger(const std::string& debugger, bool gdbFound, bool lldbFound);
+    void SetDebugAdapter(const std::string& commandLine);
 
 private:
     std::shared_ptr<UltraCanvasContainer> BuildTree();
@@ -73,6 +81,10 @@ private:
     std::string pendingFontFamily_  = "Monospace";
     int         pendingVarDisplay_  = 1;               // TreeDisplayMode ordinal (0=Classic, 1=Columns)
     int         pendingVarGrouping_ = 0;               // 0=Flat, 1=Variable Groups
+    std::string pendingDebugger_    = "auto";
+    std::string pendingDebugAdapter_;
+    bool        gdbFound_           = true;
+    bool        lldbFound_          = true;
 
     std::shared_ptr<UltraCanvasTreeView> tree_;
 
@@ -91,6 +103,8 @@ private:
     // config ordinal (Flat=0, Variable Groups=1).
     std::shared_ptr<UltraCanvasDropdown>  varDisplayDropdown_;
     std::shared_ptr<UltraCanvasDropdown>  varGroupingDropdown_;
+    std::shared_ptr<UltraCanvasDropdown>  debuggerDropdown_;   // Automatic / GDB / LLDB / Debug adapter
+    std::shared_ptr<UltraCanvasTextInput> debugAdapterInput_;
 
     // Window sizing.
     static constexpr int kW     = 660;

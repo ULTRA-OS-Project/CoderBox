@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCBreakpointManager.h"
+#include "../../Build/UCPathUtf8.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -499,7 +500,7 @@ UCBreakpoint* UCBreakpointManager::FindByDebuggerId(int debuggerId) {
 // ============================================================================
 
 bool UCBreakpointManager::SaveToFile(const std::string& filePath) const {
-    std::ofstream file(filePath);
+    std::ofstream file(PathFromUtf8(filePath));
     if (!file.is_open()) return false;
     
     file << ToJson();
@@ -507,7 +508,7 @@ bool UCBreakpointManager::SaveToFile(const std::string& filePath) const {
 }
 
 bool UCBreakpointManager::LoadFromFile(const std::string& filePath) {
-    std::ifstream file(filePath);
+    std::ifstream file(PathFromUtf8(filePath));
     if (!file.is_open()) return false;
     
     std::stringstream buffer;

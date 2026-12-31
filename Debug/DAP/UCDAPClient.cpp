@@ -5,21 +5,26 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCDAPClient.h"
+#include <nlohmann/json.hpp>
 #include <iostream>
 #include <sstream>
 #include <cstring>
 #include <chrono>
 
 #ifdef _WIN32
+// Winsock 2 before windows.h, which brings in the old winsock.h otherwise
+// (no inet_pton); linked with ws2_32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+// windows.h makes SendMessage the macro SendMessageA (user32's): the
+// member UCDAPClient::SendMessage is meant here
+#undef SendMessage
 #else
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#include <signal.h>
-#include <sys/wait.h>
-#include <fcntl.h>
 #endif
 
 namespace UltraCanvas {
@@ -35,100 +40,21 @@ UCDAPClient::~UCDAPClient() {
 bool UCDAPClient::ConnectStdio(const std::string& adapterPath, 
                                 const std::vector<std::string>& args) {
     state_ = DAPClientState::Connecting;
+    adapter_.ClosePipes();   // a connection before this one's
     
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = nullptr;
-    
-    HANDLE stdinReadPipe, stdinWritePipe;
-    HANDLE stdoutReadPipe, stdoutWritePipe;
-    
-    if (!CreatePipe(&stdinReadPipe, &stdinWritePipe, &sa, 0) ||
-        !CreatePipe(&stdoutReadPipe, &stdoutWritePipe, &sa, 0)) {
+    // Started as every program CoderBox talks to (PipedProcess): the command
+    // line as UTF-8 - CreateProcessW on Windows, where CreateProcessA read it
+    // in the ANSI code page and joined the arguments unquoted - with no
+    // console window there, and false when the adapter is not there (on
+    // POSIX the child exited 1 and this reported a connection). Its error
+    // output comes with its output, as it did.
+    std::vector<std::string> commandLine = {adapterPath};
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    if (!adapter_.Start(commandLine, {}, PipedProcess::ErrorOutput::WithOutput)) {
         state_ = DAPClientState::Error;
         return false;
     }
-    
-    SetHandleInformation(stdinWritePipe, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(stdoutReadPipe, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.hStdInput = stdinReadPipe;
-    si.hStdOutput = stdoutWritePipe;
-    si.hStdError = stdoutWritePipe;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    ZeroMemory(&pi, sizeof(pi));
-    
-    std::string cmdLine = adapterPath;
-    for (const auto& arg : args) {
-        cmdLine += " " + arg;
-    }
-    
-    if (!CreateProcessA(nullptr, const_cast<char*>(cmdLine.c_str()), 
-                        nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    CloseHandle(stdinReadPipe);
-    CloseHandle(stdoutWritePipe);
-    
-    processHandle_ = pi.hProcess;
-    stdinWrite_ = stdinWritePipe;
-    stdoutRead_ = stdoutReadPipe;
-    CloseHandle(pi.hThread);
-    
-#else
-    int stdinPipe[2], stdoutPipe[2];
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    processPid_ = fork();
-    if (processPid_ < 0) {
-        state_ = DAPClientState::Error;
-        return false;
-    }
-    
-    if (processPid_ == 0) {
-        // Child process
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stdoutPipe[1], STDERR_FILENO);
-        
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(adapterPath.c_str()));
-        for (const auto& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
-        
-        execvp(adapterPath.c_str(), argv.data());
-        _exit(1);
-    }
-    
-    // Parent process
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    
-    // Set non-blocking
-    fcntl(stdoutFd_, F_SETFL, O_NONBLOCK);
-#endif
+    usingStdio_ = true;
     
     state_ = DAPClientState::Connected;
     running_ = true;
@@ -140,7 +66,16 @@ bool UCDAPClient::ConnectStdio(const std::string& adapterPath,
 bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
     state_ = DAPClientState::Connecting;
     
+#ifdef _WIN32
+    WSADATA winsock;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+        state_ = DAPClientState::Error;
+        return false;
+    }
+    socket_ = static_cast<int>(socket(AF_INET, SOCK_STREAM, 0));   // INVALID_SOCKET: -1
+#else
     socket_ = socket(AF_INET, SOCK_STREAM, 0);
+#endif
     if (socket_ < 0) {
         state_ = DAPClientState::Error;
         return false;
@@ -155,6 +90,7 @@ bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
     if (connect(socket_, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
 #ifdef _WIN32
         closesocket(socket_);
+        WSACleanup();
 #else
         close(socket_);
 #endif
@@ -173,43 +109,30 @@ bool UCDAPClient::ConnectSocket(const std::string& host, int port) {
 void UCDAPClient::Disconnect() {
     running_ = false;
     
-    if (readerThread_.joinable()) {
+    // A recv waiting in the reader ends when the socket is shut down; the
+    // pipe's reads look at running_ every tenth of a second
+    if (socket_ >= 0) {
+#ifdef _WIN32
+        shutdown(socket_, SD_BOTH);
+#else
+        shutdown(socket_, SHUT_RDWR);
+#endif
+    }
+    if (readerThread_.joinable() && readerThread_.get_id() != std::this_thread::get_id()) {
         readerThread_.join();
     }
     
-#ifdef _WIN32
-    if (stdinWrite_) {
-        CloseHandle(stdinWrite_);
-        stdinWrite_ = nullptr;
+    if (usingStdio_) {
+        adapter_.CloseInput();
+        adapter_.Stop();
+        adapter_.ClosePipes();
+        usingStdio_ = false;
     }
-    if (stdoutRead_) {
-        CloseHandle(stdoutRead_);
-        stdoutRead_ = nullptr;
-    }
-    if (processHandle_) {
-        TerminateProcess(processHandle_, 0);
-        CloseHandle(processHandle_);
-        processHandle_ = nullptr;
-    }
-#else
-    if (stdinFd_ >= 0) {
-        close(stdinFd_);
-        stdinFd_ = -1;
-    }
-    if (stdoutFd_ >= 0) {
-        close(stdoutFd_);
-        stdoutFd_ = -1;
-    }
-    if (processPid_ > 0) {
-        kill(processPid_, SIGTERM);
-        waitpid(processPid_, nullptr, 0);
-        processPid_ = -1;
-    }
-#endif
     
     if (socket_ >= 0) {
 #ifdef _WIN32
         closesocket(socket_);
+        WSACleanup();
 #else
         close(socket_);
 #endif
@@ -223,6 +146,19 @@ void UCDAPClient::Disconnect() {
     }
 }
 
+int UCDAPClient::ReadSome(char* buffer, int size) {
+    if (socket_ >= 0) {
+        const int got = static_cast<int>(recv(socket_, buffer, size, 0));
+        return got > 0 ? got : -1;
+    }
+    if (!usingStdio_) return -1;
+    while (running_) {
+        const int got = adapter_.ReadOutput(buffer, size, 100);
+        if (got != 0) return got;
+    }
+    return -1;
+}
+
 void UCDAPClient::ReaderThread() {
     while (running_) {
         std::string message;
@@ -234,52 +170,51 @@ void UCDAPClient::ReaderThread() {
             break;
         }
         
-        // Parse message type
-        size_t typePos = message.find("\"type\":\"");
-        if (typePos == std::string::npos) continue;
-        
-        size_t typeStart = typePos + 8;
-        size_t typeEnd = message.find("\"", typeStart);
-        std::string msgType = message.substr(typeStart, typeEnd - typeStart);
-        
+        // One message, read whole: a field's name inside a string (an output
+        // event's text) is not the field
+        nlohmann::json json = nlohmann::json::parse(message, nullptr, false);
+        if (json.is_discarded() || !json.is_object()) continue;
+        const std::string msgType = json.value("type", "");
         if (msgType == "response") {
             Response response;
-            
-            // Parse seq
-            size_t seqPos = message.find("\"request_seq\":");
-            if (seqPos != std::string::npos) {
-                size_t start = seqPos + 14;
-                size_t end = message.find_first_of(",}", start);
-                response.request_seq = std::stoi(message.substr(start, end - start));
-            }
-            
-            // Parse success
-            response.success = message.find("\"success\":true") != std::string::npos;
-            
-            // Parse command
-            size_t cmdPos = message.find("\"command\":\"");
-            if (cmdPos != std::string::npos) {
-                size_t start = cmdPos + 11;
-                size_t end = message.find("\"", start);
-                response.command = message.substr(start, end - start);
-            }
-            
+            response.seq = json.value("seq", 0);
+            response.request_seq = json.value("request_seq", 0);
+            response.success = json.value("success", false);
+            response.command = json.value("command", "");
+            response.message = json.value("message", "");
+            response.raw = message;
             ProcessResponse(response);
-            
         } else if (msgType == "event") {
             Event event;
-            
-            // Parse event name
-            size_t eventPos = message.find("\"event\":\"");
-            if (eventPos != std::string::npos) {
-                size_t start = eventPos + 9;
-                size_t end = message.find("\"", start);
-                event.event = message.substr(start, end - start);
-            }
-            
+            event.seq = json.value("seq", 0);
+            event.event = json.value("event", "");
+            event.bodyJson = json.contains("body") ? json["body"].dump() : "{}";
             ProcessEvent(event);
+        } else if (msgType == "request" && json.value("command", "") == "runInTerminal") {
+            // Not offered (supportsRunInTerminalRequest false): said so
+            nlohmann::json answer = {{"seq", nextSeq_++},
+                                     {"type", "response"},
+                                     {"request_seq", json.value("seq", 0)},
+                                     {"success", false},
+                                     {"command", "runInTerminal"},
+                                     {"message", "not supported"}};
+            SendMessage(answer.dump());
         }
     }
+    FailPendingRequests("The debug adapter has ended");
+}
+
+void UCDAPClient::FailPendingRequests(const std::string& why) {
+    std::lock_guard<std::mutex> lock(requestMutex_);
+    for (auto& [seq, pending] : pendingRequests_) {
+        Response response;
+        response.request_seq = seq;
+        response.command = pending.command;
+        response.success = false;
+        response.message = why;
+        pending.promise.set_value(response);
+    }
+    pendingRequests_.clear();
 }
 
 bool UCDAPClient::ReadMessage(std::string& message) {
@@ -289,27 +224,11 @@ bool UCDAPClient::ReadMessage(std::string& message) {
     
     while (true) {
         char c;
-        bool readOk = false;
-        
-        if (socket_ >= 0) {
-            readOk = recv(socket_, &c, 1, 0) == 1;
-        }
-#ifdef _WIN32
-        else if (stdoutRead_) {
-            DWORD bytesRead;
-            readOk = ReadFile(stdoutRead_, &c, 1, &bytesRead, nullptr) && bytesRead == 1;
-        }
-#else
-        else if (stdoutFd_ >= 0) {
-            readOk = read(stdoutFd_, &c, 1) == 1;
-        }
-#endif
-        
-        if (!readOk) return false;
+        if (ReadSome(&c, 1) != 1) return false;
         
         header += c;
         
-        if (header.length() >= 4 && header.substr(header.length() - 4) == "\r\n\r\n") {
+        if (header.length() >= 4 && header.compare(header.length() - 4, 4, "\r\n\r\n") == 0) {
             break;
         }
     }
@@ -330,24 +249,7 @@ bool UCDAPClient::ReadMessage(std::string& message) {
     int totalRead = 0;
     
     while (totalRead < contentLength) {
-        int bytesRead = 0;
-        
-        if (socket_ >= 0) {
-            bytesRead = recv(socket_, &message[totalRead], contentLength - totalRead, 0);
-        }
-#ifdef _WIN32
-        else if (stdoutRead_) {
-            DWORD br;
-            if (ReadFile(stdoutRead_, &message[totalRead], contentLength - totalRead, &br, nullptr)) {
-                bytesRead = br;
-            }
-        }
-#else
-        else if (stdoutFd_ >= 0) {
-            bytesRead = read(stdoutFd_, &message[totalRead], contentLength - totalRead);
-        }
-#endif
-        
+        const int bytesRead = ReadSome(&message[totalRead], contentLength - totalRead);
         if (bytesRead <= 0) return false;
         totalRead += bytesRead;
     }
@@ -364,40 +266,55 @@ void UCDAPClient::SendMessage(const std::string& json) {
     std::string message = header.str() + json;
     
     if (socket_ >= 0) {
-        send(socket_, message.c_str(), message.length(), 0);
+        send(socket_, message.c_str(), static_cast<int>(message.length()), 0);
+    } else if (usingStdio_) {
+        adapter_.Write(message);   // false once the adapter has gone: no SIGPIPE
     }
-#ifdef _WIN32
-    else if (stdinWrite_) {
-        DWORD written;
-        WriteFile(stdinWrite_, message.c_str(), message.length(), &written, nullptr);
-    }
-#else
-    else if (stdinFd_ >= 0) {
-        write(stdinFd_, message.c_str(), message.length());
-    }
-#endif
 }
 
 std::future<Response> UCDAPClient::SendRequest(const std::string& command, const JsonObject& args) {
     Request request;
-    request.seq = nextSeq_++;
     request.command = command;
     request.arguments = args;
-    
+    return Send(request, "");
+}
+
+std::future<Response> UCDAPClient::SendJson(const std::string& command, const std::string& argumentsJson) {
+    Request request;
+    request.command = command;
+    return Send(request, argumentsJson);
+}
+
+std::future<Response> UCDAPClient::Send(Request request, const std::string& argumentsJson) {
     PendingRequest pending;
-    pending.seq = request.seq;
-    pending.command = command;
+    pending.command = request.command;
     pending.timestamp = std::chrono::steady_clock::now();
-    
     std::future<Response> future = pending.promise.get_future();
-    
+    std::string message;
     {
         std::lock_guard<std::mutex> lock(requestMutex_);
+        request.seq = nextSeq_++;
+        pending.seq = request.seq;
+        if (argumentsJson.empty()) {
+            message = request.ToJson();
+        } else {
+            nlohmann::json json = {{"seq", request.seq}, {"type", "request"}, {"command", request.command}};
+            json["arguments"] = nlohmann::json::parse(argumentsJson, nullptr, false);
+            if (json["arguments"].is_discarded()) json["arguments"] = nlohmann::json::object();
+            message = json.dump();
+        }
+        if (!running_) {
+            Response response;
+            response.request_seq = request.seq;
+            response.command = request.command;
+            response.success = false;
+            response.message = "Not connected to a debug adapter";
+            pending.promise.set_value(response);
+            return future;
+        }
         pendingRequests_[request.seq] = std::move(pending);
     }
-    
-    SendMessage(request.ToJson());
-    
+    SendMessage(message);
     return future;
 }
 
@@ -412,49 +329,68 @@ void UCDAPClient::ProcessResponse(const Response& response) {
 }
 
 void UCDAPClient::ProcessEvent(const Event& event) {
+    if (onEvent) onEvent(event.event, event.bodyJson);
+    nlohmann::json body = nlohmann::json::parse(event.bodyJson, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) body = nlohmann::json::object();
     if (event.event == "initialized") {
         state_ = DAPClientState::Ready;
         if (onInitialized) onInitialized();
-    }
-    else if (event.event == "stopped") {
+    } else if (event.event == "stopped") {
         if (onStopped) {
-            DAPStopReason reason = DAPStopReason::Pause;
-            int threadId = 1;
-            onStopped(reason, threadId, "");
+            static const std::map<std::string, DAPStopReason> reasons = {
+                {"step", DAPStopReason::Step},
+                {"breakpoint", DAPStopReason::Breakpoint},
+                {"exception", DAPStopReason::Exception},
+                {"pause", DAPStopReason::Pause},
+                {"entry", DAPStopReason::Entry},
+                {"goto", DAPStopReason::Goto},
+                {"function breakpoint", DAPStopReason::FunctionBreakpoint},
+                {"data breakpoint", DAPStopReason::DataBreakpoint},
+                {"instruction breakpoint", DAPStopReason::InstructionBreakpoint},
+            };
+            const auto it = reasons.find(body.value("reason", ""));
+            onStopped(it == reasons.end() ? DAPStopReason::Pause : it->second, body.value("threadId", 0),
+                      body.value("text", body.value("description", "")));
         }
-    }
-    else if (event.event == "continued") {
-        if (onContinued) onContinued(1, true);
-    }
-    else if (event.event == "exited") {
-        if (onExited) onExited(0);
-    }
-    else if (event.event == "terminated") {
-        if (onTerminated) onTerminated(false);
-    }
-    else if (event.event == "thread") {
-        if (onThread) onThread("started", 1);
-    }
-    else if (event.event == "output") {
+    } else if (event.event == "continued") {
+        if (onContinued) onContinued(body.value("threadId", 0), body.value("allThreadsContinued", true));
+    } else if (event.event == "exited") {
+        if (onExited) onExited(body.value("exitCode", 0));
+    } else if (event.event == "terminated") {
+        if (onTerminated) onTerminated(body.contains("restart"));
+    } else if (event.event == "thread") {
+        if (onThread) onThread(body.value("reason", ""), body.value("threadId", 0));
+    } else if (event.event == "output") {
         if (onOutput) {
+            const std::string category = body.value("category", "console");
+            const OutputCategory kind = category == "stdout"      ? OutputCategory::Stdout
+                                      : category == "stderr"      ? OutputCategory::Stderr
+                                      : category == "important"   ? OutputCategory::Important
+                                      : category == "telemetry"   ? OutputCategory::Telemetry
+                                                                  : OutputCategory::Console;
             Source src;
-            onOutput("", OutputCategory::Console, src, 0);
+            if (body.contains("source") && body["source"].is_object()) src.path = body["source"].value("path", "");
+            onOutput(body.value("output", ""), kind, src, body.value("line", 0));
         }
-    }
-    else if (event.event == "breakpoint") {
+    } else if (event.event == "breakpoint") {
         if (onBreakpoint) {
             Breakpoint bp;
-            onBreakpoint("changed", bp);
+            if (body.contains("breakpoint") && body["breakpoint"].is_object()) {
+                const auto& b = body["breakpoint"];
+                bp.id = b.value("id", 0);
+                bp.verified = b.value("verified", false);
+                bp.message = b.value("message", "");
+                bp.line = b.value("line", 0);
+            }
+            onBreakpoint(body.value("reason", "changed"), bp);
         }
-    }
-    else if (event.event == "module") {
+    } else if (event.event == "module") {
         if (onModule) {
             Module mod;
-            onModule("new", mod);
+            onModule(body.value("reason", "new"), mod);
         }
-    }
-    else if (event.event == "process") {
-        if (onProcess) onProcess("", 0);
+    } else if (event.event == "process") {
+        if (onProcess) onProcess(body.value("name", ""), body.value("systemProcessId", 0));
     }
 }
 

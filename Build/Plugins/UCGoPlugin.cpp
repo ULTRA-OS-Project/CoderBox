@@ -3,6 +3,7 @@
 // Version: 1.0.0
 
 #include "UCGoPlugin.h"
+#include "../UCPathUtf8.h"
 #include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
@@ -56,7 +57,7 @@ UCGoPlugin::~UCGoPlugin() { Cancel(); if (buildThread.joinable()) buildThread.jo
 
 std::string UCGoPlugin::GetPluginName() const { return "Go Compiler Plugin"; }
 std::string UCGoPlugin::GetPluginVersion() const { return "1.0.0"; }
-CompilerType UCGoPlugin::GetCompilerType() const { return CompilerType::Custom; }
+CompilerType UCGoPlugin::GetCompilerType() const { return CompilerType::Go; }
 std::string UCGoPlugin::GetCompilerName() const { return "go " + detectedVersion; }
 
 // ============================================================================
@@ -95,7 +96,7 @@ bool UCGoPlugin::DetectInstallation() {
             pluginConfig.goBin = path;
             
             // Parse version: "go version go1.21.0 linux/amd64"
-            std::regex verRe(R"(go(\d+\.\d+\.?\d*))"); std::smatch m;
+            static const std::regex verRe(R"(go(\d+\.\d+\.?\d*))"); std::smatch m;
             if (std::regex_search(out, m, verRe)) detectedVersion = m[1];
             
             // Get GOROOT and GOPATH
@@ -126,18 +127,20 @@ void UCGoPlugin::CompileAsync(const std::vector<std::string>& files, const Build
     std::function<void(const BuildResult&)> onComplete, std::function<void(const std::string&)>, std::function<void(float)>) {
     if (buildInProgress) {
         BuildResult r; r.success = false; r.errorCount = 1;
-        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
-        if (onComplete) onComplete(r); return;
+        r.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
+        if (onComplete) onComplete(r);
+        return;
     }
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, files, cfg, onComplete]() {
         BuildResult r = CompileSync(files, cfg); buildInProgress = false; if (onComplete) onComplete(r);
     });
 }
 
 BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const BuildConfiguration& cfg) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     BuildResult result; result.success = false;
-    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files"}); result.errorCount = 1; return result; }
+    if (files.empty()) { result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"}); result.errorCount = 1; return result; }
     
     auto cmd = GenerateCommandLine(files, cfg);
     std::string out, err; int code;
@@ -145,9 +148,11 @@ BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const
     
     auto t1 = std::chrono::steady_clock::now();
     bool ok = ExecuteCommand(cmd, out, err, code, "", env);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = out + (!out.empty() && !err.empty() && out.back() != '\n' ? "\n" : "") + err;   // shown in the Build tab
+    result.exitCode = code;
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
-    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to execute go"}); result.errorCount = 1; return result; }
+    if (!ok) { result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to execute go"}); result.errorCount = 1; return result; }
     
     std::string combined = out + "\n" + err;
     std::istringstream iss(combined); std::string line;
@@ -161,19 +166,12 @@ BuildResult UCGoPlugin::CompileSync(const std::vector<std::string>& files, const
         }
     }
     result.success = (code == 0);
+    if (result.success) result.outputFile = cfg.outputName.empty() ? pluginConfig.outputPath : cfg.GetOutputPath();   // the program Run starts
     return result;
 }
 
 void UCGoPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCGoPlugin::IsBuildInProgress() const { return buildInProgress; }
@@ -185,18 +183,19 @@ bool UCGoPlugin::IsBuildInProgress() const { return buildInProgress; }
 CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     CompilerMessage msg; msg.type = CompilerMessageType::Info; msg.line = 0; msg.column = 0;
     
-    // Go error format: file.go:10:5: error message
-    std::regex errRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
+    // Go error format: file.go:10:5: error message. On Windows the path may
+    // start with a drive ("C:\src\main.go:10:5: ...")
+    static const std::regex errRe(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):(\d+):\s*(.+)$)"); std::smatch m;
     if (std::regex_search(line, m, errRe)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Error;
         return msg;
     }
     
     // Without column: file.go:10: error message
-    std::regex errRe2(R"(^([^:]+\.go):(\d+):\s*(.+)$)");
+    static const std::regex errRe2(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):\s*(.+)$)");
     if (std::regex_search(line, m, errRe2)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]);
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]);
         msg.message = m[3]; msg.type = CompilerMessageType::Error;
         return msg;
     }
@@ -208,9 +207,9 @@ CompilerMessage UCGoPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // go vet output
-    std::regex vetRe(R"(^([^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
+    static const std::regex vetRe(R"(^((?:[A-Za-z]:)?[^:]+\.go):(\d+):(\d+):\s*(.*)\s*$)");
     if (std::regex_search(line, m, vetRe)) {
-        msg.file = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
+        msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.column = std::stoi(m[3]);
         msg.message = m[4]; msg.type = CompilerMessageType::Warning;
         return msg;
     }
@@ -238,7 +237,7 @@ std::vector<std::string> UCGoPlugin::GenerateCommandLine(const std::vector<std::
     }
     
     // Output
-    std::string outPath = cfg.outputPath.empty() ? pluginConfig.outputPath : cfg.outputPath;
+    std::string outPath = cfg.outputName.empty() ? pluginConfig.outputPath : cfg.GetOutputPath();
     if (!outPath.empty()) { args.push_back("-o"); args.push_back(outPath); }
     
     // Race detector
@@ -330,8 +329,8 @@ std::string UCGoPlugin::BuildModeToString(GoBuildMode mode) const {
     }
 }
 
-std::string UCGoPlugin::GoOSToString(GoOS os) const { return UltraCanvas::IDE::GoOSToString(os); }
-std::string UCGoPlugin::GoArchToString(GoArch arch) const { return UltraCanvas::IDE::GoArchToString(arch); }
+std::string UCGoPlugin::GoOSToString(GoOS os) const { return UltraCanvas::CoderBox::GoOSToString(os); }
+std::string UCGoPlugin::GoArchToString(GoArch arch) const { return UltraCanvas::CoderBox::GoArchToString(arch); }
 
 // ============================================================================
 // GO BUILD COMMANDS
@@ -349,7 +348,7 @@ BuildResult UCGoPlugin::Build(const std::string& pkg, std::function<void(const s
     auto env = GetBuildEnv();
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, "", env);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     if (onBuildOutput) { if (!out.empty()) onBuildOutput(out); if (!err.empty()) onBuildOutput(err); }
@@ -386,7 +385,7 @@ BuildResult UCGoPlugin::Run(const std::string& pkg, const std::vector<std::strin
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, "", GetBuildEnv());
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     result.success = (code == 0);
@@ -475,18 +474,18 @@ bool UCGoPlugin::GetUpdate(const std::string& pkg, std::function<void(const std:
 
 GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
     GoModuleInfo info;
-    std::ifstream f(goModPath); if (!f) return info;
+    std::ifstream f(PathFromUtf8(goModPath)); if (!f) return info;
     
     std::string line;
     bool inRequire = false;
     
     while (std::getline(f, line)) {
         // Module path
-        std::regex modRe(R"(^module\s+(\S+))"); std::smatch m;
+        static const std::regex modRe(R"(^module\s+(\S+))"); std::smatch m;
         if (std::regex_search(line, m, modRe)) { info.modulePath = m[1]; continue; }
         
         // Go version
-        std::regex goRe(R"(^go\s+(\S+))");
+        static const std::regex goRe(R"(^go\s+(\S+))");
         if (std::regex_search(line, m, goRe)) { info.goVersion = m[1]; continue; }
         
         // Require block
@@ -494,7 +493,7 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
         if (line.find(")") != std::string::npos && inRequire) { inRequire = false; continue; }
         
         // Single require or inside block
-        std::regex reqRe(R"(^\s*(?:require\s+)?(\S+)\s+(\S+))");
+        static const std::regex reqRe(R"(^\s*(?:require\s+)?(\S+)\s+(\S+))");
         if (std::regex_search(line, m, reqRe)) {
             if (inRequire || line.find("require") != std::string::npos) {
                 info.require.push_back({m[1], m[2]});
@@ -502,7 +501,7 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
         }
         
         // Replace
-        std::regex replRe(R"(^replace\s+(.+)$)");
+        static const std::regex replRe(R"(^replace\s+(.+)$)");
         if (std::regex_search(line, m, replRe)) info.replace.push_back(m[1]);
     }
     return info;
@@ -511,7 +510,8 @@ GoModuleInfo UCGoPlugin::ParseGoMod(const std::string& goModPath) {
 std::vector<GoDependencyInfo> UCGoPlugin::ListDependencies(bool direct) {
     std::vector<GoDependencyInfo> deps;
     std::vector<std::string> args = {GetGoExecutable(), "list", "-m"};
-    if (!direct) args.push_back("-m"); args.push_back("all");
+    if (!direct) args.push_back("-m");
+    args.push_back("all");
     
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
@@ -534,7 +534,7 @@ std::vector<GoDependencyInfo> UCGoPlugin::CheckUpdates() {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code, "", GetBuildEnv()) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex updateRe(R"((\S+)\s+(\S+)\s+\[(\S+)\])");
+        static const std::regex updateRe(R"((\S+)\s+(\S+)\s+\[(\S+)\])");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, updateRe)) {
@@ -566,7 +566,7 @@ BuildResult UCGoPlugin::Test(const std::string& pkg, std::function<void(const st
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, "", GetBuildEnv());
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     
@@ -574,7 +574,7 @@ BuildResult UCGoPlugin::Test(const std::string& pkg, std::function<void(const st
     auto tests = ParseTestResults(out + err);
     for (const auto& t : tests) {
         if (!t.passed) {
-            result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "FAIL: " + t.name});
+            result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "FAIL: " + t.name});
             result.errorCount++;
         }
         if (onTestComplete) onTestComplete(t);
@@ -601,7 +601,7 @@ BuildResult UCGoPlugin::Benchmark(const std::string& benchPattern, const std::st
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     
@@ -629,9 +629,9 @@ std::vector<GoTestResult> UCGoPlugin::ParseTestResults(const std::string& output
     std::vector<GoTestResult> results;
     std::istringstream iss(output); std::string line;
     
-    std::regex passRe(R"(^---\s+PASS:\s+(\S+)\s+\((\d+\.?\d*)s\))");
-    std::regex failRe(R"(^---\s+FAIL:\s+(\S+)\s+\((\d+\.?\d*)s\))");
-    std::regex skipRe(R"(^---\s+SKIP:\s+(\S+))");
+    static const std::regex passRe(R"(^---\s+PASS:\s+(\S+)\s+\((\d+\.?\d*)s\))");
+    static const std::regex failRe(R"(^---\s+FAIL:\s+(\S+)\s+\((\d+\.?\d*)s\))");
+    static const std::regex skipRe(R"(^---\s+SKIP:\s+(\S+))");
     
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -650,7 +650,7 @@ std::vector<GoBenchmarkResult> UCGoPlugin::ParseBenchmarkResults(const std::stri
     std::vector<GoBenchmarkResult> results;
     std::istringstream iss(output); std::string line;
     
-    std::regex benchRe(R"(^(Benchmark\S+)\s+(\d+)\s+(\d+\.?\d*)\s+ns/op)");
+    static const std::regex benchRe(R"(^(Benchmark\S+)\s+(\d+)\s+(\d+\.?\d*)\s+ns/op)");
     
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -666,7 +666,7 @@ std::vector<GoBenchmarkResult> UCGoPlugin::ParseBenchmarkResults(const std::stri
 GoCoverageInfo UCGoPlugin::ParseCoverage(const std::string& coverProfile) {
     GoCoverageInfo info;
     // Parse coverage profile file
-    std::ifstream f(coverProfile); if (!f) return info;
+    std::ifstream f(PathFromUtf8(coverProfile)); if (!f) return info;
     // Implementation would parse coverage.out format
     return info;
 }
@@ -762,9 +762,9 @@ std::vector<GoPackageInfo> UCGoPlugin::ListPackages(const std::string& pattern) 
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         // Parse JSON output - simplified
-        std::regex nameRe(R"("Name":\s*"([^"]+)")");
-        std::regex importRe(R"("ImportPath":\s*"([^"]+)")");
-        std::regex dirRe(R"("Dir":\s*"([^"]+)")");
+        static const std::regex nameRe(R"re("Name":\s*"([^"]+)")re");
+        static const std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
+        static const std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
         
         std::smatch m;
         std::string::const_iterator searchStart(out.cbegin());
@@ -784,11 +784,11 @@ GoPackageInfo UCGoPlugin::GetPackageInfo(const std::string& pkg) {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         // Simple JSON parsing
-        std::regex nameRe(R"("Name":\s*"([^"]+)")"); std::smatch m;
+        static const std::regex nameRe(R"re("Name":\s*"([^"]+)")re"); std::smatch m;
         if (std::regex_search(out, m, nameRe)) info.name = m[1];
-        std::regex importRe(R"("ImportPath":\s*"([^"]+)")");
+        static const std::regex importRe(R"re("ImportPath":\s*"([^"]+)")re");
         if (std::regex_search(out, m, importRe)) info.importPath = m[1];
-        std::regex dirRe(R"("Dir":\s*"([^"]+)")");
+        static const std::regex dirRe(R"re("Dir":\s*"([^"]+)")re");
         if (std::regex_search(out, m, dirRe)) info.dir = m[1];
     }
     return info;
@@ -815,10 +815,10 @@ std::vector<std::string> UCGoPlugin::ListImports(const std::string& pkg) {
 
 std::vector<GoFunctionInfo> UCGoPlugin::ParseFunctions(const std::string& file) {
     std::vector<GoFunctionInfo> funcs;
-    std::ifstream f(file); if (!f) return funcs;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return funcs;
     
     std::string line; int lineNum = 0;
-    std::regex funcRe(R"(^func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*\(([^)]*)\)(?:\s*\(([^)]*)\)|\s+(\w+))?)");
+    static const std::regex funcRe(R"(^func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*\(([^)]*)\)(?:\s*\(([^)]*)\)|\s+(\w+))?)");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -852,10 +852,10 @@ std::vector<GoFunctionInfo> UCGoPlugin::ParseFunctions(const std::string& file) 
 
 std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
     std::vector<GoTypeInfo> types;
-    std::ifstream f(file); if (!f) return types;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return types;
     
     std::string line; int lineNum = 0;
-    std::regex typeRe(R"(^type\s+(\w+)\s+(struct|interface|\w+))");
+    static const std::regex typeRe(R"(^type\s+(\w+)\s+(struct|interface|\w+))");
     
     while (std::getline(f, line)) {
         lineNum++;
@@ -871,9 +871,9 @@ std::vector<GoTypeInfo> UCGoPlugin::ParseTypes(const std::string& file) {
 }
 
 std::string UCGoPlugin::GetPackageName(const std::string& file) {
-    std::ifstream f(file); if (!f) return "";
+    std::ifstream f(PathFromUtf8(file)); if (!f) return "";
     std::string line;
-    std::regex pkgRe(R"(^package\s+(\w+))");
+    static const std::regex pkgRe(R"(^package\s+(\w+))");
     while (std::getline(f, line)) {
         std::smatch m;
         if (std::regex_search(line, m, pkgRe)) return m[1];
@@ -883,12 +883,12 @@ std::string UCGoPlugin::GetPackageName(const std::string& file) {
 
 std::vector<std::string> UCGoPlugin::GetFileImports(const std::string& file) {
     std::vector<std::string> imports;
-    std::ifstream f(file); if (!f) return imports;
+    std::ifstream f(PathFromUtf8(file)); if (!f) return imports;
     
     std::string line;
     bool inImport = false;
-    std::regex importRe(R"(^\s*"([^"]+)")");
-    std::regex singleImportRe(R"(^import\s+"([^"]+)")");
+    static const std::regex importRe(R"re(^\s*"([^"]+)")re");
+    static const std::regex singleImportRe(R"re(^import\s+"([^"]+)")re");
     
     while (std::getline(f, line)) {
         if (line.find("import (") != std::string::npos) { inImport = true; continue; }
@@ -938,7 +938,7 @@ std::map<std::string, std::string> UCGoPlugin::GetEnv() {
     std::string out, err; int code;
     if (ExecuteCommand(args, out, err, code) && code == 0) {
         std::istringstream iss(out); std::string line;
-        std::regex envRe(R"((\w+)="?([^"]*)"?)");
+        static const std::regex envRe(R"re((\w+)="?([^"]*)"?)re");
         while (std::getline(iss, line)) {
             std::smatch m;
             if (std::regex_search(line, m, envRe)) env[m[1]] = m[2];
@@ -975,7 +975,7 @@ BuildResult UCGoPlugin::BuildForTarget(const std::string& pkg, GoOS targetOS, Go
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, "", env);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     if (onOutput) { if (!out.empty()) onOutput(out); if (!err.empty()) onOutput(err); }
     result.success = (code == 0);
@@ -1006,59 +1006,16 @@ void UCGoPlugin::SetConfig(const GoPluginConfig& cfg) {
 
 bool UCGoPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& output, std::string& error,
     int& exitCode, const std::string& cwd, const std::vector<std::string>& env) {
-    if (args.empty()) return false;
-    
-    std::stringstream ss; for (size_t i = 0; i < args.size(); ++i) { if (i > 0) ss << " "; if (args[i].find(' ') != std::string::npos) ss << "\"" << args[i] << "\""; else ss << args[i]; }
-    std::string cmd = ss.str();
-    
-#ifdef _WIN32
-    // Set environment variables
-    for (const auto& e : env) {
-        size_t eq = e.find('=');
-        if (eq != std::string::npos) _putenv(e.c_str());
+    RunOptions options;
+    options.workDir = cwd;
+    options.stopper = runs.Stopper();
+    // GOOS=..., GOARCH=...: the program's, not CoderBox's (_putenv set them
+    // for CoderBox and every program it started after, on Windows)
+    for (const auto& entry : env) {
+        const size_t eq = entry.find('=');
+        if (eq != std::string::npos && eq > 0) options.environment.emplace_back(entry.substr(0, eq), entry.substr(eq + 1));
     }
-    
-    SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
-    HANDLE oR, oW, eR, eW;
-    CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
-    SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
-    CloseHandle(oW); CloseHandle(eW);
-    currentProcess = pi.hProcess;
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); exitCode = static_cast<int>(ec);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(oR); CloseHandle(eR);
-    currentProcess = nullptr; return true;
-#else
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) return false;
-    pid_t pid = fork();
-    if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
-    if (pid == 0) {
-        close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
-        if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
-        for (const auto& e : env) putenv(const_cast<char*>(e.c_str()));
-        std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
-        execvp(ca[0], ca.data()); _exit(127);
-    }
-    close(op[1]); close(ep[1]);
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
-    close(op[0]); close(ep[0]);
-    int st; waitpid(pid, &st, 0);
-    if (WIFEXITED(st)) exitCode = WEXITSTATUS(st); else if (WIFSIGNALED(st)) exitCode = 128 + WTERMSIG(st); else exitCode = -1;
-    currentProcess = nullptr; return true;
-#endif
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

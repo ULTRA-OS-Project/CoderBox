@@ -78,6 +78,7 @@ struct Response : ProtocolMessage {
     std::string command;                // Command being responded to
     std::string message;                // Error message if !success
     JsonObject body;                    // Response body
+    std::string raw;                    // The whole message, as JSON text (read with a JSON parser)
     
     Response() { type = "response"; }
     std::string ToJson() const override;
@@ -89,6 +90,7 @@ struct Response : ProtocolMessage {
 struct Event : ProtocolMessage {
     std::string event;                  // Event type
     JsonObject body;                    // Event body
+    std::string bodyJson;               // Its body, as JSON text ("{}" when none)
     
     Event() { type = "event"; }
     Event(const std::string& eventName) : event(eventName) { type = "event"; }

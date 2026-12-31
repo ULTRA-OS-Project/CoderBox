@@ -34,7 +34,7 @@ struct GCCPluginConfig {
     std::string cppStandard = "c++20";      // C++ standard (-std=c++20)
     
     // Diagnostic options
-    bool colorDiagnostics = true;           // -fdiagnostics-color=always
+    bool colorDiagnostics = false;          // -fdiagnostics-color=always; off: =never (the Build tab shows plain text)
     bool showColumn = true;                 // -fshow-column
     bool caretDiagnostics = true;          // -fcaret-diagnostics
     
@@ -212,7 +212,6 @@ private:
     std::unique_ptr<GCCOutputParser> outputParser;
     
     std::thread buildThread;
-    pid_t currentProcessId = 0;             // For cancellation (POSIX)
     
     // Callbacks for async build
     std::function<void(const BuildResult&)> asyncOnComplete;

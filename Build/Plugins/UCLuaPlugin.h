@@ -7,12 +7,15 @@
 
 #include "../IUCCompilerPlugin.h"
 #include "../UCBuildOutput.h"
+#include "../UCProcess.h"
 #include <string>
 #include <vector>
 #include <memory>
 #include <thread>
 #include <map>
 #include <functional>
+#include <atomic>
+#include <mutex>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -184,7 +187,7 @@ struct LuaBytecodeInfo {
  */
 class LuaReplSession {
 public:
-    bool isRunning = false;
+    std::atomic<bool> isRunning{false};   // false once lua has ended, or is told to
     std::string lastResult;
     std::string lastError;
     std::vector<std::string> history;
@@ -193,11 +196,27 @@ public:
     std::function<void(const std::string&)> onError;
     std::function<void()> onExit;
     
-    // Pipe communication (Unix)
-    int inputFd = -1;
-    int outputFd = -1;
-    pid_t pid = 0;
-    std::thread readerThread;
+    // lua -i, as every program CoderBox talks to (on Windows too); its error
+    // output - errors, tracebacks - with its output
+    PipedProcess process;
+    std::thread readerThread;   // what lua says, to onOutput
+
+    // A line sent shows in the output once, whichever lua it is: one built
+    // with readline (as Linux's and macOS's are) repeats each line it reads,
+    // one without (as Windows' is) does not, and the line is then given to
+    // onOutput here. Its first answer shows which; lines reach it once it
+    // has asked for its first one, so that answer is not its banner.
+    bool Send(const std::string& line);
+    void Received(std::string text);   // from the reader thread
+
+private:
+    bool Write(const std::string& line);   // with outputMutex held
+    enum class Echo { Unknown, Yes, No };
+    std::mutex outputMutex;
+    bool prompted = false;               // lua has asked for its first line
+    Echo echo = Echo::Unknown;
+    std::vector<std::string> waiting;    // sent before that
+    std::vector<std::string> unechoed;   // sent before echo was known
 };
 
 // ============================================================================
@@ -282,6 +301,9 @@ public:
         const std::vector<std::string>& sourceFiles,
         const BuildConfiguration& config
     ) override;
+    std::vector<std::string> GetRunCommand(const std::vector<std::string>& sourceFiles,
+                                           const BuildConfiguration& config,
+                                           const BuildResult& lastBuild) override;
     
     // ===== LUA-SPECIFIC METHODS =====
     
@@ -393,17 +415,20 @@ public:
     // ===== REPL =====
     
     /**
-     * @brief Start interactive REPL
+     * @brief Start interactive REPL: the interpreter's -i, one session for
+     * every line sent (variables stay). onOutput gets what it says - its
+     * prompt, results, errors - from a thread of its own.
      */
     bool StartRepl(std::function<void(const std::string&)> onOutput);
     
     /**
-     * @brief Send input to REPL
+     * @brief Send a line to REPL: false when it is not running
      */
     bool SendReplInput(const std::string& input);
     
     /**
-     * @brief Stop REPL
+     * @brief Stop REPL: its input closed (the interpreter ends), stopped
+     * after a second if it has not
      */
     void StopRepl();
     
@@ -499,8 +524,8 @@ private:
                         std::string& output,
                         std::string& error,
                         int& exitCode,
-                        const std::string& input = "",
-                        const std::string& workingDir = "");
+                        const std::string& workingDir = "",
+                        const ProcessEnvironment& environment = {});
     
     std::string BuildPackagePath() const;
     std::string BuildCPath() const;
@@ -518,10 +543,8 @@ private:
     LuaVersion detectedVersion = LuaVersion::Unknown;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     // REPL state
     std::unique_ptr<LuaReplSession> replSession;

@@ -21,6 +21,10 @@ project(CoderBox
 # ============================================================================
 
 option(CODERBOX_BUILD_TESTS      "Build unit tests"                    OFF)
+# OFF: only the tests of the build code (Build/, the plugins, the project
+# file), which need no UltraCanvas - a compiler and CMake are enough (CI's
+# Visual C++ leg; UltraCanvas itself builds with MinGW / Clang on Windows)
+option(CODERBOX_BUILD_APP        "Build CoderBox itself (needs UltraCanvas)" ON)
 option(CODERBOX_BUILD_DOCS       "Build documentation"                 OFF)
 option(CODERBOX_ENABLE_SANITIZERS "Enable address/undefined sanitizers" OFF)
 option(CODERBOX_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
@@ -28,16 +32,13 @@ option(CODERBOX_USE_SYSTEM_JSON  "Use system-installed JSON library"   OFF)
 # Compiler plugin options - enable/disable specific plugins
 option(CODERBOX_PLUGIN_GCC       "Build GCC/G++ compiler plugin"       ON)
 option(CODERBOX_PLUGIN_FREEPASCAL "Build FreePascal compiler plugin"   ON)
-# The following plugins have source-level issues (broken raw strings,
-# missing helper functions, stale type references). They are disabled
-# until the source is repaired — the IDE itself works without them.
-option(CODERBOX_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    OFF)
-option(CODERBOX_PLUGIN_PYTHON    "Build Python compiler plugin"        OFF)
-option(CODERBOX_PLUGIN_JAVA      "Build Java compiler plugin"          OFF)
-option(CODERBOX_PLUGIN_GO        "Build Go compiler plugin"            OFF)
-option(CODERBOX_PLUGIN_CSHARP    "Build C# compiler plugin"            OFF)
-option(CODERBOX_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       OFF)
-option(CODERBOX_PLUGIN_LUA       "Build Lua compiler plugin"           OFF)
+option(CODERBOX_PLUGIN_RUST      "Build Rust/Cargo compiler plugin"    ON)
+option(CODERBOX_PLUGIN_PYTHON    "Build Python compiler plugin"        ON)
+option(CODERBOX_PLUGIN_JAVA      "Build Java compiler plugin"          ON)
+option(CODERBOX_PLUGIN_GO        "Build Go compiler plugin"            ON)
+option(CODERBOX_PLUGIN_CSHARP    "Build C# compiler plugin"            ON)
+option(CODERBOX_PLUGIN_FORTRAN   "Build Fortran compiler plugin"       ON)
+option(CODERBOX_PLUGIN_LUA       "Build Lua compiler plugin"           ON)
 
 # ============================================================================
 # C++ STANDARD AND COMPILER SETTINGS
@@ -123,14 +124,12 @@ endif()
 # Threading support
 find_package(Threads REQUIRED)
 
-# fmt — used by UltraCanvas' public interface
-include(FetchContent)
-FetchContent_Declare(
-    fmt
-    GIT_REPOSITORY https://github.com/fmtlib/fmt
-    GIT_TAG        e69e5f977d458f2650bb346dadf2ad30c5320281  # 10.2.1
-)
-FetchContent_MakeAvailable(fmt)
+if(CODERBOX_BUILD_APP)
+# fmt (in UltraCanvas's public interface) is UltraCanvas's to choose: an
+# installed fmt, or the revision it pins and fetches. CoderBox fetched its own
+# 10.2.1 here, which then won for UltraCanvas too - and does not build with
+# the Clang MSYS2 ships (CLANG64: its format strings are not constant
+# expressions).
 
 # UltraCanvas — built from source so edits in UltraCanvas/ trigger a rebuild.
 # Point at the inner library CMakeLists, not the outer demo-app project root.
@@ -159,6 +158,7 @@ if(APPLE)
     find_library(COCOA_LIBRARY Cocoa)
     find_library(COREGRAPHICS_LIBRARY CoreGraphics)
 endif()
+endif() # CODERBOX_BUILD_APP
 
 # ============================================================================
 # SOURCE FILES
@@ -168,9 +168,12 @@ endif()
 set(CODERBOX_CORE_SOURCES
     UI/UCCoderBox_Core.cpp
     UI/UCCoderBox_Commands.cpp
+    UI/UCCoderBox_Tools.cpp
     UI/UltraCanvasSearchBar.cpp
     UI/UCCoderBoxTextArea.cpp
     UI/UCConfigDialog.cpp
+    UI/UCNewProjectDialog.cpp
+    UI/UCProjectPropertiesDialog.cpp
     CoderBox.cpp
     main.cpp
 )
@@ -182,6 +185,8 @@ set(CODERBOX_CORE_HEADERS
     UI/UCCoderBoxTextArea.h
     UI/UCCoderBoxTheme.h
     UI/UCConfigDialog.h
+    UI/UCNewProjectDialog.h
+    UI/UCProjectPropertiesDialog.h
 )
 
 # Project management sources
@@ -198,6 +203,7 @@ set(CODERBOX_PROJECT_HEADERS
 # Build system sources
 set(CODERBOX_BUILD_SOURCES
     Build/UCBuildManager.cpp
+    Build/UCPipedProcess.cpp
     Build/UCBuildOutput.cpp
     Build/UCCMakeParser.cpp
 )
@@ -207,6 +213,8 @@ set(CODERBOX_BUILD_HEADERS
     Build/UCBuildManager.h
     Build/UCBuildOutput.h
     Build/UCCMakeParser.h
+    Build/UCPathUtf8.h
+    Build/UCProcess.h
 )
 
 # Compiler plugin sources - conditionally included
@@ -305,10 +313,10 @@ set(CODERBOX_EDITOR_HEADERS
     # Editor/UCIDEEditor.h
 )
 
-# Debugger subsystem (GDB-only this iteration). The Debug/ tree also contains
-# out-of-scope code (LLDB, DAP, registers/memory/disassembly, etc.) which is
-# intentionally NOT listed here.
-option(CODERBOX_ENABLE_DEBUGGER "Build the GDB debugger subsystem" ON)
+# Debugger subsystem: gdb, LLDB and a Debug Adapter Protocol program
+# (File > Configuration > Debugger). The rest of the Debug/ tree (the DAP
+# server, the disassembly and memory views) is not built.
+option(CODERBOX_ENABLE_DEBUGGER "Build the debugger subsystem" ON)
 set(CODERBOX_DEBUG_SOURCES "")
 set(CODERBOX_DEBUG_HEADERS "")
 if(CODERBOX_ENABLE_DEBUGGER)
@@ -321,6 +329,14 @@ if(CODERBOX_ENABLE_DEBUGGER)
         Debug/GDB/UCGDBPlugin.cpp
         Debug/GDB/UCGDBPluginCommands.cpp
         Debug/GDB/UCGDBPluginInspection.cpp
+        Debug/Breakpoints/UCLLDBPlugin.cpp
+        Debug/DAP/UCDAPClient.cpp
+        Debug/DAP/UCDAPTypes.cpp
+        Debug/DAP/UCDAPDebuggerPlugin.cpp
+        Debug/Testing/UCTestTypes.cpp
+        Debug/Testing/UCTestDebugger.cpp
+        Debug/Testing/UCGoogleTestAdapter.cpp
+        Debug/Testing/UCCatch2Adapter.cpp
         UI/UCDebugView.cpp
     )
     list(APPEND CODERBOX_DEBUG_HEADERS
@@ -371,6 +387,7 @@ set(CODERBOX_ALL_HEADERS
 # BUILD TARGETS
 # ============================================================================
 
+if(CODERBOX_BUILD_APP)
 # Main executable
 add_executable(CoderBox
     ${CODERBOX_ALL_SOURCES}
@@ -390,6 +407,8 @@ endif()
 # propagated via the UltraCanvas target's PUBLIC interface).
 target_include_directories(CoderBox PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    # nlohmann/json, which the DAP client reads its messages with
+    ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party
 )
 
 # ============================================================================
@@ -415,6 +434,7 @@ elseif(WIN32)
         ole32
         comdlg32
         advapi32
+        ws2_32      # the DAP client's socket
     )
 
     # Set Windows subsystem (GUI application)
@@ -499,47 +519,85 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources")
     )
 endif()
 
+endif() # CODERBOX_BUILD_APP
+
 # ============================================================================
 # TESTING
 # ============================================================================
 
 if(CODERBOX_BUILD_TESTS)
     enable_testing()
-    
-    # Find or fetch Google Test
-    find_package(GTest QUIET)
-    
-    if(NOT GTest_FOUND)
-        include(FetchContent)
-        FetchContent_Declare(
-            googletest
-            GIT_REPOSITORY https://github.com/google/googletest.git
-            GIT_TAG release-1.12.1
-        )
-        FetchContent_MakeAvailable(googletest)
+
+    # The build code alone - the build manager, the output parsers, the
+    # plugins and the project file - which includes nothing of UltraCanvas
+    add_library(CoderBoxBuildCore STATIC
+        Project/UCCoderBoxProject.cpp
+        ${CODERBOX_BUILD_SOURCES}
+        ${CODERBOX_PLUGIN_SOURCES}
+    )
+    target_include_directories(CoderBoxBuildCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(CoderBoxBuildCore PUBLIC Threads::Threads)
+
+    # The compiler-output parsers against lines real toolchains print (Windows
+    # paths, MSVC, MSBuild, dotnet, fpc, CR LF ...): runs without any compiler
+    add_executable(CoderBoxParserTests
+        Tests/test_output_parsers.cpp
+    )
+    target_link_libraries(CoderBoxParserTests PRIVATE CoderBoxBuildCore)
+    add_test(NAME OutputParsers COMMAND CoderBoxParserTests)
+
+    # The compilers on this computer, run for real (each one skipped when it
+    # is not installed, unless CODERBOX_REQUIRE_TOOLCHAINS names it)
+    add_executable(CoderBoxToolchainTests
+        Tests/test_toolchains.cpp
+    )
+    target_link_libraries(CoderBoxToolchainTests PRIVATE CoderBoxBuildCore)
+    add_test(NAME Toolchains COMMAND CoderBoxToolchainTests)
+    set_tests_properties(Toolchains PROPERTIES TIMEOUT 1800)
+
+    # The programs CoderBox talks to while they run, all started through
+    # PipedProcess: gdb's process and the debug manager over it, and the
+    # launchers the app does not build yet (the LLDB plugin, the Debug Adapter
+    # Protocol client, the test debugger and its Google Test and Catch2
+    # adapters) - compiled here so they keep compiling, and run against a
+    # stand-in for each program; and the Lua plugin's REPL (with the build
+    # code), with Lua itself
+    add_library(CoderBoxLaunchers STATIC
+        Debug/Core/UCDebugManager.cpp
+        Debug/Breakpoints/UCBreakpointManager.cpp
+        Debug/Breakpoints/UCWatchManager.cpp
+        Debug/GDB/UCGDBProcess.cpp
+        Debug/GDB/UCGDBMIParser.cpp
+        Debug/GDB/UCGDBPlugin.cpp
+        Debug/GDB/UCGDBPluginCommands.cpp
+        Debug/GDB/UCGDBPluginInspection.cpp
+        Debug/Breakpoints/UCLLDBPlugin.cpp
+        Debug/DAP/UCDAPClient.cpp
+        Debug/DAP/UCDAPTypes.cpp
+        Debug/DAP/UCDAPDebuggerPlugin.cpp
+        Debug/Testing/UCTestTypes.cpp
+        Debug/Testing/UCTestDebugger.cpp
+        Debug/Testing/UCGoogleTestAdapter.cpp
+        Debug/Testing/UCCatch2Adapter.cpp
+    )
+    target_link_libraries(CoderBoxLaunchers PUBLIC CoderBoxBuildCore)
+    # nlohmann/json, which the DAP client reads its messages with: UltraCanvas's
+    # copy (CI's tests job, without the submodule, fetches that one file)
+    set(CODERBOX_JSON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/UltraCanvas/UltraCanvas/third_party)
+    if(NOT EXISTS ${CODERBOX_JSON_DIR}/nlohmann/json.hpp)
+        message(FATAL_ERROR "nlohmann/json.hpp is not in ${CODERBOX_JSON_DIR}: "
+                            "run git submodule update --init UltraCanvas")
     endif()
-    
-    # Test executable
-    add_executable(CoderBoxTests
-        Tests/test_main.cpp
-        Tests/test_project.cpp
-        Tests/test_build_manager.cpp
-        Tests/test_plugins.cpp
-    )
-    
-    target_link_libraries(CoderBoxTests PRIVATE
-        CoderBoxLib
-        GTest::gtest
-        GTest::gtest_main
-    )
-    
-    target_include_directories(CoderBoxTests PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-    
-    # Register tests
-    include(GoogleTest)
-    gtest_discover_tests(CoderBoxTests)
+    target_include_directories(CoderBoxLaunchers PRIVATE ${CODERBOX_JSON_DIR})
+    if(WIN32)
+        target_link_libraries(CoderBoxLaunchers PUBLIC ws2_32)   # the DAP client's socket
+    endif()
+    add_executable(CoderBoxStandIn Tests/standin_program.cpp)
+    target_link_libraries(CoderBoxStandIn PRIVATE CoderBoxBuildCore)
+    add_executable(CoderBoxLauncherTests Tests/test_launchers.cpp)
+    target_link_libraries(CoderBoxLauncherTests PRIVATE CoderBoxLaunchers)
+    add_test(NAME Launchers COMMAND CoderBoxLauncherTests $<TARGET_FILE:CoderBoxStandIn>)
+    set_tests_properties(Launchers PROPERTIES TIMEOUT 600)
 endif()
 
 # ============================================================================

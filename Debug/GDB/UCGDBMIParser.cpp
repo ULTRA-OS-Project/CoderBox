@@ -47,6 +47,14 @@ uint64_t GDBMIValue::GetUInt64(const std::string& key, uint64_t def) const {
     }
 }
 
+uint64_t ParseGDBAddress(const std::string& text) {
+    try {
+        return std::stoull(text, nullptr, 16);
+    } catch (...) {
+        return 0;
+    }
+}
+
 const GDBMIValue* GDBMIValue::Get(const std::string& key) const {
     if (type != Type::Tuple) return nullptr;
     auto it = tupleValue.find(key);

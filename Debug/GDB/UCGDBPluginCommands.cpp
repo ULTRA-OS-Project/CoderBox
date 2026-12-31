@@ -523,7 +523,7 @@ Breakpoint UCGDBPlugin::ParseBreakpointResult(const GDBMIRecord& record) {
     
     auto addrIt = bkpt.find("addr");
     if (addrIt != bkpt.end() && addrIt->second.stringValue != "<PENDING>") {
-        bp.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+        bp.address = ParseGDBAddress(addrIt->second.stringValue);
     }
     
     // Check if pending

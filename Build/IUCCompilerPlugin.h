@@ -7,11 +7,15 @@
 
 #include <string>
 #include <vector>
+#include <utility>
 #include <map>
 #include <memory>
 #include <functional>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
+
+#include "UCProcess.h"
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -31,7 +35,14 @@ enum class CompilerType {
     Rust,                   // Rust/Cargo (future)
     Python,                 // Python interpreter (future)
     Clang,                  // Clang/LLVM (future)
-    Custom                  // User-defined compiler
+    Custom,                 // User-defined compiler
+    // Added after Custom so the earlier values keep their numbers. The
+    // registry holds one plugin per type: these languages each need their own
+    Java,                   // javac / JDK
+    Go,                     // go toolchain
+    CSharp,                 // .NET SDK / Mono
+    Fortran,                // gfortran / ifort / flang
+    Lua                     // lua / luajit
 };
 
 /**
@@ -46,6 +57,11 @@ inline std::string CompilerTypeToString(CompilerType type) {
         case CompilerType::Python:      return "Python";
         case CompilerType::Clang:       return "Clang";
         case CompilerType::Custom:      return "Custom";
+        case CompilerType::Java:        return "Java";
+        case CompilerType::Go:          return "Go";
+        case CompilerType::CSharp:      return "CSharp";
+        case CompilerType::Fortran:     return "Fortran";
+        case CompilerType::Lua:         return "Lua";
         default:                        return "Unknown";
     }
 }
@@ -61,6 +77,11 @@ inline CompilerType StringToCompilerType(const std::string& str) {
     if (str == "Python")        return CompilerType::Python;
     if (str == "Clang")         return CompilerType::Clang;
     if (str == "Custom")        return CompilerType::Custom;
+    if (str == "Java")          return CompilerType::Java;
+    if (str == "Go")            return CompilerType::Go;
+    if (str == "CSharp" || str == "C#") return CompilerType::CSharp;
+    if (str == "Fortran")       return CompilerType::Fortran;
+    if (str == "Lua")           return CompilerType::Lua;
     return CompilerType::Unknown;
 }
 
@@ -107,6 +128,11 @@ enum class ProjectFileType {
     SourcePascal,           // .pas, .pp, .p, .lpr
     SourceRust,             // .rs
     SourcePython,           // .py
+    SourceJava,             // .java
+    SourceGo,               // .go
+    SourceCSharp,           // .cs
+    SourceFortran,          // .f, .f90, .f95, .f03, .f08, .for
+    SourceLua,              // .lua
     Header,                 // .h, .hpp, .hxx, .h++
     Resource,               // .rc, .res
     CMakeFile,              // CMakeLists.txt, *.cmake
@@ -159,6 +185,14 @@ inline ProjectFileType DetectProjectFileType(const std::string& filePath) {
     
     // Python sources
     if (ext == "py" || ext == "pyw") return ProjectFileType::SourcePython;
+
+    if (ext == "java") return ProjectFileType::SourceJava;
+    if (ext == "go") return ProjectFileType::SourceGo;
+    if (ext == "cs") return ProjectFileType::SourceCSharp;
+    if (ext == "f" || ext == "for" || ext == "f90" || ext == "f95" || ext == "f03" || ext == "f08") {
+        return ProjectFileType::SourceFortran;
+    }
+    if (ext == "lua") return ProjectFileType::SourceLua;
     
     // Headers
     if (ext == "h" || ext == "hpp" || ext == "hxx" || ext == "h++" || ext == "hh") {
@@ -195,7 +229,28 @@ inline bool IsSourceFile(ProjectFileType type) {
            type == ProjectFileType::SourceCpp ||
            type == ProjectFileType::SourcePascal ||
            type == ProjectFileType::SourceRust ||
-           type == ProjectFileType::SourcePython;
+           type == ProjectFileType::SourcePython ||
+           type == ProjectFileType::SourceJava ||
+           type == ProjectFileType::SourceGo ||
+           type == ProjectFileType::SourceCSharp ||
+           type == ProjectFileType::SourceFortran ||
+           type == ProjectFileType::SourceLua;
+}
+
+/**
+ * @brief The file a program starts from: the first of the files named one of
+ *        @p mainNames ("main.py", "__main__.py"), else the first file
+ */
+inline std::string PickMainSource(const std::vector<std::string>& files,
+                                  const std::vector<std::string>& mainNames) {
+    for (const auto& name : mainNames) {
+        for (const auto& file : files) {
+            size_t slash = file.find_last_of("/\\");
+            std::string fileName = (slash == std::string::npos) ? file : file.substr(slash + 1);
+            if (fileName == name) return file;
+        }
+    }
+    return files.empty() ? std::string() : files.front();
 }
 
 // ============================================================================
@@ -352,7 +407,13 @@ struct BuildConfiguration {
     
     // Additional linker flags
     std::vector<std::string> linkerFlags;
-    
+
+    // Arguments handed as they are to the tool of a language other than
+    // C / C++ (rustc, javac, gfortran ...), and for an interpreted language
+    // (Python, Lua) to the script; compilerFlags hold GCC flags those tools
+    // do not take
+    std::vector<std::string> extraArgs;
+
     // Optimization level (0-3)
     int optimizationLevel = 0;
     
@@ -652,7 +713,29 @@ public:
      * @brief Set custom compiler path
      */
     virtual void SetCompilerPath(const std::string& path) = 0;
-    
+
+    /**
+     * @brief The kinds of compiler this plugin drives, when it drives more
+     *        than one (C#: the .NET SDK, Mono's mcs, Roslyn's csc ...)
+     * @return Each kind's id, as a project's "kind" names it, and a label for
+     *         people; empty when there is one kind
+     */
+    virtual std::vector<std::pair<std::string, std::string>> GetCompilerKinds() const { return {}; }
+
+    /**
+     * @brief The kind the compiler in use is: one of GetCompilerKinds()'s ids,
+     *        empty when there is one kind
+     */
+    virtual std::string GetCompilerKind() const { return {}; }
+
+    /**
+     * @brief The kind of compiler the next SetCompilerPath names, one of
+     *        GetCompilerKinds()'s ids; empty: the plugin tells it by its name.
+     *        SetCompilerPath("") after it: the plugin looks for a compiler of
+     *        that kind itself, where it looks at startup
+     */
+    virtual void SetCompilerKind(const std::string& kind) { (void)kind; }
+
     /**
      * @brief Get compiler version string
      */
@@ -731,9 +814,40 @@ public:
         const BuildConfiguration& config
     ) = 0;
 
+    // ===== RUNNING THE PROGRAM =====
+
+    /**
+     * @brief The command that runs the program the sources make (Run)
+     * @param sourceFiles The project's sources this plugin compiles
+     * @param config The build configuration
+     * @param lastBuild The last build's result (its outputFile; empty when
+     *        nothing was built yet)
+     * @return The program and its arguments; empty when there is nothing to
+     *         run. A compiled language runs what the build wrote; an
+     *         interpreted one (Python, Lua) or one with a runtime (Java,
+     *         C# on Mono) names its interpreter first.
+     */
+    virtual std::vector<std::string> GetRunCommand(
+        const std::vector<std::string>& sourceFiles,
+        const BuildConfiguration& config,
+        const BuildResult& lastBuild) {
+        (void)sourceFiles; (void)config;
+        if (lastBuild.outputFile.empty()) return {};
+        return {lastBuild.outputFile};
+    }
+
+    /**
+     * @brief Variables the run command gets on top of CoderBox's environment
+     *        (ExecuteProcess's environment), like the ones the plugin builds
+     *        with: Java's UTF-8 locale on Linux
+     */
+    virtual ProcessEnvironment GetRunEnvironment() const { return {}; }
+
 protected:
-    std::atomic<bool> cancelRequested{false};
     std::atomic<bool> buildInProgress{false};
+    // The build Cancel ends: CompileSync holds a PluginRuns::Scope, and the
+    // programs it starts run with runs.Stopper()
+    PluginRuns runs;
     std::string compilerPath;
     mutable std::mutex pluginMutex;
 };
@@ -780,7 +894,8 @@ public:
      * @return Plugin pointer or nullptr if not found
      */
     std::shared_ptr<IUCCompilerPlugin> GetPlugin(CompilerType type) {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         auto it = plugins.find(type);
         if (it != plugins.end()) {
             return it->second;
@@ -794,7 +909,8 @@ public:
      * @return Plugin pointer or nullptr if no plugin can handle the file
      */
     std::shared_ptr<IUCCompilerPlugin> GetPluginForFile(const std::string& filePath) {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         for (const auto& pair : plugins) {
             if (pair.second->CanCompile(filePath)) {
                 return pair.second;
@@ -807,7 +923,8 @@ public:
      * @brief Get all registered plugins
      */
     std::vector<std::shared_ptr<IUCCompilerPlugin>> GetAllPlugins() {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         std::vector<std::shared_ptr<IUCCompilerPlugin>> result;
         for (const auto& pair : plugins) {
             result.push_back(pair.second);
@@ -819,7 +936,8 @@ public:
      * @brief Get all available plugins (compiler is installed)
      */
     std::vector<std::shared_ptr<IUCCompilerPlugin>> GetAvailablePlugins() {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         std::vector<std::shared_ptr<IUCCompilerPlugin>> result;
         for (const auto& pair : plugins) {
             if (pair.second->IsAvailable()) {
@@ -833,7 +951,8 @@ public:
      * @brief Check if any plugins are registered
      */
     bool HasPlugins() const {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         return !plugins.empty();
     }
     
@@ -841,17 +960,55 @@ public:
      * @brief Get count of registered plugins
      */
     size_t GetPluginCount() const {
-        std::lock_guard<std::mutex> lock(registryMutex);
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
         return plugins.size();
     }
 
+    // ===== DETECTION IN THE BACKGROUND =====
+    // Building a plugin finds its toolchain (runs "javac -version", "cargo
+    // --version" ...), which takes a few hundred milliseconds for all of them.
+    // CoderBox does that on a thread of its own at startup: BeginDetection
+    // before it starts, RegisterPlugin for each plugin it found, and
+    // FinishDetection when it is done. Until then a lookup waits, so a build
+    // started early sees every plugin, never only some of them.
+
+    void BeginDetection() {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        detecting = true;
+    }
+
+    void FinishDetection() {
+        {
+            std::lock_guard<std::mutex> lock(registryMutex);
+            detecting = false;
+        }
+        detectionDone.notify_all();
+    }
+
+    bool IsDetecting() const {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        return detecting;
+    }
+
+    void WaitForDetection() const {
+        std::unique_lock<std::mutex> lock(registryMutex);
+        WaitUntilDetected(lock);
+    }
+
 private:
+    void WaitUntilDetected(std::unique_lock<std::mutex>& lock) const {
+        detectionDone.wait(lock, [this] { return !detecting; });
+    }
+
     UCCompilerPluginRegistry() = default;
     UCCompilerPluginRegistry(const UCCompilerPluginRegistry&) = delete;
     UCCompilerPluginRegistry& operator=(const UCCompilerPluginRegistry&) = delete;
     
     std::map<CompilerType, std::shared_ptr<IUCCompilerPlugin>> plugins;
     mutable std::mutex registryMutex;
+    mutable std::condition_variable detectionDone;
+    bool detecting = false;
 };
 
 } // namespace CoderBox

@@ -238,6 +238,7 @@ private:
     ~UCDebugManager();
     
     void SetupDebuggerCallbacks();
+    void DetachDebuggerCallbacks();   // the active debugger's, set by SetupDebuggerCallbacks
     void HandleStateChange(DebugSessionState oldState, DebugSessionState newState);
     void HandleTargetStop(StopReason reason, const SourceLocation& location);
     void HandleBreakpointHit(const Breakpoint& bp);

@@ -10,6 +10,7 @@
 #include "UltraCanvasTabbedContainer.h"
 #include "UltraCanvasTreeView.h"
 #include "UltraCanvasTextArea.h"
+#include "UltraCanvasTextInput.h"
 #include "UltraCanvasLabel.h"
 #include "UltraCanvasButton.h"
 #include "UltraCanvasCommonTypes.h"
@@ -31,11 +32,14 @@
 namespace UltraCanvas {
 class UltraCanvasGoToLineDialog;   // UltraCanvasGoToLineDialog.h, where the library has it
 namespace CoderBox {
+class UCTestDebugger;
 
 class UCCoderBoxProject;
 class UCDebugView;
 class UCCoderBoxTextArea;
 class UCConfigDialog;
+class UCNewProjectDialog;
+class UCProjectPropertiesDialog;
 
 // ===== MENU/TOOLBAR COMMAND IDS =====
 enum class CoderBoxCommand {
@@ -64,6 +68,12 @@ enum class CoderBoxCommand {
     // Project
     ProjectAddFile, ProjectAddFolder, ProjectRemoveFile,
     ProjectRefresh, ProjectProperties,
+
+    // Test: the project's program, as Google Test or Catch2 tests
+    TestRunAll, TestRunFailed, TestDebug, TestStop,
+
+    // Tools
+    ToolsLuaConsole,
 
     // Help
     HelpAbout
@@ -106,6 +116,10 @@ public:
 
     // File/project
     void OpenProject(const std::string& projectPath);
+    // Hands a folder's project to the business layer, so Build and Run work:
+    // its CMakeLists.txt, else its .ucproj (a project in a language a plugin
+    // builds). Called before OpenProject wherever a folder opens
+    void ImportProjectFolder(const std::string& folder);
     // Opens (or activates if already open) the file and returns its editor, or
     // nullptr if it can't be opened.
     std::shared_ptr<UCCoderBoxTextArea> OpenFile(const std::string& filePath);
@@ -222,6 +236,7 @@ private:
     void RemoveFromProject();
     void RefreshProjectTree();                 // reread the folder, keeping what was expanded
     void ShowProjectProperties();
+    void ShowCompilerProjectProperties(std::shared_ptr<UCCoderBoxProject> project, int files);
     void ShowAbout();
     int untitledCount_ = 0;
     bool exitConfirmed_ = false;    // ConfirmUntitledBeforeExit said yes: quitting
@@ -363,6 +378,24 @@ private:
     std::shared_ptr<UltraCanvasTextArea> applicationOutput;
     std::shared_ptr<UltraCanvasTextArea> debugTabOutput;   // fallback when debugger disabled
 
+    // The Test menu's runs, their results in the Tests tab (a failure's
+    // file:line opens it), and Tools > Lua Console's tab: a Lua session with
+    // a line to type in (UI/UCCoderBox_Tools.cpp)
+    void CreateToolTabs();
+    void RunProjectTests(CoderBoxCommand how);
+    void StopProjectTests();
+    bool TestsRunning() const;
+    bool TestsFailedLastRun() const;
+    void ShowLuaConsole();
+    void SendLuaLine(const std::string& line);
+    std::shared_ptr<UltraCanvasTextArea> testsOutput;
+    int testsTabIndex = -1;
+    std::shared_ptr<UltraCanvasContainer> luaConsole;
+    std::shared_ptr<UltraCanvasTextArea> luaOutput;
+    std::shared_ptr<UltraCanvasTextInput> luaInput;
+    int luaTabIndex = -1;
+    std::shared_ptr<UCTestDebugger> testDebugger_;   // made at the first run
+
     int debugTabIndex = -1;   // index of the "Debug" tab in outputConsole
 #ifdef CODERBOX_DEBUGGER_ENABLED
     std::shared_ptr<UCDebugView> debugView;
@@ -380,6 +413,11 @@ private:
     std::shared_ptr<UCConfigDialog> configDialog_;
     // Edit > Go to Line (kept alive while it shows).
     std::shared_ptr<UltraCanvasGoToLineDialog> goToLineDialog_;
+    // File > New Project (kept alive while it shows), and the language it
+    // offers first next time: the one picked last
+    std::shared_ptr<UCNewProjectDialog> newProjectDialog_;
+    std::shared_ptr<UCProjectPropertiesDialog> projectPropertiesDialog_;
+    int lastNewProjectLanguage_ = 0;
 };
 
 // Factory

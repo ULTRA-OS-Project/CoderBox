@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCFortranPlugin.h"
+#include "../UCPathUtf8.h"
 #include "../UCBuildManager.h"
 #include <algorithm>
 #include <sstream>
@@ -82,7 +83,7 @@ std::string UCFortranPlugin::GetPluginVersion() const {
 }
 
 CompilerType UCFortranPlugin::GetCompilerType() const {
-    return CompilerType::Custom;  // No specific Fortran enum, use Custom
+    return CompilerType::Fortran;
 }
 
 std::string UCFortranPlugin::GetCompilerName() const {
@@ -203,7 +204,7 @@ bool UCFortranPlugin::DetectCompiler(FortranCompilerType type, const std::string
         
         // Parse version
         std::string combined = output + error;
-        std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
+        static const std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
         std::smatch match;
         if (std::regex_search(combined, match, versionRegex)) {
             compilerVersions[type] = match[1].str();
@@ -258,13 +259,13 @@ void UCFortranPlugin::CompileAsync(
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
         if (onComplete) onComplete(result);
         return;
     }
     
     buildInProgress = true;
-    cancelRequested = false;
+   
     
     buildThread = std::thread([this, sourceFiles, config, onComplete, onOutputLine, onProgress]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -276,12 +277,13 @@ void UCFortranPlugin::CompileAsync(
 BuildResult UCFortranPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     
     BuildResult result;
     result.success = false;
     
     if (sourceFiles.empty()) {
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files specified"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files specified"});
         result.errorCount = 1;
         return result;
     }
@@ -297,8 +299,10 @@ BuildResult UCFortranPlugin::CompileSync(
     
     auto startTime = std::chrono::steady_clock::now();
     bool executed = ExecuteCommand(commandLine, output, error, exitCode);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!executed) {
         result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, 
@@ -316,7 +320,7 @@ BuildResult UCFortranPlugin::CompileSync(
         if (line.empty()) continue;
         
         CompilerMessage msg = ParseOutputLine(line);
-        if (!msg.message.empty() || !msg.file.empty()) {
+        if (!msg.message.empty() || !msg.filePath.empty()) {
             result.messages.push_back(msg);
             
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
@@ -328,21 +332,13 @@ BuildResult UCFortranPlugin::CompileSync(
     }
     
     result.success = (exitCode == 0);
-    result.outputPath = config.outputPath + "/" + config.outputName;
+    if (result.success) result.outputFile = config.GetOutputPath();
     
     return result;
 }
 
 void UCFortranPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCFortranPlugin::IsBuildInProgress() const {
@@ -380,7 +376,7 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     // Error: Procedure 'subroutine' called with...
     
     // Location line: file.f90:line:column:
-    std::regex locRegex(R"(^(.+):(\d+):(\d+):?\s*$)");
+    static const std::regex locRegex(R"(^(.+):(\d+):(\d+):?\s*$)");
     std::smatch match;
     
     if (std::regex_search(line, match, locRegex)) {
@@ -392,11 +388,11 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     }
     
     // Error/Warning line
-    std::regex msgRegex(R"(^(Error|Warning|Fatal Error|Note|Info):\s*(.+)$)");
+    static const std::regex msgRegex(R"(^(Error|Warning|Fatal Error|Note|Info):\s*(.+)$)");
     if (std::regex_search(line, match, msgRegex)) {
         std::string level = match[1].str();
         msg.message = match[2].str();
-        msg.file = pendingFile;
+        msg.filePath = pendingFile;
         msg.line = pendingLine;
         msg.column = pendingColumn;
         
@@ -416,9 +412,9 @@ CompilerMessage UCFortranPlugin::ParseGFortranMessage(const std::string& line) {
     }
     
     // Simple error format: file.f90:10: Error: message
-    std::regex simpleRegex(R"(^(.+):(\d+):?\s*(Error|Warning|Fatal Error):\s*(.+)$)");
+    static const std::regex simpleRegex(R"(^(.+):(\d+):?\s*(Error|Warning|Fatal Error):\s*(.+)$)");
     if (std::regex_search(line, match, simpleRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         msg.message = match[4].str();
@@ -452,11 +448,11 @@ CompilerMessage UCFortranPlugin::ParseIntelMessage(const std::string& line) {
     // file.f90(10): error #5082: Syntax error...
     // file.f90(10): warning #6178: ...
     
-    std::regex intelRegex(R"(^(.+)\((\d+)\):\s*(error|warning|remark)\s*#(\d+):\s*(.+)$)");
+    static const std::regex intelRegex(R"(^(.+)\((\d+)\):\s*(error|warning|remark)\s*#(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, intelRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         std::string level = match[3].str();
         std::string code = match[4].str();
@@ -483,11 +479,11 @@ CompilerMessage UCFortranPlugin::ParseFlangMessage(const std::string& line) {
     // Flang format (similar to clang):
     // file.f90:10:5: error: message
     
-    std::regex flangRegex(R"(^(.+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$)");
+    static const std::regex flangRegex(R"(^(.+):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, flangRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         std::string level = match[4].str();
@@ -599,7 +595,7 @@ std::vector<std::string> UCFortranPlugin::GenerateCommandLine(
     
     // Output
     args.push_back("-o");
-    args.push_back(config.outputPath + "/" + config.outputName);
+    args.push_back(config.GetOutputPath());
     
     // Library paths
     for (const auto& path : pluginConfig.libraryPaths) {
@@ -743,17 +739,17 @@ std::vector<FortranModuleInfo> UCFortranPlugin::ScanModules(const std::vector<st
 
 void UCFortranPlugin::ParseModuleFromSource(const std::string& sourceFile, 
                                             std::vector<FortranModuleInfo>& modules) {
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file.is_open()) return;
     
     std::string line;
     FortranModuleInfo currentModule;
     bool inModule = false;
     
-    std::regex moduleRegex(R"(^\s*module\s+(\w+)\s*$)", std::regex::icase);
-    std::regex endModuleRegex(R"(^\s*end\s*module)", std::regex::icase);
-    std::regex useRegex(R"(^\s*use\s+(\w+))", std::regex::icase);
-    std::regex submoduleRegex(R"(^\s*submodule\s*\(\s*(\w+)\s*\)\s*(\w+))", std::regex::icase);
+    static const std::regex moduleRegex(R"(^\s*module\s+(\w+)\s*$)", std::regex::icase);
+    static const std::regex endModuleRegex(R"(^\s*end\s*module)", std::regex::icase);
+    static const std::regex useRegex(R"(^\s*use\s+(\w+))", std::regex::icase);
+    static const std::regex submoduleRegex(R"(^\s*submodule\s*\(\s*(\w+)\s*\)\s*(\w+))", std::regex::icase);
     
     while (std::getline(file, line)) {
         std::smatch match;
@@ -872,14 +868,14 @@ std::string UCFortranPlugin::FindModuleFile(const std::string& moduleName) {
     // Check module output directory first
     if (!pluginConfig.moduleOutputDir.empty()) {
         std::string path = pluginConfig.moduleOutputDir + "/" + modFile;
-        std::ifstream test(path);
+        std::ifstream test(PathFromUtf8(path));
         if (test.good()) return path;
     }
     
     // Check module search paths
     for (const auto& dir : pluginConfig.modulePaths) {
         std::string path = dir + "/" + modFile;
-        std::ifstream test(path);
+        std::ifstream test(PathFromUtf8(path));
         if (test.good()) return path;
     }
     
@@ -904,17 +900,17 @@ bool UCFortranPlugin::IsFixedForm(const std::string& filePath) const {
 std::vector<FortranProgramUnit> UCFortranPlugin::ScanProgramUnits(const std::string& sourceFile) {
     std::vector<FortranProgramUnit> units;
     
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file.is_open()) return units;
     
     std::string line;
     int lineNum = 0;
     
-    std::regex programRegex(R"(^\s*program\s+(\w+))", std::regex::icase);
-    std::regex moduleRegex(R"(^\s*module\s+(\w+))", std::regex::icase);
-    std::regex subroutineRegex(R"(^\s*subroutine\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
-    std::regex functionRegex(R"(^\s*(\w+\s+)?function\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
-    std::regex endRegex(R"(^\s*end\s*(program|module|subroutine|function))", std::regex::icase);
+    static const std::regex programRegex(R"(^\s*program\s+(\w+))", std::regex::icase);
+    static const std::regex moduleRegex(R"(^\s*module\s+(\w+))", std::regex::icase);
+    static const std::regex subroutineRegex(R"(^\s*subroutine\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
+    static const std::regex functionRegex(R"(^\s*(\w+\s+)?function\s+(\w+)\s*\(([^)]*)\))", std::regex::icase);
+    static const std::regex endRegex(R"(^\s*end\s*(program|module|subroutine|function))", std::regex::icase);
     
     FortranProgramUnit currentUnit;
     bool inUnit = false;
@@ -1041,135 +1037,9 @@ bool UCFortranPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                      std::string& output,
                                      std::string& error,
                                      int& exitCode) {
-    if (args.empty()) return false;
-    
-    std::stringstream cmdStream;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) cmdStream << " ";
-        if (args[i].find(' ') != std::string::npos) {
-            cmdStream << "\"" << args[i] << "\"";
-        } else {
-            cmdStream << args[i];
-        }
-    }
-    std::string command = cmdStream.str();
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE hStdOutRead, hStdOutWrite, hStdErrRead, hStdErrWrite;
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &sa, 0);
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &sa, 0);
-    SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.hStdOutput = hStdOutWrite;
-    si.hStdError = hStdErrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    
-    PROCESS_INFORMATION pi = {};
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(command.c_str()), NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        CloseHandle(hStdOutRead); CloseHandle(hStdOutWrite);
-        CloseHandle(hStdErrRead); CloseHandle(hStdErrWrite);
-        return false;
-    }
-    
-    CloseHandle(hStdOutWrite);
-    CloseHandle(hStdErrWrite);
-    
-    currentProcess = pi.hProcess;
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(hStdOutRead, hStdErrRead,
-                      [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    
-    DWORD dwExitCode;
-    GetExitCodeProcess(pi.hProcess, &dwExitCode);
-    exitCode = static_cast<int>(dwExitCode);
-    
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hStdOutRead);
-    CloseHandle(hStdErrRead);
-    
-    currentProcess = nullptr;
-    return true;
-#else
-    int stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdoutPipe) == -1 || pipe(stderrPipe) == -1) return false;
-    
-    pid_t pid = fork();
-    
-    if (pid == -1) {
-        close(stdoutPipe[0]); close(stdoutPipe[1]);
-        close(stderrPipe[0]); close(stderrPipe[1]);
-        return false;
-    }
-    
-    if (pid == 0) {
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        std::vector<char*> cargs;
-        for (const auto& arg : args) {
-            cargs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        cargs.push_back(nullptr);
-        
-        execvp(cargs[0], cargs.data());
-        _exit(127);
-    }
-    
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
-    
-    close(stdoutPipe[0]);
-    close(stderrPipe[0]);
-    
-    int status;
-    waitpid(pid, &status, 0);
-    
-    if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) exitCode = 128 + WTERMSIG(status);
-    else exitCode = -1;
-    
-    currentProcess = nullptr;
-    return true;
-#endif
+    RunOptions options;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

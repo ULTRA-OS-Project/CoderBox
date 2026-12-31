@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / CoderBox
 
 #include "CoderBox.h"
+#include "Build/UCPathUtf8.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -36,9 +37,11 @@ CoderBoxConfig CoderBoxConfig::Default() {
     
     // Set default project path to user's home directory
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_MYDOCUMENTS, NULL, 0, path))) {
-        config.defaultProjectPath = std::string(path) + "\\CoderBox\\Projects";
+    // The W function, as UTF-8: the A one gave the Documents folder of a user
+    // named in another script than the ANSI code page's with '?' in it
+    wchar_t path[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_MYDOCUMENTS, NULL, 0, path))) {
+        config.defaultProjectPath = PathToUtf8(std::filesystem::path(path)) + "\\CoderBox\\Projects";
     } else {
         config.defaultProjectPath = "C:\\Users\\Public\\CoderBox\\Projects";
     }
@@ -55,7 +58,7 @@ CoderBoxConfig CoderBoxConfig::Default() {
 }
 
 bool CoderBoxConfig::LoadFromFile(const std::string& path) {
-    std::ifstream file(path);
+    std::ifstream file(PathFromUtf8(path));
     if (!file.is_open()) {
         return false;
     }
@@ -100,6 +103,10 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
         else if (key == "debuggerVariablesGrouping") {
             try { debuggerVariablesGrouping = std::stoi(value); } catch (...) {}
         }
+        else if (key == "debugger") {
+            if (value == "auto" || value == "gdb" || value == "lldb" || value == "adapter") debugger = value;
+        }
+        else if (key == "debugAdapter") debugAdapter = value;
         else if (key == "showProjectTree")   showProjectTree   = (value == "true" || value == "1");
         else if (key == "showOutputConsole") showOutputConsole = (value == "true" || value == "1");
         else if (key == "showToolbar")       showToolbar       = (value == "true" || value == "1");
@@ -113,7 +120,7 @@ bool CoderBoxConfig::LoadFromFile(const std::string& path) {
 }
 
 bool CoderBoxConfig::SaveToFile(const std::string& path) const {
-    std::ofstream file(path);
+    std::ofstream file(PathFromUtf8(path));
     if (!file.is_open()) {
         return false;
     }
@@ -140,7 +147,9 @@ bool CoderBoxConfig::SaveToFile(const std::string& path) const {
 
     file << "[Debugger]\n";
     file << "debuggerVariablesDisplay=" << debuggerVariablesDisplay << "\n";
-    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n\n";
+    file << "debuggerVariablesGrouping=" << debuggerVariablesGrouping << "\n";
+    file << "debugger=" << debugger << "\n";
+    file << "debugAdapter=" << debugAdapter << "\n\n";
 
     file << "[View]\n";
     file << "showProjectTree=" << (showProjectTree ? "true" : "false") << "\n";
@@ -171,6 +180,7 @@ CoderBox::~CoderBox() {
     if (initialized) {
         Shutdown();
     }
+    WaitForCompilerDetection();
 }
 
 // ============================================================================
@@ -191,16 +201,11 @@ bool CoderBox::Initialize(const CoderBoxConfig& cfg) {
     
     std::cout << "[CoderBox] Initializing business logic layer..." << std::endl;
     
-    // Register all compiler plugins
-    std::cout << "[CoderBox] Registering compiler plugins..." << std::endl;
-    RegisterBuiltInPlugins();
-    
-    // Detect available compilers
-    std::cout << "[CoderBox] Detecting compilers..." << std::endl;
-    DetectCompilers();
-    
-    // Print plugin status
-    PrintPluginStatus();
+    // The compiler plugins find their toolchains in the background: the window
+    // opens without waiting for "javac -version" and the like, and a build
+    // waits for them only if it starts before they are done
+    std::cout << "[CoderBox] Detecting compilers in the background..." << std::endl;
+    StartCompilerDetection();
     
     // Initialize build system
     std::cout << "[CoderBox] Initializing build system..." << std::endl;
@@ -252,6 +257,7 @@ void CoderBox::Shutdown() {
     
     // Shutdown build manager
     UCBuildManager::Instance().Shutdown();
+    WaitForCompilerDetection();
     
     initialized = false;
     std::cout << "[CoderBox] Business logic shutdown complete" << std::endl;
@@ -261,40 +267,81 @@ void CoderBox::Shutdown() {
 // PLUGIN MANAGEMENT
 // ============================================================================
 
-void CoderBox::RegisterBuiltInPlugins() {
-    auto& registry = UCCompilerPluginRegistry::Instance();
-    
-    // Register all built-in compiler plugins (each guarded by CMake feature flag)
+std::vector<std::shared_ptr<IUCCompilerPlugin>> CoderBox::CreateBuiltInPlugins() {
+    std::vector<std::shared_ptr<IUCCompilerPlugin>> plugins;
+    // Each built-in plugin is guarded by its CMake feature flag
 #ifdef CODERBOX_PLUGIN_GCC_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCGCCPlugin>());
+    plugins.push_back(std::make_shared<UCGCCPlugin>(true));    // C++ (g++)
+    plugins.push_back(std::make_shared<UCGCCPlugin>(false));   // C (gcc): a project may name either
 #endif
 #ifdef CODERBOX_PLUGIN_FREEPASCAL_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCFreePascalPlugin>());
+    plugins.push_back(std::make_shared<UCFreePascalPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_RUST_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCRustPlugin>());
+    plugins.push_back(std::make_shared<UCRustPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_PYTHON_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCPythonPlugin>());
+    plugins.push_back(std::make_shared<UCPythonPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_JAVA_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCJavaPlugin>());
+    plugins.push_back(std::make_shared<UCJavaPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_GO_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCGoPlugin>());
+    plugins.push_back(std::make_shared<UCGoPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_CSHARP_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCCSharpPlugin>());
+    plugins.push_back(std::make_shared<UCCSharpPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_FORTRAN_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCFortranPlugin>());
+    plugins.push_back(std::make_shared<UCFortranPlugin>());
 #endif
 #ifdef CODERBOX_PLUGIN_LUA_ENABLED
-    registry.RegisterPlugin(std::make_shared<UCLuaPlugin>());
+    plugins.push_back(std::make_shared<UCLuaPlugin>());
 #endif
-    
-    std::cout << "[CoderBox] Registered " << registry.GetAllPlugins().size() 
+    return plugins;
+}
+
+void CoderBox::RegisterBuiltInPlugins() {
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    for (auto& plugin : CreateBuiltInPlugins()) {
+        registry.RegisterPlugin(plugin);
+    }
+    std::cout << "[CoderBox] Registered " << registry.GetAllPlugins().size()
               << " compiler plugins" << std::endl;
+}
+
+void CoderBox::StartCompilerDetection() {
+    if (compilerDetection.joinable()) return;   // already started
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    registry.BeginDetection();
+    compilerDetection = std::thread([this] {
+        auto& registry = UCCompilerPluginRegistry::Instance();
+        const auto start = std::chrono::steady_clock::now();
+        std::vector<std::shared_ptr<IUCCompilerPlugin>> plugins;
+        try {
+            // A plugin is registered once it has looked for its toolchain,
+            // so the registry never holds one that is still looking
+            plugins = CreateBuiltInPlugins();
+            for (auto& plugin : plugins) plugin->IsAvailable();
+            for (auto& plugin : plugins) registry.RegisterPlugin(plugin);
+        } catch (const std::exception& e) {
+            std::cerr << "[CoderBox] Compiler detection failed: " << e.what() << std::endl;
+        } catch (...) {
+            std::cerr << "[CoderBox] Compiler detection failed" << std::endl;
+        }
+        registry.FinishDetection();   // whatever happened: lookups stop waiting
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        std::cout << "[CoderBox] Registered " << plugins.size() << " compiler plugins in "
+                  << static_cast<int>(ms) << " ms (in the background)" << std::endl;
+        PrintPluginStatus();
+    });
+}
+
+void CoderBox::WaitForCompilerDetection() {
+    if (compilerDetection.joinable() && compilerDetection.get_id() != std::this_thread::get_id()) {
+        compilerDetection.join();
+    }
 }
 
 void CoderBox::RegisterPlugin(std::shared_ptr<IUCCompilerPlugin> plugin) {
@@ -511,47 +558,88 @@ void CoderBox::Run() {
         return;
     }
 
-    // Prefer the path the build system actually wrote (set by CMakeBuild after
-    // a successful build). Fall back to the project's configured output path
-    // for non-CMake builds.
+    // A project in a language a plugin builds (no CMake) asks the plugin how
+    // its program runs: an interpreter with the main script (Python, Lua), a
+    // runtime with the classes (Java) or the program the build wrote. Such a
+    // program runs in the project's folder, where it finds its own files
+    std::vector<std::string> runCommand;
+    std::string workDir;
+    ProcessEnvironment runEnvironment;   // the plugin's, for its run command
+    if (!activeProject->cmake.enabled) {
+        // Run is pressed on the window's thread, which does not wait for the
+        // compiler search a moment after startup (a build does)
+        if (UCCompilerPluginRegistry::Instance().IsDetecting()) {
+            if (onError) onError("CoderBox is still looking for the compilers on this computer.\n\n"
+                                 "Run again in a moment.");
+            return;
+        }
+        auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(activeProject->primaryCompiler);
+        if (plugin) {
+            // The interpreter or runtime that goes with the project's compiler
+            if (const std::string problem = UCBuildManager::UseProjectCompiler(*plugin, *activeProject);
+                !problem.empty()) {
+                if (onError) onError(problem);
+                return;
+            }
+            std::vector<std::string> sources;
+            for (const auto* file : activeProject->GetSourceFiles()) sources.push_back(file->absolutePath);
+            sources = UCBuildManager::SourcesForPlugin(*plugin, sources);
+            runCommand = plugin->GetRunCommand(
+                sources, activeProject->ResolveBuildConfiguration(activeProject->GetActiveConfiguration()),
+                lastBuildResult);
+            runEnvironment = plugin->GetRunEnvironment();
+            workDir = activeProject->rootDirectory;
+        }
+    }
+
+    // Otherwise the program the build wrote: prefer the path the build system
+    // actually wrote (set by CMakeBuild after a successful build), else the
+    // project's configured output path
     std::string outputPath;
-    if (!lastBuildResult.outputFile.empty()) {
-        outputPath = lastBuildResult.outputFile;
-    } else {
-        // Config-aware fallback shared with the debug launcher: for CMake
-        // projects this resolves under cmake-build-debug / cmake-build-release.
-        outputPath = activeProject->ResolveExecutablePath();
+    if (runCommand.empty()) {
+        if (!lastBuildResult.outputFile.empty()) {
+            outputPath = lastBuildResult.outputFile;
+        } else {
+            // Config-aware fallback shared with the debug launcher: for CMake
+            // projects this resolves under cmake-build-debug / cmake-build-release.
+            outputPath = activeProject->ResolveExecutablePath();
+        }
+        runCommand = {outputPath};
+    } else if (runCommand.size() == 1) {
+        outputPath = runCommand.front();   // a program of its own, which has to be built
     }
 
     // Run (without Build) can be pressed before anything was built.
     std::error_code ec;
-    const std::filesystem::path binFile(std::u8string(outputPath.begin(), outputPath.end()));
-    if (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec)) {
+    const std::filesystem::path binFile = PathFromUtf8(outputPath);
+    if (runCommand.size() == 1 && (outputPath.empty() || !std::filesystem::is_regular_file(binFile, ec))) {
         if (onError) onError("There is no built program to run yet" +
                              (outputPath.empty() ? std::string(".") : ":\n" + outputPath) +
                              "\n\nUse Build & Run to build it first.");
         return;
     }
 
-    std::cout << "[CoderBox] Running: " << outputPath << std::endl;
+    std::string shown;
+    for (const auto& part : runCommand) shown += (shown.empty() ? "" : " ") + part;
+    std::cout << "[CoderBox] Running: " << shown << std::endl;
     SetState(CoderBoxState::Running);
 
     // Run on a worker thread so the UI stays responsive and stdout streams
     // through onRunOutput.
-    std::string binPath = outputPath;
-    std::string workDir;
-    {
+    std::string binPath = runCommand.front();
+    std::vector<std::string> runArgs(runCommand.begin() + 1, runCommand.end());
+    if (workDir.empty()) {
         size_t slash = binPath.find_last_of("/\\");
         workDir = (slash == std::string::npos) ? std::string(".") : binPath.substr(0, slash);
     }
 
     auto stopper = std::make_shared<ProcessStopper>();
     runStopper = stopper;
-    std::thread([this, binPath, workDir, stopper]() {
+    std::thread([this, binPath, runArgs, workDir, stopper, runEnvironment]() {
         auto lineCb = [this](const std::string& line) {
             if (onRunOutput) onRunOutput(line + "\n");
         };
-        int exitCode = ExecuteProcess(binPath, {}, workDir, lineCb, lineCb, stopper.get());
+        int exitCode = ExecuteProcess(binPath, runArgs, workDir, lineCb, lineCb, stopper.get(), runEnvironment);
         if (stopper->StopRequested() && onRunOutput) onRunOutput("\n[Stopped]");
         if (onRunComplete) onRunComplete(exitCode);
         SetState(CoderBoxState::Ready);
@@ -591,9 +679,9 @@ bool CoderBox::LoadConfig() {
 
 std::string CoderBox::GetConfigFilePath() const {
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_APPDATA, NULL, 0, path))) {
-        return std::string(path) + "\\CoderBox\\config.ini";
+    wchar_t path[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, path))) {
+        return PathToUtf8(std::filesystem::path(path)) + "\\CoderBox\\config.ini";
     }
     return "coderbox.ini";
 #else

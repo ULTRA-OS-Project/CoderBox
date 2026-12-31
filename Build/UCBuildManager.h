@@ -8,6 +8,7 @@
 #include "IUCCompilerPlugin.h"
 #include "UCBuildOutput.h"
 #include "../Project/UCCoderBoxProject.h"
+#include "UCProcess.h"
 #include <thread>
 #include <mutex>
 #include <queue>
@@ -16,61 +17,10 @@
 #include <memory>
 #include <functional>
 #include <atomic>
+#include <utility>
 
 namespace UltraCanvas {
 namespace CoderBox {
-
-// Fork+exec a process and stream stdout/stderr line-by-line through callbacks.
-// Implemented in UCBuildManager.cpp (platform-specific). Returns exit code,
-// or -1 on spawn failure. Pass nullptr for errorCallback to merge stderr into
-// stdout (errorCallback unset -> outputCallback receives both streams).
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback);
-
-// Lets another thread end a process ExecuteProcess started: Build > Stop for a
-// running program or a build. Stop() ends the process (POSIX: its whole
-// process group, SIGTERM and SIGKILL two seconds later; Windows:
-// TerminateProcess); one asked to stop before it started is ended as it
-// starts. One stopper per run.
-class ProcessStopper {
-public:
-    void Stop();
-    bool StopRequested() const { return stopRequested.load(); }
-    void Reset() { stopRequested = false; }   // before the next run
-
-    // ExecuteProcess's side: the process it started, and when it ended.
-#ifdef _WIN32
-    // jobHandle: the job the process was put in, which Stop ends as a whole
-    // (nullptr: the process alone).
-    void Attach(void* processHandle, void* jobHandle);
-#else
-    void Attach(int processId);
-#endif
-    void Detach();
-
-private:
-    std::mutex mutex;
-    std::atomic<bool> stopRequested{false};
-#ifdef _WIN32
-    void* process = nullptr;
-    void* job = nullptr;
-#else
-    int pid = -1;
-#endif
-};
-
-// ExecuteProcess that a ProcessStopper can end (nullptr: like the one above).
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback,
-    ProcessStopper* stopper);
 
 // ============================================================================
 // BUILD STATE
@@ -280,6 +230,37 @@ public:
      * @brief Get number of queued builds
      */
     size_t GetQueuedBuildCount() const;
+
+    /**
+     * @brief The sources of a project @p plugin compiles: C and C++ for GCC,
+     *        else the files the plugin says it can compile
+     */
+    static std::vector<std::string> SourcesForPlugin(IUCCompilerPlugin& plugin,
+                                                     const std::vector<std::string>& sourceFiles);
+
+    /**
+     * @brief Point @p plugin at the compiler @p project names, or back at the
+     *        one CoderBox found when it names none. A project that names only
+     *        a kind (C#: "mcs") gets the compiler of that kind CoderBox finds.
+     *        Plugins are shared, so this runs before each build and run.
+     * @return Empty, or why the project's compiler cannot be used (it names a
+     *         file that is not there)
+     */
+    static std::string UseProjectCompiler(IUCCompilerPlugin& plugin, const UCCoderBoxProject& project);
+
+    /**
+     * @brief Which kind of compiler the program at @p path is, by its own
+     *        answer: for C#, "dotnet", "mcs", "csc" or "mono" (a plugin's
+     *        GetCompilerKinds()); empty when it does not say, or when the
+     *        language has one kind
+     */
+    static std::string IdentifyCompilerKind(CompilerType type, const std::string& path);
+
+    /**
+     * @brief The compiler @p plugin found on this computer, whatever a project
+     *        set since; empty when it found none
+     */
+    static std::string FoundCompilerPath(IUCCompilerPlugin& plugin);
     
     /**
      * @brief Get current project being built
@@ -440,6 +421,9 @@ private:
     std::atomic<bool> buildInProgress{false};
     std::atomic<bool> cancelRequested{false};
     ProcessStopper buildStopper;   // ends the cmake run Cancel asks to stop
+    // The plugin whose CompileSync is running (its Cancel ends that build)
+    std::mutex compilingPluginMutex;
+    std::shared_ptr<IUCCompilerPlugin> compilingPlugin;
     std::atomic<bool> shutdownRequested{false};
     std::atomic<BuildState> currentState{BuildState::Idle};
     std::atomic<float> buildProgress{0.0f};
@@ -466,64 +450,6 @@ private:
     std::string workingDirectory;
     bool initialized = false;
 };
-
-// ============================================================================
-// PROCESS UTILITIES
-// ============================================================================
-
-/**
- * @brief Execute a process and capture output
- * @param command Command to execute
- * @param args Command arguments
- * @param workDir Working directory
- * @param outputCallback Callback for each line of output
- * @param errorCallback Callback for each line of error output
- * @return Process exit code
- */
-int ExecuteProcess(
-    const std::string& command,
-    const std::vector<std::string>& args,
-    const std::string& workDir,
-    std::function<void(const std::string&)> outputCallback,
-    std::function<void(const std::string&)> errorCallback = nullptr
-);
-
-#ifdef _WIN32
-/**
- * @brief Read a child process's output and error pipes at the same time
- *
- * Reads until both pipes are closed - the error pipe on a thread of its own,
- * the output pipe on the calling thread - and hands each piece over as it
- * arrives. The two callbacks are never called at once, so they may share
- * state without a lock. Reading one pipe to its end before the other stalls
- * a program that fills the other one (a pipe holds a few KB).
- * @param outputPipe, errorPipe The pipes' read ends (HANDLEs)
- * @param onOutput, onError Each piece read (either may be empty: still read)
- */
-void ReadPipesTogether(void* outputPipe, void* errorPipe,
-                       const std::function<void(const char* data, size_t size)>& onOutput,
-                       const std::function<void(const char* data, size_t size)>& onError);
-#endif
-
-/**
- * @brief Check if a command exists in PATH
- */
-bool CommandExists(const std::string& command);
-
-/**
- * @brief Find full path to command
- */
-std::string FindCommand(const std::string& command);
-
-/**
- * @brief Get environment variable
- */
-std::string GetEnvVar(const std::string& name);
-
-/**
- * @brief Set environment variable for child processes
- */
-void SetEnvVar(const std::string& name, const std::string& value);
 
 } // namespace CoderBox
 } // namespace UltraCanvas

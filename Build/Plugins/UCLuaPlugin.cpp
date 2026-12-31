@@ -6,21 +6,15 @@
 
 #include "UCLuaPlugin.h"
 #include "../UCBuildManager.h"
+#include "../UCPathUtf8.h"
 #include <algorithm>
+#include <filesystem>
 #include <sstream>
 #include <fstream>
 #include <regex>
 #include <cstdlib>
 #include <chrono>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <sys/wait.h>
-#include <signal.h>
-#include <fcntl.h>
-#endif
+#include <thread>
 
 namespace UltraCanvas {
 namespace CoderBox {
@@ -88,7 +82,7 @@ std::string UCLuaPlugin::GetPluginVersion() const {
 }
 
 CompilerType UCLuaPlugin::GetCompilerType() const {
-    return CompilerType::Custom;
+    return CompilerType::Lua;
 }
 
 std::string UCLuaPlugin::GetCompilerName() const {
@@ -228,7 +222,7 @@ bool UCLuaPlugin::DetectImplementation(LuaImplementation impl, const std::string
             detectedImpls[impl] = path;
             
             // Parse version
-            std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
+            static const std::regex versionRegex(R"((\d+\.\d+\.?\d*))");
             std::smatch match;
             if (std::regex_search(combined, match, versionRegex)) {
                 implVersions[impl] = match[1].str();
@@ -322,13 +316,13 @@ void UCLuaPlugin::CompileAsync(
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Build already in progress"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Build already in progress"});
         if (onComplete) onComplete(result);
         return;
     }
     
     buildInProgress = true;
-    cancelRequested = false;
+   
     
     buildThread = std::thread([this, sourceFiles, config, onComplete, onOutputLine, onProgress]() {
         BuildResult result = CompileSync(sourceFiles, config);
@@ -340,29 +334,86 @@ void UCLuaPlugin::CompileAsync(
 BuildResult UCLuaPlugin::CompileSync(
     const std::vector<std::string>& sourceFiles,
     const BuildConfiguration& config) {
+    PluginRuns::Scope build(runs);   // what Cancel ends
     
     if (sourceFiles.empty()) {
         BuildResult result;
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "No source files"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "No source files"});
         return result;
     }
     
-    // For Lua, "compile" means run the script
-    return RunScript(sourceFiles[0], config.extraArgs);
+    // Build checks every file with `luac -p` (parse only), and Run runs the
+    // program. Without a luac that works (LuaJIT, a bare interpreter) the
+    // build runs the main script, as it always did
+    const std::string luac = GetCompilerExecutable();
+    std::string probeOut, probeErr;
+    int probeCode = -1;
+    if (pluginConfig.activeImpl == LuaImplementation::LuaJIT ||
+        !ExecuteCommand({luac, "-v"}, probeOut, probeErr, probeCode) || probeCode != 0) {
+        return RunScript(PickMainSource(sourceFiles, {"main.lua", "init.lua"}), config.extraArgs);
+    }
+
+    BuildResult result;
+    std::vector<std::string> args = {luac, "-p"};
+    for (const auto& file : sourceFiles) args.push_back(file);
+    std::string output, error;
+    int exitCode = -1;
+    auto startTime = std::chrono::steady_clock::now();
+    if (!ExecuteCommand(args, output, error, exitCode)) {
+        result.errorCount = 1;
+        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run " + luac});
+        return result;
+    }
+    result.buildTimeSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+    result.rawOutput = output + error;   // shown in the Build tab
+    result.exitCode = exitCode;
+
+    std::istringstream lines(output + error);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.empty()) continue;
+        CompilerMessage msg = ParseOutputLine(line);
+        // Lua shortens a long path to ".../tail": give back the source's own
+        if (msg.filePath.rfind("...", 0) == 0) {
+            const std::string tail = msg.filePath.substr(3);
+            for (const auto& file : sourceFiles) {
+                if (file.size() >= tail.size() && file.compare(file.size() - tail.size(), tail.size(), tail) == 0) {
+                    msg.filePath = file;
+                    break;
+                }
+            }
+        }
+        if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
+            result.messages.push_back(msg);
+            result.errorCount++;
+        } else if (msg.type == CompilerMessageType::Warning) {
+            result.messages.push_back(msg);
+            result.warningCount++;
+        }
+    }
+    result.success = (exitCode == 0);
+    result.outputFile = PickMainSource(sourceFiles, {"main.lua", "init.lua"});
+    return result;
+}
+
+// Run: the interpreter with the main script (main.lua, else the first) and
+// its arguments
+std::vector<std::string> UCLuaPlugin::GetRunCommand(
+    const std::vector<std::string>& sourceFiles,
+    const BuildConfiguration& config,
+    const BuildResult& lastBuild) {
+    (void)lastBuild;
+    std::string script = PickMainSource(sourceFiles, {"main.lua", "init.lua"});
+    if (script.empty()) return {};
+    std::vector<std::string> args = {GetInterpreterExecutable(), script};
+    for (const auto& arg : config.extraArgs) args.push_back(arg);
+    return args;
 }
 
 void UCLuaPlugin::Cancel() {
-    cancelRequested = true;
-    if (currentProcess) {
-#ifdef _WIN32
-        TerminateProcess(currentProcess, 1);
-#else
-        kill(reinterpret_cast<pid_t>(reinterpret_cast<intptr_t>(currentProcess)), SIGTERM);
-#endif
-        currentProcess = nullptr;
-    }
+    runs.Cancel();   // the build in progress, the program it runs included
 }
 
 bool UCLuaPlugin::IsBuildInProgress() const {
@@ -381,12 +432,15 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     msg.message = line;
     
     // Lua error format: lua: file.lua:10: message
-    // Or: file.lua:10: message
-    std::regex luaErrorRegex(R"(^(?:lua[^:]*:\s*)?([^:]+):(\d+):\s*(.+)$)");
+    // Or: file.lua:10: message. The interpreter names itself as it was
+    // started ("/usr/bin/lua:", "luajit:", "C:\Program Files\Lua\lua.exe:"),
+    // and on Windows the file's path may start with a drive ("C:\src\a.lua:10:")
+    static const std::regex luaErrorRegex(
+        R"(^(?:(?:[A-Za-z]:)?[^:]*?[Ll]ua[^:\\/]*:\s+)?((?:[A-Za-z]:)?[^:]+):(\d+):\s*(.+)$)");
     std::smatch match;
     
     if (std::regex_search(line, match, luaErrorRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = match[3].str();
         
@@ -411,9 +465,9 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Teal error format: file.tl:10:5: error message
-    std::regex tealErrorRegex(R"(^([^:]+):(\d+):(\d+):\s*(.+)$)");
+    static const std::regex tealErrorRegex(R"(^((?:[A-Za-z]:)?[^:]+):(\d+):(\d+):\s*(.+)$)");
     if (std::regex_search(line, match, tealErrorRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.column = std::stoi(match[3].str());
         msg.message = match[4].str();
@@ -429,9 +483,9 @@ CompilerMessage UCLuaPlugin::ParseOutputLine(const std::string& line) {
     }
     
     // Traceback entry: [C]: in function 'xxx' or file.lua:10: in function 'xxx'
-    std::regex traceRegex(R"(^\s*([^:]+):(\d+):\s*in\s+(.+)$)");
+    static const std::regex traceRegex(R"(^\s*((?:[A-Za-z]:)?[^:]+):(\d+):\s*in\s+(.+)$)");
     if (std::regex_search(line, match, traceRegex)) {
-        msg.file = match[1].str();
+        msg.filePath = match[1].str();
         msg.line = std::stoi(match[2].str());
         msg.message = "in " + match[3].str();
         msg.type = CompilerMessageType::Note;
@@ -445,7 +499,7 @@ LuaSyntaxError UCLuaPlugin::ParseSyntaxError(const std::string& output) {
     LuaSyntaxError err;
     
     // lua: file.lua:10: syntax error near 'end'
-    std::regex syntaxRegex(R"(([^:]+):(\d+):\s*(.+?)(?:\s+near\s+'([^']+)')?$)");
+    static const std::regex syntaxRegex(R"(([^:]+):(\d+):\s*(.+?)(?:\s+near\s+'([^']+)')?$)");
     std::smatch match;
     
     if (std::regex_search(output, match, syntaxRegex)) {
@@ -479,7 +533,7 @@ LuaRuntimeError UCLuaPlugin::ParseRuntimeError(const std::string& output) {
             }
         } else {
             // First error line
-            std::regex errRegex(R"(([^:]+):(\d+):\s*(.+)$)");
+            static const std::regex errRegex(R"(([^:]+):(\d+):\s*(.+)$)");
             std::smatch match;
             if (std::regex_search(line, match, errRegex)) {
                 err.file = match[1].str();
@@ -560,46 +614,24 @@ BuildResult UCLuaPlugin::RunScript(const std::string& scriptFile,
     std::string output, error;
     int exitCode;
     
-    // Set up environment with package paths
-    std::string oldPath, oldCPath;
-    if (!pluginConfig.packagePaths.empty()) {
-        const char* p = std::getenv("LUA_PATH");
-        if (p) oldPath = p;
-#ifdef _WIN32
-        _putenv_s("LUA_PATH", BuildPackagePath().c_str());
-#else
-        setenv("LUA_PATH", BuildPackagePath().c_str(), 1);
-#endif
-    }
-    if (!pluginConfig.cPaths.empty()) {
-        const char* p = std::getenv("LUA_CPATH");
-        if (p) oldCPath = p;
-#ifdef _WIN32
-        _putenv_s("LUA_CPATH", BuildCPath().c_str());
-#else
-        setenv("LUA_CPATH", BuildCPath().c_str(), 1);
-#endif
-    }
+    // The package paths are the program's LUA_PATH / LUA_CPATH: setting them
+    // in CoderBox's environment (setenv) reached every program another
+    // thread started meanwhile, and LUA_CPATH was never put back
+    ProcessEnvironment environment;
+    if (!pluginConfig.packagePaths.empty()) environment.emplace_back("LUA_PATH", BuildPackagePath());
+    if (!pluginConfig.cPaths.empty()) environment.emplace_back("LUA_CPATH", BuildCPath());
     
     auto startTime = std::chrono::steady_clock::now();
-    bool executed = ExecuteCommand(cmdArgs, output, error, exitCode);
+    bool executed = ExecuteCommand(cmdArgs, output, error, exitCode, "", environment);
+    result.rawOutput = output + (!output.empty() && !error.empty() && output.back() != '\n' ? "\n" : "") + error;   // shown in the Build tab
+    result.exitCode = exitCode;
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
-    
-    // Restore environment
-    if (!pluginConfig.packagePaths.empty()) {
-#ifdef _WIN32
-        _putenv_s("LUA_PATH", oldPath.c_str());
-#else
-        if (oldPath.empty()) unsetenv("LUA_PATH");
-        else setenv("LUA_PATH", oldPath.c_str(), 1);
-#endif
-    }
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!executed) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "Failed to run Lua"});
+        result.messages.push_back({CompilerMessageType::FatalError, "", 0, 0, "", "Failed to run Lua"});
         return result;
     }
     
@@ -618,6 +650,12 @@ BuildResult UCLuaPlugin::RunScript(const std::string& scriptFile,
         while (std::getline(iss, line)) {
             if (line.empty()) continue;
             CompilerMessage msg = ParseOutputLine(line);
+            // Lua shortens a long path to ".../tail": give back the script's own
+            if (msg.filePath.rfind("...", 0) == 0 && scriptFile.size() >= msg.filePath.size() - 3 &&
+                scriptFile.compare(scriptFile.size() - (msg.filePath.size() - 3), std::string::npos,
+                                   msg.filePath, 3, std::string::npos) == 0) {
+                msg.filePath = scriptFile;
+            }
             if (msg.type == CompilerMessageType::Error || msg.type == CompilerMessageType::FatalError) {
                 result.messages.push_back(msg);
                 result.errorCount++;
@@ -651,7 +689,7 @@ BuildResult UCLuaPlugin::RunCode(const std::string& code,
     auto startTime = std::chrono::steady_clock::now();
     ExecuteCommand(args, output, error, exitCode);
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (onOutput) {
         if (!output.empty()) onOutput(output);
@@ -679,120 +717,26 @@ BuildResult UCLuaPlugin::RunScriptWithTimeout(const std::string& scriptFile,
                                               std::function<void(const std::string&)> onOutput) {
     BuildResult result;
     
-    std::vector<std::string> args = {GetInterpreterExecutable(), scriptFile};
-    std::string output, error; int exitCode;
-    
-#ifndef _WIN32
-    // Fork and exec with timeout monitoring
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) {
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Failed to create pipes"});
+    RunOptions options;
+    options.stopper = runs.Stopper();
+    options.timeLimit = std::chrono::seconds(timeoutSeconds);
+    const ProgramRun run = RunProgram({GetInterpreterExecutable(), scriptFile}, options);
+    if (!run.started) {
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Failed to run Lua"});
         result.errorCount = 1;
-        return result;
-    }
-    
-    pid_t pid = fork();
-    if (pid == -1) {
-        close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Failed to fork process"});
-        result.errorCount = 1;
-        return result;
-    }
-    
-    if (pid == 0) {
-        // Child process
-        close(op[0]); close(ep[0]);
-        dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO);
-        close(op[1]); close(ep[1]);
-        std::vector<char*> ca;
-        for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str()));
-        ca.push_back(nullptr);
-        execvp(ca[0], ca.data());
-        _exit(127);
-    }
-    
-    close(op[1]); close(ep[1]);
-    
-    // Monitor with timeout
-    auto startTime = std::chrono::steady_clock::now();
-    bool timedOut = false;
-    
-    // Set non-blocking
-    fcntl(op[0], F_SETFL, O_NONBLOCK);
-    fcntl(ep[0], F_SETFL, O_NONBLOCK);
-    
-    while (true) {
-        int status;
-        pid_t w = waitpid(pid, &status, WNOHANG);
-        
-        if (w == pid) {
-            // Process finished
-            if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
-            else if (WIFSIGNALED(status)) exitCode = 128 + WTERMSIG(status);
-            break;
-        }
-        
-        // Check timeout
-        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::steady_clock::now() - startTime).count();
-        if (elapsed >= timeoutSeconds) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            timedOut = true;
-            exitCode = -1;
-            break;
-        }
-        
-        // Read available output
-        char buf[4096];
-        ssize_t n;
-        while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-        while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
-        
-        usleep(10000); // 10ms
-    }
-    
-    // Read remaining output
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; output += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; error += buf; }
-    close(op[0]); close(ep[0]);
-    
-    if (timedOut) {
-        result.messages.push_back({CompilerMessageType::Error, scriptFile, 0, 0, 
+    } else if (run.timedOut) {
+        result.messages.push_back({CompilerMessageType::Error, scriptFile, 0, 0,
             "Script execution timed out after " + std::to_string(timeoutSeconds) + " seconds"});
         result.errorCount = 1;
     }
-#else
-    // Windows: simpler approach using thread
-    std::atomic<bool> finished{false};
-    std::thread execThread([&]() {
-        ExecuteCommand(args, output, error, exitCode);
-        finished = true;
-    });
-    
-    auto startTime = std::chrono::steady_clock::now();
-    while (!finished) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::steady_clock::now() - startTime).count();
-        if (elapsed >= timeoutSeconds) {
-            Cancel();
-            result.messages.push_back({CompilerMessageType::Error, scriptFile, 0, 0,
-                "Script execution timed out after " + std::to_string(timeoutSeconds) + " seconds"});
-            result.errorCount = 1;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    if (execThread.joinable()) execThread.join();
-#endif
     
     if (onOutput) {
-        if (!output.empty()) onOutput(output);
-        if (!error.empty()) onOutput(error);
+        if (!run.output.empty()) onOutput(run.output);
+        if (!run.error.empty()) onOutput(run.error);
     }
     
-    result.success = (exitCode == 0 && result.errorCount == 0);
+    result.exitCode = run.exitCode;
+    result.success = (run.exitCode == 0 && result.errorCount == 0);
     return result;
 }
 
@@ -830,10 +774,10 @@ LuaBytecodeInfo UCLuaPlugin::CompileToBytecode(const std::string& sourceFile,
     
     if (ExecuteCommand(args, output, error, exitCode) && exitCode == 0) {
         // Get file sizes
-        std::ifstream srcFile(sourceFile, std::ios::binary | std::ios::ate);
+        std::ifstream srcFile(PathFromUtf8(sourceFile), std::ios::binary | std::ios::ate);
         if (srcFile) info.sourceSize = srcFile.tellg();
         
-        std::ifstream outBin(outFile, std::ios::binary | std::ios::ate);
+        std::ifstream outBin(PathFromUtf8(outFile), std::ios::binary | std::ios::ate);
         if (outBin) info.bytecodeSize = outBin.tellg();
         
         info.stripped = pluginConfig.stripDebugInfo;
@@ -867,7 +811,7 @@ std::string UCLuaPlugin::DumpBytecode(const std::string& sourceFile) {
 }
 
 bool UCLuaPlugin::IsBytecodeFile(const std::string& file) {
-    std::ifstream f(file, std::ios::binary);
+    std::ifstream f(PathFromUtf8(file), std::ios::binary);
     if (!f) return false;
     
     char header[4];
@@ -910,7 +854,7 @@ BuildResult UCLuaPlugin::CheckSyntax(const std::string& sourceFile) {
     auto startTime = std::chrono::steady_clock::now();
     ExecuteCommand(args, output, error, exitCode);
     auto endTime = std::chrono::steady_clock::now();
-    result.buildTime = std::chrono::duration<float>(endTime - startTime).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(endTime - startTime).count();
     
     if (!error.empty()) {
         std::istringstream iss(error);
@@ -931,18 +875,18 @@ BuildResult UCLuaPlugin::CheckSyntax(const std::string& sourceFile) {
 
 BuildResult UCLuaPlugin::CheckSyntaxCode(const std::string& code) {
     // Write to temp file and check
-    std::string tempFile = "/tmp/lua_syntax_check.lua";
-#ifdef _WIN32
-    tempFile = std::getenv("TEMP") ? std::string(std::getenv("TEMP")) + "\\lua_syntax_check.lua" : "lua_syntax_check.lua";
-#endif
+    // In the temporary folder, as UTF-8 (a user name with an accent is in it)
+    std::error_code tempError;
+    const std::filesystem::path tempPath = std::filesystem::temp_directory_path(tempError) / "lua_syntax_check.lua";
+    const std::string tempFile = PathToUtf8(tempPath);
     
-    std::ofstream out(tempFile);
+    std::ofstream out(tempPath, std::ios::binary);
     out << code;
     out.close();
     
     auto result = CheckSyntax(tempFile);
     
-    std::remove(tempFile.c_str());
+    std::filesystem::remove(tempPath, tempError);
     return result;
 }
 
@@ -953,7 +897,7 @@ BuildResult UCLuaPlugin::CheckSyntaxCode(const std::string& code) {
 std::vector<LuaFunctionInfo> UCLuaPlugin::ScanFunctions(const std::string& sourceFile) {
     std::vector<LuaFunctionInfo> functions;
     
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file) return functions;
     
     std::stringstream buffer;
@@ -972,11 +916,11 @@ void UCLuaPlugin::ParseFunctionsFromSource(const std::string& source,
     int lineNum = 0;
     
     // Patterns for function definitions
-    std::regex globalFuncRegex(R"(^\s*function\s+(\w+)\s*\(([^)]*)\))");
-    std::regex localFuncRegex(R"(^\s*local\s+function\s+(\w+)\s*\(([^)]*)\))");
-    std::regex methodRegex(R"(^\s*function\s+(\w+):(\w+)\s*\(([^)]*)\))");
-    std::regex tableFuncRegex(R"(^\s*function\s+(\w+)\.(\w+)\s*\(([^)]*)\))");
-    std::regex localAssignRegex(R"(^\s*local\s+(\w+)\s*=\s*function\s*\(([^)]*)\))");
+    static const std::regex globalFuncRegex(R"(^\s*function\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex localFuncRegex(R"(^\s*local\s+function\s+(\w+)\s*\(([^)]*)\))");
+    static const std::regex methodRegex(R"(^\s*function\s+(\w+):(\w+)\s*\(([^)]*)\))");
+    static const std::regex tableFuncRegex(R"(^\s*function\s+(\w+)\.(\w+)\s*\(([^)]*)\))");
+    static const std::regex localAssignRegex(R"(^\s*local\s+(\w+)\s*=\s*function\s*\(([^)]*)\))");
     
     while (std::getline(iss, line)) {
         lineNum++;
@@ -1073,15 +1017,15 @@ void UCLuaPlugin::ParseFunctionsFromSource(const std::string& source,
 std::vector<LuaGlobalInfo> UCLuaPlugin::ScanGlobals(const std::string& sourceFile) {
     std::vector<LuaGlobalInfo> globals;
     
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file) return globals;
     
     std::string line;
     int lineNum = 0;
     
     // Simple pattern: global assignment at start of line (not local)
-    std::regex globalRegex(R"(^(\w+)\s*=)");
-    std::regex localRegex(R"(^\s*local\s)");
+    static const std::regex globalRegex(R"(^(\w+)\s*=)");
+    static const std::regex localRegex(R"(^\s*local\s)");
     
     while (std::getline(file, line)) {
         lineNum++;
@@ -1105,11 +1049,11 @@ std::vector<LuaGlobalInfo> UCLuaPlugin::ScanGlobals(const std::string& sourceFil
 std::vector<std::string> UCLuaPlugin::ScanRequires(const std::string& sourceFile) {
     std::vector<std::string> requiredModules;
     
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (!file) return requiredModules;
     
     std::string line;
-    std::regex requireRegex(R"(require\s*[\(\s]["']([^"']+)["']\s*\)?)");
+    static const std::regex requireRegex(R"(require\s*[\(\s]["']([^"']+)["']\s*\)?)");
     
     while (std::getline(file, line)) {
         std::smatch match;
@@ -1137,17 +1081,17 @@ LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
     info.requiredModules = ScanRequires(sourceFile);
     
     // Scan for exports (return table at end)
-    std::ifstream file(sourceFile);
+    std::ifstream file(PathFromUtf8(sourceFile));
     if (file) {
         std::string content((std::istreambuf_iterator<char>(file)),
                             std::istreambuf_iterator<char>());
         
         // Look for "return { ... }" or "return M" pattern
-        std::regex returnTableRegex(R"(return\s*\{([^}]+)\})");
+        static const std::regex returnTableRegex(R"(return\s*\{([^}]+)\})");
         std::smatch match;
         if (std::regex_search(content, match, returnTableRegex)) {
             std::string exports = match[1].str();
-            std::regex keyRegex(R"((\w+)\s*=)");
+            static const std::regex keyRegex(R"((\w+)\s*=)");
             std::sregex_iterator iter(exports.begin(), exports.end(), keyRegex);
             std::sregex_iterator end;
             while (iter != end) {
@@ -1166,117 +1110,101 @@ LuaModuleInfo UCLuaPlugin::AnalyzeModule(const std::string& sourceFile) {
 
 bool UCLuaPlugin::StartRepl(std::function<void(const std::string&)> onOutput) {
     if (IsReplRunning()) return false;
+    StopRepl();   // one that ended by itself: its thread joined
     
-    replSession = std::make_unique<LuaReplSession>();
-    replSession->isRunning = true;
-    replSession->onOutput = onOutput;
-    
-#ifndef _WIN32
-    // Create pipes for communication
-    int inPipe[2], outPipe[2];
-    if (pipe(inPipe) == -1 || pipe(outPipe) == -1) {
-        replSession.reset();
+    auto session = std::make_unique<LuaReplSession>();
+    session->onOutput = std::move(onOutput);
+    if (!session->process.Start({GetInterpreterExecutable(), "-i"}, {}, PipedProcess::ErrorOutput::WithOutput)) {
         return false;
     }
+    session->isRunning = true;
     
-    pid_t pid = fork();
-    if (pid == -1) {
-        close(inPipe[0]); close(inPipe[1]);
-        close(outPipe[0]); close(outPipe[1]);
-        replSession.reset();
-        return false;
-    }
-    
-    if (pid == 0) {
-        // Child: run Lua in interactive mode
-        close(inPipe[1]); close(outPipe[0]);
-        dup2(inPipe[0], STDIN_FILENO);
-        dup2(outPipe[1], STDOUT_FILENO);
-        dup2(outPipe[1], STDERR_FILENO);
-        close(inPipe[0]); close(outPipe[1]);
-        
-        execlp(GetInterpreterExecutable().c_str(), "lua", "-i", nullptr);
-        _exit(127);
-    }
-    
-    // Parent
-    close(inPipe[0]); close(outPipe[1]);
-    replSession->inputFd = inPipe[1];
-    replSession->outputFd = outPipe[0];
-    replSession->pid = pid;
-    
-    // Set non-blocking on output
-    fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
-    
-    // Start output reader thread
-    replSession->readerThread = std::thread([this]() {
-        char buf[4096];
-        while (replSession && replSession->isRunning) {
-            ssize_t n = read(replSession->outputFd, buf, sizeof(buf)-1);
-            if (n > 0) {
-                buf[n] = '\0';
-                if (replSession->onOutput) replSession->onOutput(std::string(buf));
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // The session outlives its thread: StopRepl joins it before the reset
+    LuaReplSession* s = session.get();
+    session->readerThread = std::thread([s] {
+        char buffer[4096];
+        for (;;) {
+            const int n = s->process.ReadOutput(buffer, static_cast<int>(sizeof(buffer)), 100);
+            if (n < 0) break;                     // lua has ended
+            if (n > 0) s->Received(std::string(buffer, static_cast<size_t>(n)));
+            if (n == 0 && !s->isRunning) break;   // stopped, and something else holds its output open
         }
+        s->isRunning = false;
     });
-#else
-    // Windows: simplified approach using RunCode for each input
-    replSession->inputFd = -1;
-    replSession->outputFd = -1;
-#endif
     
+    replSession = std::move(session);
     return true;
 }
 
 bool UCLuaPlugin::SendReplInput(const std::string& input) {
     if (!IsReplRunning()) return false;
-    
-#ifndef _WIN32
-    if (replSession->inputFd >= 0) {
-        std::string line = input + "\n";
-        ssize_t written = write(replSession->inputFd, line.c_str(), line.size());
-        if (written > 0) {
-            replSession->history.push_back(input);
-            return true;
-        }
-        return false;
-    }
-#endif
-    
-    // Fallback: Execute input as code
-    auto result = RunCode(input, replSession->onOutput);
+    if (!replSession->Send(input)) return false;
     replSession->history.push_back(input);
-    
-    return result.success;
+    return true;
+}
+
+bool LuaReplSession::Send(const std::string& line) {
+    std::lock_guard<std::mutex> lock(outputMutex);
+    if (!prompted) {
+        waiting.push_back(line);
+        return true;
+    }
+    return Write(line);
+}
+
+bool LuaReplSession::Write(const std::string& line) {
+    if (!process.Write(line + "\n")) return false;
+    if (echo == Echo::No) {
+        if (onOutput) onOutput(line + "\n");
+    } else if (echo == Echo::Unknown) {
+        unechoed.push_back(line);
+    }
+    return true;
+}
+
+void LuaReplSession::Received(std::string text) {
+    std::lock_guard<std::mutex> lock(outputMutex);
+    if (!prompted) {
+        if (onOutput) onOutput(text);
+        // Its banner ends a line, its prompt does not: it reads its first line now
+        if (!text.empty() && text.back() != '\n') {
+            prompted = true;
+            for (const auto& line : waiting) Write(line);
+            waiting.clear();
+        }
+        return;
+    }
+    if (echo == Echo::Unknown && !unechoed.empty()) {
+        // The first answer after a line: that line again, or what it did
+        const std::string first = unechoed.front() + "\n";
+        const size_t k = std::min(first.size(), text.size());
+        echo = text.compare(0, k, first, 0, k) == 0 ? Echo::Yes : Echo::No;
+        if (echo == Echo::No) {
+            std::string lines;
+            for (const auto& line : unechoed) lines += line + "\n";
+            text = lines + text;
+        }
+        unechoed.clear();
+    }
+    if (onOutput) onOutput(text);
 }
 
 void UCLuaPlugin::StopRepl() {
-    if (replSession) {
-        replSession->isRunning = false;
-        
-#ifndef _WIN32
-        if (replSession->inputFd >= 0) {
-            close(replSession->inputFd);
-            replSession->inputFd = -1;
-        }
-        if (replSession->outputFd >= 0) {
-            close(replSession->outputFd);
-            replSession->outputFd = -1;
-        }
-        if (replSession->pid > 0) {
-            kill(replSession->pid, SIGTERM);
-            waitpid(replSession->pid, nullptr, 0);
-            replSession->pid = 0;
-        }
-        if (replSession->readerThread.joinable()) {
-            replSession->readerThread.join();
-        }
-#endif
-        
-        if (replSession->onExit) replSession->onExit();
-        replSession.reset();
+    if (!replSession) return;
+    
+    // lua -i ends at the end of its input; stopped if it has not within a second
+    replSession->process.CloseInput();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (replSession->process.IsRunning() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    replSession->process.Stop(500);
+    replSession->isRunning = false;
+    if (replSession->readerThread.joinable()) replSession->readerThread.join();
+    replSession->process.ClosePipes();
+    
+    if (replSession->onExit) replSession->onExit();
+    replSession.reset();
 }
 
 bool UCLuaPlugin::IsReplRunning() const {
@@ -1294,7 +1222,7 @@ BuildResult UCLuaPlugin::CompileTeal(const std::string& tealFile, const std::str
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Teal not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Teal not found"});
         return result;
     }
     
@@ -1335,7 +1263,7 @@ BuildResult UCLuaPlugin::CheckTeal(const std::string& tealFile) {
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "Teal not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "Teal not found"});
         return result;
     }
     
@@ -1393,7 +1321,7 @@ BuildResult UCLuaPlugin::CompileMoonScript(const std::string& moonFile, const st
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "MoonScript not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "MoonScript not found"});
         return result;
     }
     
@@ -1432,7 +1360,7 @@ BuildResult UCLuaPlugin::CheckMoonScript(const std::string& moonFile) {
     if (it == detectedImpls.end()) {
         result.success = false;
         result.errorCount = 1;
-        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "MoonScript not found"});
+        result.messages.push_back({CompilerMessageType::Error, "", 0, 0, "", "MoonScript not found"});
         return result;
     }
     
@@ -1447,7 +1375,7 @@ BuildResult UCLuaPlugin::CheckMoonScript(const std::string& moonFile) {
     ExecuteCommand(args, output, error, exitCode);
     
     if (!error.empty()) {
-        result.messages.push_back({CompilerMessageType::Error, moonFile, 0, 0, error});
+        result.messages.push_back({CompilerMessageType::Error, moonFile, 0, 0, "", error});
         result.errorCount = 1;
     }
     
@@ -1518,7 +1446,7 @@ std::string UCLuaPlugin::FindModule(const std::string& moduleName) {
     for (const auto& base : searchPaths) {
         for (const auto& ext : extensions) {
             std::string fullPath = base + path + ext;
-            std::ifstream test(fullPath);
+            std::ifstream test(PathFromUtf8(fullPath));
             if (test.good()) return fullPath;
         }
     }
@@ -1536,8 +1464,7 @@ std::string UCLuaPlugin::GetPackageCPath() {
 
 std::string UCLuaPlugin::BuildPackagePath() const {
     std::string path;
-    const char* envPath = std::getenv("LUA_PATH");
-    if (envPath) path = envPath;
+    path = GetEnvVar("LUA_PATH");
     
     for (const auto& p : pluginConfig.packagePaths) {
         if (!path.empty()) path += ";";
@@ -1549,8 +1476,7 @@ std::string UCLuaPlugin::BuildPackagePath() const {
 
 std::string UCLuaPlugin::BuildCPath() const {
     std::string path;
-    const char* envPath = std::getenv("LUA_CPATH");
-    if (envPath) path = envPath;
+    path = GetEnvVar("LUA_CPATH");
     
     for (const auto& p : pluginConfig.cPaths) {
         if (!path.empty()) path += ";";
@@ -1585,143 +1511,13 @@ bool UCLuaPlugin::ExecuteCommand(const std::vector<std::string>& args,
                                  std::string& output,
                                  std::string& error,
                                  int& exitCode,
-                                 const std::string& input,
-                                 const std::string& workingDir) {
-    if (args.empty()) return false;
-    
-    std::stringstream cmdStream;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i > 0) cmdStream << " ";
-        if (args[i].find(' ') != std::string::npos) {
-            cmdStream << "\"" << args[i] << "\"";
-        } else {
-            cmdStream << args[i];
-        }
-    }
-    std::string command = cmdStream.str();
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE hStdOutRead, hStdOutWrite, hStdErrRead, hStdErrWrite;
-    CreatePipe(&hStdOutRead, &hStdOutWrite, &sa, 0);
-    CreatePipe(&hStdErrRead, &hStdErrWrite, &sa, 0);
-    SetHandleInformation(hStdOutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(hStdErrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.hStdOutput = hStdOutWrite;
-    si.hStdError = hStdErrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    
-    PROCESS_INFORMATION pi = {};
-    
-    const char* cwd = workingDir.empty() ? NULL : workingDir.c_str();
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(command.c_str()), NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW, NULL, cwd, &si, &pi)) {
-        CloseHandle(hStdOutRead); CloseHandle(hStdOutWrite);
-        CloseHandle(hStdErrRead); CloseHandle(hStdErrWrite);
-        return false;
-    }
-    
-    CloseHandle(hStdOutWrite);
-    CloseHandle(hStdErrWrite);
-    
-    currentProcess = pi.hProcess;
-    
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(hStdOutRead, hStdErrRead,
-                      [&](const char* data, size_t size) { if (!cancelRequested) output.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) error.append(data, size); });
-    
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    
-    DWORD dwExitCode;
-    GetExitCodeProcess(pi.hProcess, &dwExitCode);
-    exitCode = static_cast<int>(dwExitCode);
-    
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hStdOutRead);
-    CloseHandle(hStdErrRead);
-    
-    currentProcess = nullptr;
-    return true;
-#else
-    int stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdoutPipe) == -1 || pipe(stderrPipe) == -1) return false;
-    
-    pid_t pid = fork();
-    
-    if (pid == -1) {
-        close(stdoutPipe[0]); close(stdoutPipe[1]);
-        close(stderrPipe[0]); close(stderrPipe[1]);
-        return false;
-    }
-    
-    if (pid == 0) {
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        if (!workingDir.empty()) {
-            if (chdir(workingDir.c_str()) != 0) _exit(127);
-        }
-        
-        std::vector<char*> cargs;
-        for (const auto& arg : args) {
-            cargs.push_back(const_cast<char*>(arg.c_str()));
-        }
-        cargs.push_back(nullptr);
-        
-        execvp(cargs[0], cargs.data());
-        _exit(127);
-    }
-    
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    
-    char buffer[4096];
-    ssize_t bytesRead;
-    
-    while ((bytesRead = read(stdoutPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        output += buffer;
-    }
-    
-    while ((bytesRead = read(stderrPipe[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-        error += buffer;
-    }
-    
-    close(stdoutPipe[0]);
-    close(stderrPipe[0]);
-    
-    int status;
-    waitpid(pid, &status, 0);
-    
-    if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) exitCode = 128 + WTERMSIG(status);
-    else exitCode = -1;
-    
-    currentProcess = nullptr;
-    return true;
-#endif
+                                 const std::string& workingDir,
+                                 const ProcessEnvironment& environment) {
+    RunOptions options;
+    options.workDir = workingDir;
+    options.environment = environment;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, output, error, exitCode, options);
 }
 
 } // namespace CoderBox

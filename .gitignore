@@ -5,3 +5,8 @@
 /cmake-build-debug/
 /cmake-build-release/
 /build/
+
+# The code signing certificate with its private key (SignApp.ps1): never in
+# the repository, whatever its password
+*.pfx
+*.p12

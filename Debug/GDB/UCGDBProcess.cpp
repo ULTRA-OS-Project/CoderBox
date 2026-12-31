@@ -5,21 +5,16 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCGDBProcess.h"
+#include "../../Build/UCProcess.h"
+#include "../../Build/UCPathUtf8.h"
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <cstring>
 #include <array>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <unistd.h>
-#include <sys/wait.h>
-#include <sys/types.h>
-#include <signal.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <errno.h>
 #endif
 
 namespace UltraCanvas {
@@ -35,131 +30,28 @@ bool UCGDBProcess::Start(const std::string& gdbPath, const std::vector<std::stri
     if (running_) {
         return false;
     }
+    process_.ClosePipes();   // a session before this one's
     
-#ifdef _WIN32
-    // Windows implementation
-    SECURITY_ATTRIBUTES sa;
-    sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-    sa.bInheritHandle = TRUE;
-    sa.lpSecurityDescriptor = NULL;
-    
-    HANDLE stdinRead, stdinWrite;
-    HANDLE stdoutRead, stdoutWrite;
-    HANDLE stderrRead, stderrWrite;
-    
-    if (!CreatePipe(&stdinRead, &stdinWrite, &sa, 0) ||
-        !CreatePipe(&stdoutRead, &stdoutWrite, &sa, 0) ||
-        !CreatePipe(&stderrRead, &stderrWrite, &sa, 0)) {
-        return false;
-    }
-    
-    // Don't inherit our end of the pipes
-    SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(stderrRead, HANDLE_FLAG_INHERIT, 0);
-    
-    // Build command line
-    std::string cmdLine = "\"" + gdbPath + "\" --interpreter=mi";
-    for (const auto& arg : args) {
-        cmdLine += " " + arg;
-    }
-    
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    si.hStdInput = stdinRead;
-    si.hStdOutput = stdoutWrite;
-    si.hStdError = stderrWrite;
-    si.dwFlags |= STARTF_USESTDHANDLES;
-    ZeroMemory(&pi, sizeof(pi));
-    
-    if (!CreateProcessA(NULL, const_cast<char*>(cmdLine.c_str()),
-                        NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-        CloseHandle(stdinRead);
-        CloseHandle(stdinWrite);
-        CloseHandle(stdoutRead);
-        CloseHandle(stdoutWrite);
-        CloseHandle(stderrRead);
-        CloseHandle(stderrWrite);
-        return false;
-    }
-    
-    // Close child's ends
-    CloseHandle(stdinRead);
-    CloseHandle(stdoutWrite);
-    CloseHandle(stderrWrite);
-    
-    processHandle_ = pi.hProcess;
-    threadHandle_ = pi.hThread;
-    stdinWrite_ = stdinWrite;
-    stdoutRead_ = stdoutRead;
-    stderrRead_ = stderrRead;
-    pid_ = pi.dwProcessId;
-    
-#else
-    // POSIX implementation
-    int stdinPipe[2], stdoutPipe[2], stderrPipe[2];
-    
-    if (pipe(stdinPipe) < 0 || pipe(stdoutPipe) < 0 || pipe(stderrPipe) < 0) {
-        return false;
-    }
-    
-    pid_ = fork();
-    
-    if (pid_ < 0) {
-        // Fork failed
-        close(stdinPipe[0]); close(stdinPipe[1]);
-        close(stdoutPipe[0]); close(stdoutPipe[1]);
-        close(stderrPipe[0]); close(stderrPipe[1]);
-        return false;
-    }
-    
-    if (pid_ == 0) {
-        // Child process
-        close(stdinPipe[1]);
-        close(stdoutPipe[0]);
-        close(stderrPipe[0]);
-        
-        dup2(stdinPipe[0], STDIN_FILENO);
-        dup2(stdoutPipe[1], STDOUT_FILENO);
-        dup2(stderrPipe[1], STDERR_FILENO);
-        
-        close(stdinPipe[0]);
-        close(stdoutPipe[1]);
-        close(stderrPipe[1]);
-        
-        // Build argv
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(gdbPath.c_str()));
-        argv.push_back(const_cast<char*>("--interpreter=mi"));
-        for (const auto& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
-        
-        execvp(gdbPath.c_str(), argv.data());
-        
-        // If we get here, exec failed
-        _exit(127);
-    }
-    
-    // Parent process
-    close(stdinPipe[0]);
-    close(stdoutPipe[1]);
-    close(stderrPipe[1]);
-    
-    stdinFd_ = stdinPipe[1];
-    stdoutFd_ = stdoutPipe[0];
-    stderrFd_ = stderrPipe[0];
-    
-    // Set stdout to non-blocking
-    int flags = fcntl(stdoutFd_, F_GETFL, 0);
-    fcntl(stdoutFd_, F_SETFL, flags | O_NONBLOCK);
-    
-    flags = fcntl(stderrFd_, F_GETFL, 0);
-    fcntl(stderrFd_, F_SETFL, flags | O_NONBLOCK);
+    // Started as every program CoderBox talks to (PipedProcess): the command
+    // line as UTF-8 - CreateProcessW on Windows, so a gdb under
+    // "C:\Users\José" starts - and on Windows with no console window, which
+    // gdb opened for as long as it ran
+    std::vector<std::string> commandLine = {gdbPath, "--interpreter=mi"};
+    commandLine.insert(commandLine.end(), args.begin(), args.end());
+    RunOptions options;
+#ifndef _WIN32
+    // The shell gdb starts a program through (startup-with-shell) is $SHELL,
+    // and gdb counts on it to start the program itself: with SHELL a script
+    // that starts another shell, gdb took that shell for the program and no
+    // breakpoint could be inserted (gdb 15); with no such shell, the run
+    // ended with 127. The program gets its own SHELL back (UCGDBPlugin::Launch).
+    options.environment = {{"SHELL", "/bin/sh"}};
 #endif
+    if (!process_.Start(commandLine, options)) {
+        return false;
+    }
+    pid_ = process_.ProcessId();
+    exitCode_ = -1;
     
     running_ = true;
     stopThreads_ = false;
@@ -178,47 +70,10 @@ void UCGDBProcess::Stop() {
     
     stopThreads_ = true;
     
-#ifdef _WIN32
-    if (processHandle_) {
-        TerminateProcess(processHandle_, 0);
-        WaitForSingleObject(processHandle_, 1000);
-        CloseHandle(processHandle_);
-        CloseHandle(threadHandle_);
-        processHandle_ = nullptr;
-        threadHandle_ = nullptr;
-    }
-    
-    if (stdinWrite_) { CloseHandle(stdinWrite_); stdinWrite_ = nullptr; }
-    if (stdoutRead_) { CloseHandle(stdoutRead_); stdoutRead_ = nullptr; }
-    if (stderrRead_) { CloseHandle(stderrRead_); stderrRead_ = nullptr; }
-#else
-    if (pid_ > 0) {
-        kill(pid_, SIGTERM);
-        
-        // Wait briefly for graceful termination
-        int status;
-        int waitResult = waitpid(pid_, &status, WNOHANG);
-        if (waitResult == 0) {
-            // Still running, wait a bit more
-            usleep(100000); // 100ms
-            waitResult = waitpid(pid_, &status, WNOHANG);
-            if (waitResult == 0) {
-                // Force kill
-                kill(pid_, SIGKILL);
-                waitpid(pid_, &status, 0);
-            }
-        }
-        
-        if (WIFEXITED(status)) {
-            exitCode_ = WEXITSTATUS(status);
-        }
-        pid_ = -1;
-    }
-    
-    if (stdinFd_ >= 0) { close(stdinFd_); stdinFd_ = -1; }
-    if (stdoutFd_ >= 0) { close(stdoutFd_); stdoutFd_ = -1; }
-    if (stderrFd_ >= 0) { close(stderrFd_); stderrFd_ = -1; }
-#endif
+    // SIGTERM, then SIGKILL; TerminateProcess on Windows. The reading threads
+    // see stopThreads_ within 100 ms; the pipes close after they have gone.
+    exitCode_ = process_.Stop(100);
+    pid_ = -1;
     
     // Wait for threads
     if (readThread_.joinable()) {
@@ -228,6 +83,7 @@ void UCGDBProcess::Stop() {
     if (errorThread_.joinable()) {
         errorThread_.join();
     }
+    process_.ClosePipes();
     
     running_ = false;
     
@@ -237,26 +93,7 @@ void UCGDBProcess::Stop() {
 }
 
 bool UCGDBProcess::IsRunning() const {
-    if (!running_) return false;
-    
-#ifdef _WIN32
-    if (processHandle_) {
-        DWORD exitCode;
-        if (GetExitCodeProcess(processHandle_, &exitCode)) {
-            return exitCode == STILL_ACTIVE;
-        }
-    }
-    return false;
-#else
-    if (pid_ > 0) {
-        // Liveness check only — must NOT consume the child's exit status (that is
-        // done in Stop()). waitpid(WNOHANG) here raced with reaping and could
-        // momentarily report the process dead, stalling the output thread.
-        // kill(pid, 0) returns 0 while the process exists, -1/ESRCH once gone.
-        return kill(pid_, 0) == 0;
-    }
-    return false;
-#endif
+    return running_ && process_.IsRunning();
 }
 
 int UCGDBProcess::GetExitCode() const {
@@ -269,18 +106,7 @@ bool UCGDBProcess::SendCommand(const std::string& command) {
 
 bool UCGDBProcess::SendLine(const std::string& line) {
     if (!running_) return false;
-    
-    std::string toSend = line + "\n";
-    
-#ifdef _WIN32
-    DWORD written;
-    return WriteFile(stdinWrite_, toSend.c_str(), 
-                     static_cast<DWORD>(toSend.size()), &written, NULL) &&
-           written == toSend.size();
-#else
-    ssize_t written = write(stdinFd_, toSend.c_str(), toSend.size());
-    return written == static_cast<ssize_t>(toSend.size());
-#endif
+    return process_.Write(line + "\n");   // false once gdb has gone (no SIGPIPE)
 }
 
 std::string UCGDBProcess::ReadLine(int timeoutMs) {
@@ -327,50 +153,19 @@ void UCGDBProcess::ReadThreadFunc() {
     std::string lineBuffer;
     std::array<char, 4096> buffer;
     
-    while (!stopThreads_ && running_) {
-#ifdef _WIN32
-        DWORD bytesAvailable = 0;
-        if (!PeekNamedPipe(stdoutRead_, NULL, 0, NULL, &bytesAvailable, NULL)) {
-            break;
-        }
+    while (!stopThreads_) {
+        // A tenth of a second at most, so a Stop is seen
+        const int bytesRead = process_.ReadOutput(buffer.data(), static_cast<int>(buffer.size()), 100);
+        if (bytesRead == 0) continue;
+        if (bytesRead < 0) break;   // closed: gdb has gone
         
-        if (bytesAvailable == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            continue;
-        }
-        
-        DWORD bytesRead;
-        DWORD toRead = std::min(bytesAvailable, static_cast<DWORD>(buffer.size() - 1));
-        if (!ReadFile(stdoutRead_, buffer.data(), toRead, &bytesRead, NULL) || bytesRead == 0) {
-            break;
-        }
-#else
-        struct pollfd pfd;
-        pfd.fd = stdoutFd_;
-        pfd.events = POLLIN;
-        
-        int pollResult = poll(&pfd, 1, 100);
-        if (pollResult <= 0) {
-            continue;
-        }
-
-        ssize_t bytesRead = read(stdoutFd_, buffer.data(), buffer.size() - 1);
-        if (bytesRead <= 0) {
-            if (bytesRead < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                continue;
-            }
-            break;
-        }
-#endif
-        
-        buffer[bytesRead] = '\0';
-        lineBuffer += buffer.data();
+        lineBuffer.append(buffer.data(), static_cast<size_t>(bytesRead));
         
         // Split into lines
         size_t pos;
         while ((pos = lineBuffer.find('\n')) != std::string::npos) {
             std::string line = lineBuffer.substr(0, pos);
-            lineBuffer = lineBuffer.substr(pos + 1);
+            lineBuffer.erase(0, pos + 1);
             
             // Remove trailing CR
             if (!line.empty() && line.back() == '\r') {
@@ -393,48 +188,13 @@ void UCGDBProcess::ReadThreadFunc() {
 void UCGDBProcess::ErrorThreadFunc() {
     std::array<char, 1024> buffer;
     
-    while (!stopThreads_ && running_) {
-#ifdef _WIN32
-        DWORD bytesAvailable = 0;
-        if (!PeekNamedPipe(stderrRead_, NULL, 0, NULL, &bytesAvailable, NULL)) {
-            break;
-        }
-        
-        if (bytesAvailable == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            continue;
-        }
-        
-        DWORD bytesRead;
-        if (!ReadFile(stderrRead_, buffer.data(), 
-                      std::min(bytesAvailable, static_cast<DWORD>(buffer.size() - 1)),
-                      &bytesRead, NULL) || bytesRead == 0) {
-            break;
-        }
-#else
-        struct pollfd pfd;
-        pfd.fd = stderrFd_;
-        pfd.events = POLLIN;
-        
-        int pollResult = poll(&pfd, 1, 100);
-        if (pollResult <= 0) {
-            continue;
-        }
-        
-        ssize_t bytesRead = read(stderrFd_, buffer.data(), buffer.size() - 1);
-        if (bytesRead <= 0) {
-            if (bytesRead < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                continue;
-            }
-            break;
-        }
-#endif
-        
-        buffer[bytesRead] = '\0';
-        std::string errOutput(buffer.data());
+    while (!stopThreads_) {
+        const int bytesRead = process_.ReadError(buffer.data(), static_cast<int>(buffer.size()), 100);
+        if (bytesRead == 0) continue;
+        if (bytesRead < 0) break;
         
         if (onStderr) {
-            onStderr(errOutput);
+            onStderr(std::string(buffer.data(), static_cast<size_t>(bytesRead)));
         }
     }
 }
@@ -466,8 +226,8 @@ std::string FindGDBExecutable() {
     
     for (const auto& path : searchPaths) {
 #ifdef _WIN32
-        DWORD attrs = GetFileAttributesA(path.c_str());
-        if (attrs != INVALID_FILE_ATTRIBUTES) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(PathFromUtf8(path), ec)) {   // UTF-8, as every path
             return path;
         }
 #else
@@ -477,60 +237,19 @@ std::string FindGDBExecutable() {
 #endif
     }
     
-    // Try to find in PATH
-#ifndef _WIN32
-    FILE* pipe = popen("which gdb 2>/dev/null", "r");
-    if (pipe) {
-        char buffer[256];
-        if (fgets(buffer, sizeof(buffer), pipe)) {
-            std::string result(buffer);
-            // Remove trailing newline
-            while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-                result.pop_back();
-            }
-            pclose(pipe);
-            if (!result.empty()) {
-                return result;
-            }
-        }
-        pclose(pipe);
-    }
-#endif
-    
-    return "";
+    // On the PATH (Windows did not look there: only the current folder)
+    return FindCommand("gdb");
 }
 
 std::string GetGDBVersion(const std::string& gdbPath) {
     if (gdbPath.empty()) return "";
     
-    std::string command = "\"" + gdbPath + "\" --version";
-    
-#ifdef _WIN32
-    FILE* pipe = _popen(command.c_str(), "r");
-#else
-    FILE* pipe = popen(command.c_str(), "r");
-#endif
-    
-    if (!pipe) return "";
-    
-    char buffer[256];
-    std::string result;
-    
-    if (fgets(buffer, sizeof(buffer), pipe)) {
-        result = buffer;
-        // Remove trailing newline
-        while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-            result.pop_back();
-        }
-    }
-    
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
-    
-    return result;
+    // Started as the build tools are (RunProgram): not through the shell,
+    // whose _popen read the path in the ANSI code page
+    RunOptions options;
+    options.timeLimit = std::chrono::seconds(10);
+    const ProgramRun run = RunProgram({gdbPath, "--version"}, options);
+    return run.output.substr(0, run.output.find('\n'));   // "GNU gdb (GDB) 14.2"
 }
 
 bool CheckGDBMISupport(const std::string& gdbPath) {

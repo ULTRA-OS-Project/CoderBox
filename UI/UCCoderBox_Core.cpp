@@ -2,6 +2,8 @@
 // CoderBox - UI shell implementation
 #include "UCCoderBox_Core.h"
 #include "UCCoderBoxTextArea.h"
+#include "../Build/UCPathUtf8.h"
+#include "../Build/UCProcess.h"
 #include "UCConfigDialog.h"
 #include "UCMarkupText.h"
 #include "UltraCanvasEvent.h"   // UCEvent, UCKeys, UCEventType (for debug hotkeys)
@@ -11,6 +13,7 @@
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "UCDebugView.h"
 #include "../Debug/Core/UCDebugManager.h"
+#include "../Debug/DAP/UCDAPDebuggerPlugin.h"   // SplitCommandLine
 #endif
 
 #include <filesystem>
@@ -302,6 +305,22 @@ void UCCoderBoxApplication::PopulateMenuBar() {
         item("Properties...", C::ProjectProperties, "properties.svg"),
     }; }));
 
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    // The program the project builds - the target chosen in the toolbar - as
+    // Google Test or Catch2 tests
+    menuBar->AddItem(MenuItemData::Submenu("Test", [item]() -> std::vector<MenuItemData> { return {
+        item("Run Tests",        C::TestRunAll,    "play.svg"),
+        item("Run Failed Tests", C::TestRunFailed, "refresh.svg"),
+        item("Debug Tests",      C::TestDebug,     "bug-play.svg"),
+        MenuItemData::Separator(),
+        item("Stop Tests",       C::TestStop,      "stop.svg"),
+    }; }));
+#endif
+
+    menuBar->AddItem(MenuItemData::Submenu("Tools", [item]() -> std::vector<MenuItemData> { return {
+        item("Lua Console", C::ToolsLuaConsole, "console.svg"),
+    }; }));
+
     menuBar->AddItem(MenuItemData::Submenu("Help", [item]() -> std::vector<MenuItemData> { return {
         item("About CoderBox", C::HelpAbout, "info.svg"),
     }; }));
@@ -535,6 +554,7 @@ void UCCoderBoxApplication::CreateLayout() {
     debugTabOutput = MakeOutputArea();
     outputConsole->AddTab("Debug", debugTabOutput);
 #endif
+    CreateToolTabs();   // Tests, Lua
     outputConsole->SetActiveTab(0);
 
     // Click a line in the Errors or Warnings tab → jump to file:line in editor.
@@ -556,6 +576,7 @@ void UCCoderBoxApplication::CreateLayout() {
     };
     attachClickToNavigate(errorsOutput);
     attachClickToNavigate(warningsOutput);
+    attachClickToNavigate(testsOutput);   // a failed test's file:line
 
     bottomPane->layout.SetFlexColumn().SetFlexAlignItems(AlignItems::Stretch);
 
@@ -623,15 +644,16 @@ std::shared_ptr<UltraCanvasTextArea> UCCoderBoxApplication::MakeOutputArea() {
 
 // ===== PROJECT / FILES =====
 void UCCoderBoxApplication::OpenProject(const std::string& projectPath) {
-    fs::path p(projectPath);
+    const fs::path p = PathFromUtf8(projectPath);
     if (p.empty()) return;
 
     // Treat the path as a folder root for now (CMake or .ucproj will populate
     // semantically later; we just need a file tree to navigate).
-    fs::path folder = fs::is_directory(p) ? p : p.parent_path();
-    projectRootPath = folder.string();
-    if (mainWindow) mainWindow->SetWindowTitle(configuration.windowTitle + " — " + folder.filename().string());
-    PopulateProjectTreeFromFolder(folder.string());
+    std::error_code folderError;
+    fs::path folder = fs::is_directory(p, folderError) ? p : p.parent_path();
+    projectRootPath = PathToUtf8(folder);
+    if (mainWindow) mainWindow->SetWindowTitle(configuration.windowTitle + " — " + PathToUtf8(folder.filename()));
+    PopulateProjectTreeFromFolder(PathToUtf8(folder));
     // Refresh the toolbar's Config/Target dropdowns from the freshly-opened
     // project (business layer imports the CMake project just before this call)
     // and restore any saved selection from <root>/.CoderBox/settings.json.
@@ -643,7 +665,7 @@ void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& fol
     if (!projectTree) return;
 
     // Names as written ("R&D", "a<b>.txt"), escaped where the tree takes markup.
-    const std::string rootName = TreeText(fs::path(folderPath).filename().string());
+    const std::string rootName = TreeText(PathToUtf8(PathFromUtf8(folderPath).filename()));
     projectTree->SetRootNode(TreeNodeData("__root__", rootName));
     TreeNode* root = projectTree->SetRootNode(TreeNodeData("__root__", rootName));
     if (!root) return;
@@ -660,12 +682,12 @@ void UCCoderBoxApplication::PopulateProjectTreeFromFolder(const std::string& fol
             });
 
             for (auto& entry : entries) {
-                std::string name = entry.path().filename().string();
+                std::string name = PathToUtf8(entry.path().filename());
                 if (!name.empty() && name[0] == '.') continue;  // skip hidden
                 if (name == "build" || name == "cmake-build-debug" || name == "cmake-build-release") continue;
 
-                TreeNodeData d(entry.path().string(), TreeText(name));
-                d.userData = new std::string(entry.path().string());  // leaked: tied to tree lifetime
+                TreeNodeData d(PathToUtf8(entry.path()), TreeText(name));
+                d.userData = new std::string(PathToUtf8(entry.path()));  // leaked: tied to tree lifetime
                 TreeNode* child = parent->AddChild(d);
                 if (entry.is_directory(ec) && child) walk(child, entry.path());
             }
@@ -679,8 +701,9 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
     // Normalize to a canonical key so every reference to the same file (tree,
     // navigation, GDB stop location) resolves to the same editor/tab.
     const std::string filePath = ResolveSourcePath(rawPath);
-    fs::path p(filePath);
-    if (!fs::is_regular_file(p)) return nullptr;
+    const fs::path p = PathFromUtf8(filePath);
+    std::error_code fileError;
+    if (!fs::is_regular_file(p, fileError)) return nullptr;
 
     // Already open → just activate its tab.
     if (auto existing = openEditors.find(filePath); existing != openEditors.end()) {
@@ -693,11 +716,11 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
         return existing->second.editor;
     }
 
-    std::ifstream in(filePath);
+    std::ifstream in(p);
     std::stringstream ss; ss << in.rdbuf();
     const std::string content = ss.str();
 
-    auto editor = AddEditorTab(filePath, p.filename().string(), content);
+    auto editor = AddEditorTab(filePath, PathToUtf8(p.filename()), content);
 
 #ifdef CODERBOX_DEBUGGER_ENABLED
     // Show any breakpoints already set for this file (e.g. set before it was open).
@@ -713,7 +736,7 @@ std::shared_ptr<UCCoderBoxTextArea> UCCoderBoxApplication::OpenFile(const std::s
 // written (the status bar says so).
 static bool SaveEditorToDisk(const std::string& path, UltraCanvasTextArea* editor) {
     if (!editor || path.empty()) return false;
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(PathFromUtf8(path), std::ios::binary);
     out << editor->GetText();
     return static_cast<bool>(out);
 }
@@ -765,10 +788,22 @@ void UCCoderBoxApplication::WriteBuildOutput(const std::string& text) {
     buildOutput->AppendText(text);
 }
 
+// "file:line:col: " as far as it is known: a message about the build itself
+// ("compiler not available") has no file, one about a file may have no column
+static std::string MessageLocation(const std::string& filePath, int line, int column) {
+    if (filePath.empty()) return {};
+    std::string where = filePath;
+    if (line > 0) {
+        where += ":" + std::to_string(line);
+        if (column > 0) where += ":" + std::to_string(column);
+    }
+    return where + ": ";
+}
+
 void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, int column, const std::string& message) {
     if (!errorsOutput) return;
     std::ostringstream s;
-    s << filePath << ":" << line << ":" << column << ": error: " << message << "\n";
+    s << MessageLocation(filePath, line, column) << "error: " << message << "\n";
     errorsOutput->AppendText(s.str());
     SetActiveOutputTab(OutputTabType::Errors);
 }
@@ -776,7 +811,7 @@ void UCCoderBoxApplication::WriteError(const std::string& filePath, int line, in
 void UCCoderBoxApplication::WriteWarning(const std::string& filePath, int line, int column, const std::string& message) {
     if (!warningsOutput) return;
     std::ostringstream s;
-    s << filePath << ":" << line << ":" << column << ": warning: " << message << "\n";
+    s << MessageLocation(filePath, line, column) << "warning: " << message << "\n";
     warningsOutput->AppendText(s.str());
 }
 
@@ -855,7 +890,7 @@ void UCCoderBoxApplication::WireDebugView() {
     // *used* on the current line (in addition to those declared on it).
     debugView->onFetchLineText = [this](const std::string& file, int line) -> std::string {
         if (line <= 0) return "";
-        std::ifstream in(ResolveSourcePath(file));
+        std::ifstream in(PathFromUtf8(ResolveSourcePath(file)));
         if (!in) return "";
         std::string cur;
         int n = 0;
@@ -904,7 +939,7 @@ void UCCoderBoxApplication::WireDebugView() {
         if (!f.location.IsValid()) return false;
         const std::string path = ResolveSourcePath(f.location.filePath);
         std::error_code ec;
-        if (!fs::is_regular_file(path, ec)) return false;
+        if (!fs::is_regular_file(PathFromUtf8(path), ec)) return false;
         if (projectRootPath.empty()) return path.rfind("/usr/", 0) != 0;
         const std::string root = ResolveSourcePath(projectRootPath);
         return path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
@@ -979,7 +1014,23 @@ void UCCoderBoxApplication::StartDebugSession() {
     DebugLaunchConfig cfg;
     cfg.executablePath   = exe;
     cfg.workingDirectory = workDir;
-    cfg.debuggerType     = DebuggerType::GDB;
+    // The debugger File > Configuration names: automatic is the registry's
+    // best (LLDB on macOS, gdb elsewhere); a debug adapter is a command line
+    const std::string& debugger = cb.GetConfig().debugger;
+    if (debugger == "gdb") {
+        cfg.debuggerType = DebuggerType::GDB;
+    } else if (debugger == "lldb") {
+        cfg.debuggerType = DebuggerType::LLDB;
+    } else if (debugger == "adapter") {
+        auto words = SplitCommandLine(cb.GetConfig().debugAdapter);
+        if (words.empty()) {
+            SetStatus("No debug adapter: name one in File > Configuration > Debugger");
+            return;
+        }
+        cfg.debuggerType = DebuggerType::CustomDebugger;
+        cfg.debuggerPath = words.front();
+        cfg.debuggerArgs.assign(words.begin() + 1, words.end());
+    }
     cfg.stopOnEntry      = true;   // stop at main so the stack/variables populate
     if (!cfg.IsValid()) { SetStatus("Invalid debug configuration"); return; }
 
@@ -1017,7 +1068,8 @@ void UCCoderBoxApplication::OnDebugStopped(StopReason reason, const SourceLocati
     const bool isStep = (reason == StopReason::Step ||
                          reason == StopReason::FunctionFinished);
     if (isStep && where) {
-        bool haveSource = fs::is_regular_file(ResolveSourcePath(where->filePath));
+        std::error_code sourceError;
+        bool haveSource = fs::is_regular_file(PathFromUtf8(ResolveSourcePath(where->filePath)), sourceError);
         if (!haveSource && autoStepOutCount_ < 30) {
             autoStepOutCount_++;
             dbg.StepOut();   // the resulting *stopped re-enters this handler
@@ -1060,7 +1112,7 @@ void UCCoderBoxApplication::ShowFrameSource(const StackFrame& f) {
     const std::string name = f.functionName.empty() ? std::string("??") : f.functionName;
     std::error_code ec;
     const bool haveSource = f.location.IsValid() &&
-        fs::is_regular_file(ResolveSourcePath(f.location.filePath), ec);
+        fs::is_regular_file(PathFromUtf8(ResolveSourcePath(f.location.filePath)), ec);
     if (haveSource) {
         auto ed = NavigateToLocation(f.location.filePath, f.location.line, f.location.column);
         if (ed) SetExecutionLineOn(ed, f.location.line);
@@ -1226,7 +1278,8 @@ void UCCoderBoxApplication::SetCursorPosition(int line, int column) {
 
 void UCCoderBoxApplication::SetErrorCounts(int errors, int warnings) {
     if (!errorCountLabel) return;
-    std::ostringstream s; s << errors << " errors, " << warnings << " warnings";
+    std::ostringstream s; s << errors << (errors == 1 ? " error, " : " errors, ")
+                          << warnings << (warnings == 1 ? " warning" : " warnings");
     errorCountLabel->SetText(s.str());
 }
 
@@ -1355,12 +1408,9 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         case CoderBoxCommand::FileOpenProject: {
             std::string folder = UltraCanvasNativeDialogs::SelectFolder("Open Folder", "", mainWindow.get());
             if (!folder.empty()) {
-                // If the folder has a CMakeLists.txt, hand it to the business
-                // layer as a CMake import; otherwise just open it as a folder
-                fs::path cmakeFile = fs::path(folder) / "CMakeLists.txt";
-                if (fs::is_regular_file(cmakeFile)) {
-                    CoderBox::Instance().ImportCMakeProject(cmakeFile.string());
-                }
+                // A CMakeLists.txt or a .ucproj goes to the business layer,
+                // so Build and Run work; otherwise it opens as a folder
+                ImportProjectFolder(folder);
                 OpenProject(folder);
                 SetStatus("Opened: " + folder);
             }
@@ -1410,6 +1460,11 @@ void UCCoderBoxApplication::DispatchCommand(CoderBoxCommand cmd) {
         case CoderBoxCommand::ProjectRefresh:     RefreshProjectTree(); return;
         case CoderBoxCommand::ProjectProperties:  ShowProjectProperties(); return;
         case CoderBoxCommand::HelpAbout:          ShowAbout(); return;
+        case CoderBoxCommand::TestRunAll:
+        case CoderBoxCommand::TestRunFailed:
+        case CoderBoxCommand::TestDebug:          RunProjectTests(cmd); return;
+        case CoderBoxCommand::TestStop:           StopProjectTests(); return;
+        case CoderBoxCommand::ToolsLuaConsole:    ShowLuaConsole(); return;
         case CoderBoxCommand::FileConfiguration:
             ShowConfigDialog();
             return;
@@ -1469,6 +1524,17 @@ void UCCoderBoxApplication::ShowConfigDialog() {
     configDialog_->SetEditorFontFamily(cfg.editorFontFamily);
     configDialog_->SetDebuggerVariablesDisplay(cfg.debuggerVariablesDisplay);
     configDialog_->SetDebuggerVariablesGrouping(cfg.debuggerVariablesGrouping);
+#ifdef CODERBOX_DEBUGGER_ENABLED
+    {
+        auto& registry = UCDebuggerPluginRegistry::Instance();
+        auto gdb = registry.GetPlugin(DebuggerType::GDB);
+        auto lldb = registry.GetPlugin(DebuggerType::LLDB);
+        configDialog_->SetDebugger(cfg.debugger, gdb && gdb->IsAvailable(), lldb && lldb->IsAvailable());
+    }
+#else
+    configDialog_->SetDebugger(cfg.debugger, true, true);
+#endif
+    configDialog_->SetDebugAdapter(cfg.debugAdapter);
     configDialog_->Build();
 
     configDialog_->onApply = [this]() {
@@ -1477,6 +1543,8 @@ void UCCoderBoxApplication::ShowConfigDialog() {
         c.editorFontFamily          = configDialog_->GetEditorFontFamily();
         c.debuggerVariablesDisplay  = configDialog_->GetDebuggerVariablesDisplay();
         c.debuggerVariablesGrouping = configDialog_->GetDebuggerVariablesGrouping();
+        c.debugger                  = configDialog_->GetDebugger();
+        c.debugAdapter              = configDialog_->GetDebugAdapter();
         GetCoderBox().SaveConfig();
         ApplyEditorConfig();
 #ifdef CODERBOX_DEBUGGER_ENABLED
@@ -1495,8 +1563,7 @@ void UCCoderBoxApplication::ShowConfigDialog() {
 }
 
 std::string UCCoderBoxApplication::DetectLanguageFromPath(const std::string& path) const {
-    fs::path p(path);
-    const std::string ext = p.extension().string();
+    const std::string ext = PathToUtf8(PathFromUtf8(path).extension());
     if (ext == ".c") return "C";
     if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".h" || ext == ".hpp") return "C++";
     if (ext == ".pas" || ext == ".pp" || ext == ".lpr") return "Pascal";
@@ -1535,16 +1602,16 @@ bool UCCoderBoxApplication::ParseErrorLocation(const std::string& line,
 
 std::string UCCoderBoxApplication::ResolveSourcePath(const std::string& file) const {
     if (file.empty()) return file;
-    fs::path p(file);
+    fs::path p = PathFromUtf8(file);
     if (!p.is_absolute() && !projectRootPath.empty()) {
-        p = fs::path(projectRootPath) / p;
+        p = PathFromUtf8(projectRootPath) / p;
     }
     // Canonical form (resolves ./ .. and symlinks for the existing prefix) so the
     // same file always maps to one key regardless of how it was referenced —
     // project tree, navigation, or GDB's reported fullname.
     std::error_code ec;
     fs::path canon = fs::weakly_canonical(p, ec);
-    return ec ? p.string() : canon.string();
+    return PathToUtf8(ec ? p : canon);
 }
 
 std::shared_ptr<UCCoderBoxTextArea>
@@ -1556,9 +1623,9 @@ UCCoderBoxApplication::NavigateToLocation(const std::string& file, int ln, int c
     // regular file). Match an already-open editor by filename so the marker still
     // lands on the right tab.
     if (!e) {
-        std::string base = fs::path(file).filename().string();
+        std::string base = PathToUtf8(PathFromUtf8(file).filename());
         for (auto& kv : openEditors) {
-            if (kv.second.editor && fs::path(kv.first).filename().string() == base) {
+            if (kv.second.editor && PathToUtf8(PathFromUtf8(kv.first).filename()) == base) {
                 e = kv.second.editor;
                 int idx = IndexOfTab(kv.first);
                 if (idx >= 0 && editorTabs) editorTabs->SetActiveTab(idx);
@@ -1847,21 +1914,19 @@ void UCCoderBoxApplication::HideSearchBar(
 
 std::string UCCoderBoxApplication::GetSearchHistoryFilePath() const {
 #ifdef _WIN32
-    const char* appData = std::getenv("APPDATA");
-    std::string dir = appData ? std::string(appData) + "\\CoderBox"
-                              : std::string(".");
+    const std::string appData = GetEnvVar("APPDATA");   // UTF-8: a user name with an accent
+    std::string dir = !appData.empty() ? appData + "\\CoderBox" : std::string(".");
 #else
-    const char* home = std::getenv("HOME");
-    std::string dir = home ? std::string(home) + "/.config/coderbox"
-                           : std::string(".");
+    const std::string home = GetEnvVar("HOME");
+    std::string dir = !home.empty() ? home + "/.config/coderbox" : std::string(".");
 #endif
     std::error_code ec;
-    fs::create_directories(dir, ec);   // best-effort
+    fs::create_directories(PathFromUtf8(dir), ec);   // best-effort
     return dir + "/search_history.txt";
 }
 
 void UCCoderBoxApplication::SaveSearchHistory() {
-    std::ofstream out(GetSearchHistoryFilePath());
+    std::ofstream out(PathFromUtf8(GetSearchHistoryFilePath()));
     if (!out) return;
     out << "[find]\n";
     for (const auto& s : searchHistory)  out << s << "\n";
@@ -1872,7 +1937,7 @@ void UCCoderBoxApplication::SaveSearchHistory() {
 void UCCoderBoxApplication::LoadSearchHistory() {
     searchHistory.clear();
     replaceHistory.clear();
-    std::ifstream in(GetSearchHistoryFilePath());
+    std::ifstream in(PathFromUtf8(GetSearchHistoryFilePath()));
     if (!in) return;
     std::string line, section;
     while (std::getline(in, line)) {
@@ -1891,23 +1956,21 @@ void UCCoderBoxApplication::LoadSearchHistory() {
 
 std::string UCCoderBoxApplication::GetSessionFilePath() const {
 #ifdef _WIN32
-    const char* appData = std::getenv("APPDATA");
-    std::string dir = appData ? std::string(appData) + "\\CoderBox"
-                              : std::string(".");
+    const std::string appData = GetEnvVar("APPDATA");   // UTF-8: a user name with an accent
+    std::string dir = !appData.empty() ? appData + "\\CoderBox" : std::string(".");
 #else
-    const char* home = std::getenv("HOME");
-    std::string dir = home ? std::string(home) + "/.config/coderbox"
-                           : std::string(".");
+    const std::string home = GetEnvVar("HOME");
+    std::string dir = !home.empty() ? home + "/.config/coderbox" : std::string(".");
 #endif
     std::error_code ec;
-    fs::create_directories(dir, ec);  // best-effort
+    fs::create_directories(PathFromUtf8(dir), ec);  // best-effort
     return dir + "/session.json";
 }
 
 void UCCoderBoxApplication::SaveSession() {
     if (sessionRestoring) return;
 
-    std::ofstream f(GetSessionFilePath());
+    std::ofstream f(PathFromUtf8(GetSessionFilePath()));
     if (!f) return;
 
     auto esc = [](const std::string& s) {
@@ -1947,7 +2010,7 @@ void UCCoderBoxApplication::SaveSession() {
 }
 
 bool UCCoderBoxApplication::LoadSession() {
-    std::ifstream f(GetSessionFilePath());
+    std::ifstream f(PathFromUtf8(GetSessionFilePath()));
     if (!f) return false;
 
     std::stringstream ss; ss << f.rdbuf();
@@ -2038,20 +2101,18 @@ bool UCCoderBoxApplication::LoadSession() {
     extractStringArray("openFiles", files);
     extractInt("activeTabIndex", activeIdx);
 
-    if (root.empty() || !fs::is_directory(root)) return false;
+    std::error_code rootError;
+    if (root.empty() || !fs::is_directory(PathFromUtf8(root), rootError)) return false;
 
     sessionRestoring = true;
 
-    // Mirror the File>Open Folder flow: if there's a CMakeLists, hand it to
+    // Mirror the File>Open Folder flow: its CMakeLists or .ucproj goes to
     // the business layer so Build/Run work.
-    fs::path cmakeFile = fs::path(root) / "CMakeLists.txt";
-    if (fs::is_regular_file(cmakeFile)) {
-        GetCoderBox().ImportCMakeProject(cmakeFile.string());
-    }
+    ImportProjectFolder(root);
     OpenProject(root);
 
     for (const auto& path : files) {
-        if (fs::is_regular_file(path)) {
+        if (fs::is_regular_file(PathFromUtf8(path), rootError)) {
             OpenFile(path);
         }
     }
@@ -2088,9 +2149,9 @@ void UCCoderBoxApplication::SaveProjectSettings() const {
     const std::string dir = GetProjectSettingsDir();
     if (dir.empty()) return;
     std::error_code ec;
-    fs::create_directories(dir, ec);   // best-effort; creates the .CoderBox root
+    fs::create_directories(PathFromUtf8(dir), ec);   // best-effort; creates the .CoderBox root
 
-    std::ofstream f(GetProjectSettingsPath());
+    std::ofstream f(PathFromUtf8(GetProjectSettingsPath()));
     if (!f) return;
 
     auto esc = [](const std::string& s) {
@@ -2115,7 +2176,7 @@ void UCCoderBoxApplication::SaveProjectSettings() const {
 bool UCCoderBoxApplication::LoadProjectSettings(std::string& config, std::string& target) const {
     const std::string path = GetProjectSettingsPath();
     if (path.empty()) return false;
-    std::ifstream f(path);
+    std::ifstream f(PathFromUtf8(path));
     if (!f) return false;
 
     std::stringstream ss; ss << f.rdbuf();
@@ -2148,7 +2209,7 @@ std::vector<std::string> UCCoderBoxApplication::LoadProjectWatches() const {
     std::vector<std::string> watches;
     const std::string path = GetProjectSettingsPath();
     if (path.empty()) return watches;
-    std::ifstream f(path);
+    std::ifstream f(PathFromUtf8(path));
     if (!f) return watches;
     std::stringstream ss; ss << f.rdbuf();
     const std::string blob = ss.str();

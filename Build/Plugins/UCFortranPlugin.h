@@ -352,10 +352,8 @@ private:
     std::map<FortranCompilerType, std::string> compilerVersions;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
-    void* currentProcess = nullptr;
     
     // Cached data
     bool installationDetected = false;

@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -147,6 +148,11 @@ private:
     std::vector<std::string> options_;
     std::vector<std::string> arguments_;
 };
+
+// An address as gdb gives it ("0x401136"): 0 for one it gives in words -
+// "<MULTIPLE>" (a breakpoint on a function with several locations, such as
+// a template's), "<PENDING>" - where std::stoull would throw.
+uint64_t ParseGDBAddress(const std::string& text);
 
 } // namespace CoderBox
 } // namespace UltraCanvas

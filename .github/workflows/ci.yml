@@ -1,0 +1,452 @@
+# CoderBox CI
+#
+# tests: the build code (Build/, the plugins, the project file) and its
+#   tests, without UltraCanvas (but for one header of it, nlohmann/json), on
+#   Linux with GCC and on Windows with Visual
+#   C++. CoderBoxParserTests reads lines real toolchains print;
+#   CoderBoxToolchainTests runs the compilers each runner has - Visual C++
+#   (cl), a CMake build (make; MSBuild), the .NET SDK, Python, Java, Go,
+#   Rust, gfortran, Lua, Free Pascal - and checks each error arrives where
+#   the build manager reads it. CODERBOX_REQUIRE_TOOLCHAINS names the ones a
+#   runner must have: one missing fails the job instead of being skipped.
+#
+#   CoderBoxLauncherTests starts the programs CoderBox talks to while they
+#   run (gdb, lldb, a debug adapter, test programs) through PipedProcess,
+#   with a stand-in for each, then the real ones a runner has - gdb (and the
+#   debug manager and test debugger over it), lldb, the Lua plugin's REPL -
+#   CODERBOX_REQUIRE_PROGRAMS naming the ones it must have.
+#
+# app: CoderBox itself, with the UltraCanvas submodule - on Linux, and on
+#   Windows as it is built there, through MSYS2 (which Visual C++ cannot
+#   build): with Clang (CLANG64), as UltraCanvas's own CI builds it, since
+#   MSYS2's GCC (16) does not build UltraCanvas yet. The Windows job builds
+#   with build-win.cmd and packages with package-win.sh, as a user does,
+#   starts the package's CoderBox.exe with nothing of MSYS2 on the PATH, and
+#   runs the test programs as MSYS2 builds them.
+#
+# Runners: the organisation's jobs share one limit on how many run at once,
+# and UltraCanvas's CI keeps many of them busy - a CoderBox job waits for a
+# free one. So CoderBox asks for no more than it needs: one run per branch
+# (a newer push cancels the run before it, queued jobs and all), none for a
+# pull request from this repository (the push run already builds that
+# commit, and its checks show on the pull request), none for a change to the
+# docs alone.
+#
+# A runner of CoderBox's own takes the Linux jobs off that shared limit: set
+# the repository variable CODERBOX_LINUX_RUNNER to its label (Settings,
+# Secrets and variables, Actions, Variables), and the push runs' Linux jobs
+# go to it, while pull requests stay on GitHub's runners, so a fork's never
+# runs on it. Unset, every job runs on GitHub's. The runner: Ubuntu 24.04
+# (or Debian), with the packages the two Linux jobs name in their "Install"
+# steps installed beforehand - or with sudo that asks no password, for them
+# to be installed by the jobs (.github/install-linux-packages.sh installs
+# only those missing; with none missing it needs neither apt nor sudo).
+# Also git, curl, CMake and g++.
+name: CI
+
+on:
+  push:
+    paths-ignore: ['**.md', 'Docs/**', 'LICENSE']
+  pull_request:
+    paths-ignore: ['**.md', 'Docs/**', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One group per branch (and event): a newer run cancels the one before.
+# main's runs are one group per commit, so each merged commit gets its result.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.name }})
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ (matrix.os == 'ubuntu-24.04' && github.event_name == 'push' && vars.CODERBOX_LINUX_RUNNER) || matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux, GCC
+            os: ubuntu-24.04
+            require: gcc,cmake,python,java,go,rust,csharp,fortran,lua,freepascal
+            programs: gdb,lldb,lldb-dap,lua   # lldb-dap: lldb-18 has lldb-dap-18
+          # gdb: the runner's MinGW one (C:\mingw64\bin)
+          - name: Windows, Visual C++
+            os: windows-2022
+            require: msvc,cmake,python,java,go,rust,csharp,lua,freepascal
+            # lldb: the runner's LLVM one does not answer --version, so the
+            # plugin is not offered there (the test checks that it is not)
+            programs: gdb,lua
+    steps:
+      # No submodule: of UltraCanvas the build code needs only nlohmann/json,
+      # which the debug-adapter client reads its messages with - that one
+      # file, at the commit the submodule names
+      - uses: actions/checkout@v5
+
+      - name: nlohmann/json, from the UltraCanvas submodule's commit
+        shell: bash
+        run: |
+          sha=$(git ls-tree HEAD UltraCanvas | awk '{print $3}')
+          mkdir -p UltraCanvas/UltraCanvas/third_party/nlohmann
+          curl -fsSL --retry 3 -o UltraCanvas/UltraCanvas/third_party/nlohmann/json.hpp \
+            "https://raw.githubusercontent.com/ULTRA-OS-Project/UltraCanvas/$sha/UltraCanvas/third_party/nlohmann/json.hpp"
+
+      - name: Install gfortran, Lua, Free Pascal, gdb and lldb (Linux)
+        if: runner.os == 'Linux'
+        run: .github/install-linux-packages.sh gfortran lua5.4 fp-compiler gdb lldb
+
+      # Lua from the MSYS2 the runner comes with (UCRT64's build: MINGW64 has
+      # none any more), copied with the DLLs it needs into a folder of its
+      # own - MSYS2's bin folder on the PATH would put its other programs
+      # before the runner's. Free Pascal from Chocolatey, left off the PATH:
+      # CoderBox finds it where the installers put it (C:\tools\freepascal,
+      # C:\FPC\<version>), and the test checks that it does.
+      - name: Install Lua (Windows)
+        if: runner.os == 'Windows'
+        shell: C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}
+        env:
+          MSYSTEM: UCRT64
+          CHERE_INVOKING: 1
+        run: |
+          for attempt in 1 2 3; do
+            pacman --noconfirm -Sy --needed mingw-w64-ucrt-x86_64-lua && break
+            [ $attempt = 3 ] && exit 1; sleep $((attempt * 20))
+          done
+          dir="$(cygpath -u "$RUNNER_TEMP")/lua"
+          mkdir -p "$dir"
+          for exe in lua luac; do
+            cp "/ucrt64/bin/$exe.exe" "$dir/"
+            ldd "/ucrt64/bin/$exe.exe" | awk '$3 ~ /^\/ucrt64\// {print $3}' | xargs -r cp -u -t "$dir/"
+          done
+          ls "$dir"
+          "$dir/lua.exe" -v
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+
+      - name: Install Free Pascal (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install freepascal -y --no-progress
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw "choco install freepascal failed ($LASTEXITCODE)" }
+            Start-Sleep -Seconds (20 * $attempt)
+          }
+          $found = Get-ChildItem -Path C:\tools, C:\FPC -Recurse -Filter fpc.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+          if (-not $found) {
+            $elsewhere = Get-ChildItem -Path C:\ -Recurse -Depth 6 -Filter fpc.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+            Write-Host "::error::fpc.exe is in none of the folders CoderBox looks in; it is at: $($elsewhere -join ', ')"
+            exit 1
+          }
+          $found
+
+      # cl, link and the Windows SDK in the environment, as a Visual Studio
+      # developer prompt has them (the "msvc" case runs cl itself): what
+      # vcvars64.bat changes, handed to the later steps. Done here rather than
+      # by an action, whose Node.js version GitHub retires.
+      - name: Visual C++ on the PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the C++ tools" }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          # A script of its own: no quoting of a path with spaces through cmd
+          $script = Join-Path $env:RUNNER_TEMP 'vcvars-environment.cmd'
+          Set-Content -LiteralPath $script -Encoding ascii -Value "@call `"$vcvars`" >nul || exit /b 1`r`n@set"
+          $lines = & cmd.exe /d /c $script
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed ($LASTEXITCODE)" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $changed = 0
+          foreach ($line in $lines) {
+            $eq = $line.IndexOf('=')
+            if ($eq -le 0) { continue }
+            $name = $line.Substring(0, $eq)
+            $value = $line.Substring($eq + 1)
+            if ($before[$name] -cne $value) {
+              Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "$name=$value"
+              $changed++
+            }
+          }
+          "$changed variables from $vcvars"
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B cmake-build -DCODERBOX_BUILD_APP=OFF -DCODERBOX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug 2>&1 | tee configure.log; exit ${PIPESTATUS[0]}
+
+      - name: Build
+        shell: bash
+        run: cmake --build cmake-build --config Debug --parallel 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+
+      - name: Output parsers
+        shell: bash
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      - name: Debuggers and launchers
+        shell: bash
+        env:
+          CODERBOX_REQUIRE_PROGRAMS: ${{ matrix.programs }}
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R Launchers --output-on-failure 2>&1 | tee launchers.log; exit ${PIPESTATUS[0]}
+
+      # bash puts Git's /usr/bin before Visual C++'s folders, and its
+      # link.exe (GNU's, which makes file links) before MSVC's linker: rustc,
+      # which takes "link.exe" from the PATH, then fails to link ("link.exe
+      # returned an unexpected error"). Renamed out of the way on the runner.
+      - name: Git's link.exe out of the linker's way (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: if [ -f /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/gnu-link.exe; fi; which -a link || true
+
+      - name: Real toolchains
+        shell: bash
+        env:
+          CODERBOX_REQUIRE_TOOLCHAINS: ${{ matrix.require }}
+        run: ctest --no-tests=error --test-dir cmake-build -C Debug -R Toolchains --output-on-failure 2>&1 | tee toolchains.log; exit ${PIPESTATUS[0]}
+
+      - name: Report the failure
+        if: failure()
+        shell: bash
+        run: bash .github/report-failure.sh configure.log build.log parsers.log launchers.log toolchains.log
+
+  app:
+    name: CoderBox (Linux)
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ (github.event_name == 'push' && vars.CODERBOX_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # What UltraCanvas requires on Linux (its CMakeLists' REQUIRED
+      # packages; UltraNet's libcurl and OpenSSL, and libpsl for the curl it
+      # builds when the system's lacks WebSockets - curl's CMake requires
+      # it). The rest is optional and left out: what CoderBox builds
+      # against is the same.
+      - name: Install UltraCanvas's libraries
+        run: |
+          .github/install-linux-packages.sh \
+            ninja-build ccache pkg-config \
+            libcairo2-dev libpango1.0-dev libharfbuzz-dev libglib2.0-dev \
+            libfreetype6-dev libfontconfig1-dev libtinyxml2-dev libvips-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxext-dev \
+            libgl1-mesa-dev libgtk-3-dev libcurl4-openssl-dev libpsl-dev libssl-dev
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-app-linux-${{ github.sha }}
+          restore-keys: ccache-app-linux-
+
+      # Off: the parts of UltraCanvas built with cargo or wasmtime (the
+      # vectorizer, Matrix encryption, the WebAssembly host), which CoderBox
+      # does not use and which would download and build Rust crates
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S . -B cmake-build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCODERBOX_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
+            2>&1 | tee configure.log
+
+      - name: Build
+        run: |
+          ccache --zero-stats
+          set -o pipefail
+          cmake --build cmake-build --target CoderBox CoderBoxParserTests 2>&1 | tee build.log
+          ccache --show-stats
+
+      - name: Output parsers
+        run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      - name: Report the failure
+        if: failure()
+        run: bash .github/report-failure.sh configure.log build.log parsers.log
+
+  app-windows:
+    name: CoderBox (Windows, MSYS2 CLANG64)
+    # A pull request from a branch of this repository: its push run covers it
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2022
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      # What UltraCanvas requires on Windows (the packages its own CI's MSYS2
+      # job installs that the CoderBox build reaches, fmt among them), and git
+      # for anything a CMakeLists fetches. MSYS2's shell has a
+      # PATH of its own: nothing of the runner's (its Visual C++, Git,
+      # Python) is in it.
+      - name: Setup MSYS2 and install UltraCanvas's libraries
+        uses: msys2/setup-msys2@v2
+        timeout-minutes: 30
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git
+            zip
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-ccache
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-cairo
+            mingw-w64-clang-x86_64-pango
+            mingw-w64-clang-x86_64-harfbuzz
+            mingw-w64-clang-x86_64-glib2
+            mingw-w64-clang-x86_64-freetype
+            mingw-w64-clang-x86_64-tinyxml2
+            mingw-w64-clang-x86_64-libiconv
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-libvips
+            mingw-w64-clang-x86_64-curl-winssl
+            mingw-w64-clang-x86_64-fmt
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-app-windows-clang64-${{ github.sha }}
+          restore-keys: ccache-app-windows-clang64-
+
+      # build-win.cmd as a user runs it (from cmd, CLANG64's clang++ on the
+      # PATH), with CMake options of CI's own after it: Debug, the tests,
+      # ccache, and - as on Linux - the parts built with cargo or wasmtime
+      # off. Then the test programs, which build-win.cmd does not build.
+      - name: Build (build-win.cmd)
+        run: |
+          ccache --zero-stats
+          set -o pipefail
+          cmd //d //c build-win.cmd -DCMAKE_BUILD_TYPE=Debug -DCODERBOX_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DULTRACANVAS_PLUGIN_VECTORIZER=OFF -DULTRAIM_MATRIX_E2EE=OFF -DULTRACANVAS_ENABLE_WASM_HOST=OFF \
+            2>&1 | tee build.log
+          cmake --build cmake-build --target CoderBoxParserTests CoderBoxToolchainTests CoderBoxLauncherTests CoderBoxStandIn \
+            2>&1 | tee -a build.log
+          ccache --show-stats
+
+      - name: Output parsers
+        run: ctest --no-tests=error --test-dir cmake-build -R OutputParsers --output-on-failure 2>&1 | tee parsers.log; exit ${PIPESTATUS[0]}
+
+      # No gdb in MSYS2's CLANG64 here: the stand-ins only
+      - name: Launchers
+        run: ctest --no-tests=error --test-dir cmake-build -R Launchers --output-on-failure 2>&1 | tee launchers.log; exit ${PIPESTATUS[0]}
+
+      # MSYS2's cmake, and what the plugins find on the runner by themselves
+      # (Java, Rust, .NET). Not the gcc case: MSYS2's GCC 16 compiles in the
+      # test's folder named with "é", but its ld cannot create the program
+      # there ("cannot open output file"), where the runner's older MinGW,
+      # started the same way, does both - the Windows tests job runs the gcc
+      # case with that one.
+      - name: Real toolchains
+        env:
+          CODERBOX_REQUIRE_TOOLCHAINS: cmake
+        run: |
+          set -o pipefail
+          exe=$(find cmake-build -name CoderBoxToolchainTests.exe -print -quit)
+          [ -n "$exe" ] || { echo "::error::no CoderBoxToolchainTests.exe in cmake-build"; exit 1; }
+          "$exe" cmake python java go rust csharp fortran lua freepascal msvc 2>&1 | tee toolchains.log
+
+      - name: Package (package-win.sh)
+        run: |
+          set -o pipefail
+          ./package-win.sh --no-sign 2>&1 | tee package.log
+          ls -la dist | tee -a package.log
+
+      # The package's program starts with only Windows's own folders on the
+      # PATH: every DLL it links is in the package, its static
+      # initialisation runs (--version prints and exits before a window)
+      - name: The package starts on its own
+        shell: pwsh
+        run: |
+          $log = Join-Path $PWD 'start.log'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = Join-Path $env:RUNNER_TEMP 'version.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'version-errors.txt'
+          $p = Start-Process -FilePath (Resolve-Path 'dist\CoderBox.exe') -ArgumentList '--version' `
+                 -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          $null = $p.Handle   # keeps the exit code readable after it ends
+          if (-not $p.WaitForExit(60000)) {
+            $p.Kill()
+            "dist\CoderBox.exe --version did not end within 60 s" | Tee-Object -FilePath $log
+            exit 1
+          }
+          Get-Content $out, $err | Tee-Object -FilePath $log
+          $code = $p.ExitCode
+          ("exit code {0} (0x{1:X8})" -f $code, $code) | Tee-Object -FilePath $log -Append
+          if ($code -ne 0) { exit 1 }
+
+      # SignApp.ps1 as package-win.sh runs it (Windows PowerShell, -File), on
+      # a certificate of this run's own: made with a password from the
+      # environment (the file holds none), dist\CoderBox.exe signed and its
+      # signature checked; no password, refused; then the PFX put under a new
+      # password with the certificate out of the store (read from the PFX
+      # with the old one), and signed with again.
+      - name: Signing (SignApp.ps1)
+        shell: powershell
+        run: |
+          # GitHub starts the step with 'stop', which makes Windows PowerShell
+          # throw at the first line SignApp.ps1 writes to its error output
+          $ErrorActionPreference = 'Continue'
+          $log = Join-Path $PWD 'sign.log'
+          $pfx = Join-Path $env:RUNNER_TEMP 'coderbox-ci.pfx'
+          $subject = "CN=CoderBox CI $env:GITHUB_RUN_ID"
+          $exe = (Resolve-Path 'dist\CoderBox.exe').Path
+          function Invoke-SignApp([string[]]$arguments) {
+            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File .\SignApp.ps1 @arguments `
+                        -PfxPath $pfx -CertSubject $subject 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            "SignApp.ps1 $($arguments -join ' '): exit code $code`n$output" | Tee-Object -FilePath $log -Append | Out-Host
+            return [pscustomobject]@{ Code = $code; Output = $output }
+          }
+          function Fail([string]$why) { "::error::$why" | Tee-Object -FilePath $log -Append; exit 1 }
+
+          $first = [guid]::NewGuid().ToString()
+          $env:CODERBOX_SIGN_PFX_PASSWORD = $first
+          if ((Invoke-SignApp @('-Mode', 'CreateAndSign', '-ExePath', $exe)).Code -ne 0) { Fail "CreateAndSign failed" }
+          $signature = Get-AuthenticodeSignature $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -ne $subject) {
+            Fail "dist\CoderBox.exe: signature $($signature.Status), by $($signature.SignerCertificate.Subject)"
+          }
+
+          $env:CODERBOX_SIGN_PFX_PASSWORD = ''
+          $run = Invoke-SignApp @('-Mode', 'Sign', '-ExePath', $exe)
+          if ($run.Code -eq 0 -or $run.Output -notlike '*No PFX password*') { Fail "signed with no password given" }
+
+          Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq $subject } | Remove-Item
+          $env:CODERBOX_SIGN_OLD_PFX_PASSWORD = $first
+          $env:CODERBOX_SIGN_PFX_PASSWORD = [guid]::NewGuid().ToString()
+          if ((Invoke-SignApp @('-Mode', 'RotatePassword')).Code -ne 0) { Fail "RotatePassword failed" }
+          $x509 = [System.Security.Cryptography.X509Certificates.X509Certificate2]
+          $newOpens = $true
+          try { $opened = $x509::new($pfx, $env:CODERBOX_SIGN_PFX_PASSWORD) } catch { $newOpens = $false }
+          if (-not $newOpens -or $opened.Subject -ne $subject) { Fail "the PFX does not open with its new password" }
+          $oldOpens = $true
+          try { $null = $x509::new($pfx, $first) } catch { $oldOpens = $false }
+          if ($oldOpens) { Fail "the PFX still opens with its old password" }
+          if ((Invoke-SignApp @('-Mode', 'Sign', '-ExePath', $exe)).Code -ne 0) { Fail "Sign with the new password failed" }
+          "signing: every check passed" | Tee-Object -FilePath $log -Append
+          exit 0
+
+      - name: Report the failure
+        if: failure()
+        run: bash .github/report-failure.sh build.log parsers.log launchers.log toolchains.log package.log start.log sign.log

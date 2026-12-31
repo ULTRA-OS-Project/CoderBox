@@ -667,6 +667,11 @@ TreeNodeType UCCoderBoxProjectTreeView::GetTreeNodeType(ProjectFileType fileType
         case ProjectFileType::SourcePascal:
         case ProjectFileType::SourceRust:
         case ProjectFileType::SourcePython:
+        case ProjectFileType::SourceJava:
+        case ProjectFileType::SourceGo:
+        case ProjectFileType::SourceCSharp:
+        case ProjectFileType::SourceFortran:
+        case ProjectFileType::SourceLua:
             return TreeNodeType::SourceFile;
             
         case ProjectFileType::Header:

@@ -10,9 +10,48 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdlib>
+#include "../../Build/UCProcess.h"
 
 namespace UltraCanvas {
 namespace CoderBox {
+
+namespace {
+// The program's arguments as -exec-arguments takes them: as they are, with
+// no MI quoting - a quote or a backslash in them reached the program.
+#ifdef _WIN32
+// gdb puts them on the program's command line, which the program splits
+// again: quoted as Windows programs read them. (No shell either way.)
+std::string GDBArguments(const std::vector<std::string>& args, bool& needsShell) {
+    needsShell = false;
+    return WindowsCommandLine(args);
+}
+#else
+// Started without a shell, gdb splits them at each blank and keeps quotes
+// and backslashes (gdb 15: "a b" reached the program as "a and b"). Each one
+// without a blank goes as it is; a run with one that has a blank, or is
+// empty, needs the shell (startup-with-shell), and each quoted as sh reads it.
+std::string GDBArguments(const std::vector<std::string>& args, bool& needsShell) {
+    needsShell = std::any_of(args.begin(), args.end(), [](const std::string& arg) {
+        return arg.empty() || arg.find_first_of(" \t\n") != std::string::npos;
+    });
+    std::string line;
+    for (const auto& arg : args) {
+        if (!line.empty()) line += ' ';
+        if (!needsShell) {
+            line += arg;
+            continue;
+        }
+        line += '\'';
+        for (char c : arg) {
+            if (c == '\'') line += "'\\''";   // ' ends the quote, \' is one, ' opens it again
+            else line += c;
+        }
+        line += '\'';
+    }
+    return line;
+}
+#endif
+} // namespace
 
 // ============================================================================
 // CONFIGURATION
@@ -198,14 +237,24 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
                     UCGDBMIParser::Escape(config.workingDirectory) + "\"");
     }
     
+    // The program's environment: gdb's own (CoderBox's, with SHELL as gdb
+    // has it - UCGDBProcess::Start), with the program's SHELL and the
+    // configuration's variables
+#ifndef _WIN32
+    const std::string shell = GetEnvVar("SHELL");
+    SendCommand(shell.empty() ? std::string("-interpreter-exec console \"unset environment SHELL\"")
+                              : "-interpreter-exec console \"set environment SHELL=" +
+                                    UCGDBMIParser::Escape(shell) + "\"");
+#endif
+    for (const auto& [name, value] : config.environment) {
+        SendCommand("-interpreter-exec console \"set environment " + UCGDBMIParser::Escape(name) + "=" +
+                    UCGDBMIParser::Escape(value) + "\"");
+    }
+
     // Set arguments
+    bool argumentsNeedShell = false;
     if (!config.arguments.empty()) {
-        std::string argsStr;
-        for (const auto& arg : config.arguments) {
-            if (!argsStr.empty()) argsStr += " ";
-            argsStr += "\"" + UCGDBMIParser::Escape(arg) + "\"";
-        }
-        SendCommand("-exec-arguments " + argsStr);
+        SendCommand("-exec-arguments " + GDBArguments(config.arguments, argumentsNeedShell));
     }
     
     // Enable pretty printing
@@ -221,10 +270,14 @@ bool UCGDBPlugin::Launch(const DebugLaunchConfig& config) {
         SendCommand("-gdb-set mi-async on");
     }
 
-    // Run the inferior directly (no intermediate shell). With GDB's stdio wired
-    // to pipes, the default "startup-with-shell on" can leave the inferior wedged
-    // before it ever reaches main, so -exec-run never reports back.
-    SendCommand("-gdb-set startup-with-shell off");
+    // The program started by gdb itself, as a rule: only arguments with a
+    // blank in them, or empty ones, need the shell (GDBArguments). The shell
+    // is /bin/sh (UCGDBProcess::Start); one that is not - a SHELL that starts
+    // another shell, or none at all - cost every breakpoint, or the run.
+    // (An earlier note here had the shell hang the program with gdb's
+    // input and output on pipes: not so with gdb 15, nor with a SHELL whose
+    // start-up runs other programs.)
+    SendCommand(argumentsNeedShell ? "-gdb-set startup-with-shell on" : "-gdb-set startup-with-shell off");
 
     // Start the program
     if (config.stopOnEntry) {

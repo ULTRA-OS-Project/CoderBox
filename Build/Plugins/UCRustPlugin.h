@@ -94,7 +94,7 @@ struct RustPluginConfig {
     std::vector<std::string> features;  // --features
     
     // Output options
-    bool colorOutput = true;            // --color=always
+    bool colorOutput = false;           // --color=always; off: --color=never (the Build tab shows plain text)
     bool verboseOutput = false;         // -v or -vv
     bool timings = false;               // --timings
     bool buildPlan = false;             // --build-plan (unstable)
@@ -680,12 +680,10 @@ private:
     RustVersionInfo versionInfo;
     
     std::atomic<bool> buildInProgress{false};
-    std::atomic<bool> cancelRequested{false};
     
     std::thread buildThread;
     
     // Process handle (platform-specific)
-    void* currentProcess = nullptr;
     
     // Cached data
     bool installationDetected = false;

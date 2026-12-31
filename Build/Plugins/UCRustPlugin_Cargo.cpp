@@ -53,13 +53,15 @@ BuildResult UCRustPlugin::CargoBuild(const std::string& proj, const BuildConfigu
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.rawOutput = err;   // shown in the Build tab
+    result.exitCode = code;
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) {
         if (line.empty() || line[0] != '{') continue;
         if (line.find("\"reason\":\"compiler-message\"") != std::string::npos) ParseJsonDiagnostic(line, result.messages);
-        else if (line.find("\"reason\":\"compiler-artifact\"") != std::string::npos) { auto a = ParseArtifact(line); if (onArtifactBuilt) onArtifactBuilt(a); if (!a.filePath.empty()) result.outputPath = a.filePath; }
+        else if (line.find("\"reason\":\"compiler-artifact\"") != std::string::npos) { auto a = ParseArtifact(line); if (onArtifactBuilt) onArtifactBuilt(a); if (!a.filePath.empty()) result.outputFile = a.filePath; }
     }
     if (cb && !err.empty()) cb(err);
     for (const auto& m : result.messages) { if (m.type == CompilerMessageType::Error || m.type == CompilerMessageType::FatalError) result.errorCount++; else if (m.type == CompilerMessageType::Warning) result.warningCount++; }
@@ -74,7 +76,7 @@ BuildResult UCRustPlugin::CargoRun(const std::string& proj, const std::vector<st
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     result.success = (code == 0);
     return result;
@@ -86,7 +88,7 @@ BuildResult UCRustPlugin::CargoCheck(const std::string& proj, std::function<void
     std::string out, err; int code;
     auto t1 = std::chrono::steady_clock::now();
     ExecuteCommand(args, out, err, code, proj);
-    result.buildTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
+    result.buildTimeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { if (!line.empty() && line[0] == '{' && line.find("\"reason\":\"compiler-message\"") != std::string::npos) ParseJsonDiagnostic(line, result.messages); }
     if (cb && !err.empty()) cb(err);
@@ -122,9 +124,9 @@ CargoPackageInfo UCRustPlugin::CargoMetadata(const std::string& proj) {
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code, proj) || code != 0) return info;
     std::smatch m;
-    if (std::regex_search(out, m, std::regex(R"("name"\s*:\s*"([^"]+)")"))) info.name = m[1];
-    if (std::regex_search(out, m, std::regex(R"("version"\s*:\s*"([^"]+)")"))) info.version = m[1];
-    if (std::regex_search(out, m, std::regex(R"("edition"\s*:\s*"(\d+)")"))) info.edition = StringToRustEdition(m[1]);
+    if (std::regex_search(out, m, std::regex(R"re("name"\s*:\s*"([^"]+)")re"))) info.name = m[1];
+    if (std::regex_search(out, m, std::regex(R"re("version"\s*:\s*"([^"]+)")re"))) info.version = m[1];
+    if (std::regex_search(out, m, std::regex(R"re("edition"\s*:\s*"(\d+)")re"))) info.edition = StringToRustEdition(m[1]);
     return info;
 }
 
@@ -133,7 +135,7 @@ std::vector<CargoPackageInfo> UCRustPlugin::CargoSearch(const std::string& query
     auto args = GetCargoBaseArgs(); args.push_back("search"); args.push_back("--limit"); args.push_back(std::to_string(limit)); args.push_back(query);
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code) || code != 0) return results;
-    std::regex re(R"(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)");
+    static const std::regex re(R"re(^(\S+)\s*=\s*"([^"]+)"\s*#\s*(.*)$)re");
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CargoPackageInfo i; i.name = m[1]; i.version = m[2]; i.description = m[3]; results.push_back(i); } }
     return results;
@@ -192,9 +194,9 @@ RustLintResult UCRustPlugin::CheckFormat(const std::string& proj, std::function<
     auto args = GetCargoBaseArgs(); args.push_back("fmt"); args.push_back("--check");
     std::string out, err; int code; ExecuteCommand(args, out, err, code, proj);
     if (cb) { cb(out); if (!err.empty()) cb(err); }
-    std::regex re(R"(Diff in (.+) at line (\d+):)");
+    static const std::regex re(R"(Diff in (.+) at line (\d+):)");
     std::istringstream iss(err); std::string line;
-    while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CompilerMessage msg; msg.type = CompilerMessageType::Warning; msg.file = m[1]; msg.line = std::stoi(m[2]); msg.message = "Not formatted"; result.messages.push_back(msg); result.warningCount++; } }
+    while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) { CompilerMessage msg; msg.type = CompilerMessageType::Warning; msg.filePath = m[1]; msg.line = std::stoi(m[2]); msg.message = "Not formatted"; result.messages.push_back(msg); result.warningCount++; } }
     result.passed = (code == 0);
     return result;
 }
@@ -232,7 +234,7 @@ RustTestSummary UCRustPlugin::CargoTest(const std::string& proj, const std::stri
     sum.totalDuration = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     
-    std::regex re(R"(test (\S+) \.\.\. (\w+))");
+    static const std::regex re(R"(test (\S+) \.\.\. (\w+))");
     std::istringstream iss(out + err); std::string line;
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -258,7 +260,7 @@ RustTestSummary UCRustPlugin::CargoBench(const std::string& proj, const std::str
     sum.totalDuration = std::chrono::duration<float>(std::chrono::steady_clock::now() - t1).count();
     if (cb) { cb(out); if (!err.empty()) cb(err); }
     
-    std::regex re(R"(test (\S+)\s+\.\.\. bench:\s+([\d,]+) ns/iter \(\+/- ([\d,]+)\))");
+    static const std::regex re(R"(test (\S+)\s+\.\.\. bench:\s+([\d,]+) ns/iter \(\+/- ([\d,]+)\))");
     std::istringstream iss(out + err); std::string line;
     while (std::getline(iss, line)) {
         std::smatch m;
@@ -279,7 +281,7 @@ std::vector<std::string> UCRustPlugin::ListTests(const std::string& proj) {
     auto args = GetCargoBaseArgs(); args.push_back("test"); args.push_back("--"); args.push_back("--list");
     std::string out, err; int code;
     if (!ExecuteCommand(args, out, err, code, proj)) return tests;
-    std::regex re(R"(^(\S+): test$)");
+    static const std::regex re(R"(^(\S+): test$)");
     std::istringstream iss(out); std::string line;
     while (std::getline(iss, line)) { std::smatch m; if (std::regex_search(line, m, re)) tests.push_back(m[1]); }
     return tests;
@@ -360,57 +362,17 @@ UCRustPlugin::AuditResult UCRustPlugin::CargoAudit(const std::string& proj, std:
 // ============================================================================
 
 bool UCRustPlugin::ExecuteCommand(const std::vector<std::string>& args, std::string& out, std::string& err, int& code, const std::string& cwd) {
-    if (args.empty()) return false;
-    std::stringstream ss; for (size_t i = 0; i < args.size(); ++i) { if (i > 0) ss << " "; if (args[i].find(' ') != std::string::npos) ss << "\"" << args[i] << "\""; else ss << args[i]; }
-    std::string cmd = ss.str();
-    
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa; sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE; sa.lpSecurityDescriptor = NULL;
-    HANDLE oR, oW, eR, eW;
-    CreatePipe(&oR, &oW, &sa, 0); CreatePipe(&eR, &eW, &sa, 0);
-    SetHandleInformation(oR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(eR, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si = {}; si.cb = sizeof(si); si.hStdOutput = oW; si.hStdError = eW; si.dwFlags |= STARTF_USESTDHANDLES;
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi)) { CloseHandle(oR); CloseHandle(oW); CloseHandle(eR); CloseHandle(eW); return false; }
-    CloseHandle(oW); CloseHandle(eW);
-    currentProcess = pi.hProcess;
-    // Both pipes at once (ReadPipesTogether): read one after the other, a
-    // program that filled the error pipe while its output was being read
-    // stalled until it was stopped.
-    ReadPipesTogether(oR, eR, [&](const char* data, size_t size) { if (!cancelRequested) out.append(data, size); },
-                      [&](const char* data, size_t size) { if (!cancelRequested) err.append(data, size); });
-    if (cancelRequested) TerminateProcess(pi.hProcess, 1);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD ec; GetExitCodeProcess(pi.hProcess, &ec); code = static_cast<int>(ec);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(oR); CloseHandle(eR);
-    currentProcess = nullptr; return true;
-#else
-    int op[2], ep[2];
-    if (pipe(op) == -1 || pipe(ep) == -1) return false;
-    pid_t pid = fork();
-    if (pid == -1) { close(op[0]); close(op[1]); close(ep[0]); close(ep[1]); return false; }
-    if (pid == 0) {
-        close(op[0]); close(ep[0]); dup2(op[1], STDOUT_FILENO); dup2(ep[1], STDERR_FILENO); close(op[1]); close(ep[1]);
-        if (!cwd.empty() && chdir(cwd.c_str()) != 0) _exit(127);
-        std::vector<char*> ca; for (const auto& a : args) ca.push_back(const_cast<char*>(a.c_str())); ca.push_back(nullptr);
-        execvp(ca[0], ca.data()); _exit(127);
-    }
-    close(op[1]); close(ep[1]);
-    currentProcess = reinterpret_cast<void*>(static_cast<intptr_t>(pid));
-    char buf[4096]; ssize_t n;
-    while ((n = read(op[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; out += buf; }
-    while ((n = read(ep[0], buf, sizeof(buf)-1)) > 0) { buf[n] = '\0'; err += buf; }
-    close(op[0]); close(ep[0]);
-    int st; waitpid(pid, &st, 0);
-    if (WIFEXITED(st)) code = WEXITSTATUS(st); else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st); else code = -1;
-    currentProcess = nullptr; return true;
-#endif
+    RunOptions options;
+    options.workDir = cwd;
+    options.stopper = runs.Stopper();
+    return RunCommand(args, out, err, code, options);
 }
 
 bool UCRustPlugin::ExecuteCommandAsync(const std::vector<std::string>& args, std::function<void(const std::string&)> onLine, std::function<void(int)> onDone, const std::string& cwd) {
     if (buildInProgress) return false;
-    buildInProgress = true; cancelRequested = false;
+    buildInProgress = true;
     buildThread = std::thread([this, args, onLine, onDone, cwd]() {
+        PluginRuns::Scope command(runs);   // what Cancel ends
         std::string out, err; int code; ExecuteCommand(args, out, err, code, cwd);
         if (onLine) { std::istringstream iss(out); std::string line; while (std::getline(iss, line)) onLine(line); std::istringstream eis(err); while (std::getline(eis, line)) onLine(line); }
         buildInProgress = false; if (onDone) onDone(code);

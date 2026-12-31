@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCGDBPlugin.h"
+#include "../../Build/UCPathUtf8.h"
 #include <sstream>
 #include <iomanip>
 #include <fstream>
@@ -219,7 +220,7 @@ StackFrame UCGDBPlugin::ParseFrameResult(const std::map<std::string, GDBMIValue>
     
     auto addrIt = frame.find("addr");
     if (addrIt != frame.end()) {
-        sf.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+        sf.address = ParseGDBAddress(addrIt->second.stringValue);
     }
     
     auto argsIt = frame.find("args");
@@ -478,8 +479,8 @@ bool UCGDBPlugin::EnsureScopeHelper() {
     std::string path;
     try {
         namespace fs = std::filesystem;
-        path = (fs::temp_directory_path() / "coderbox_cb_scopes.py").string();
-        std::ofstream f(path, std::ios::trunc | std::ios::binary);
+        path = PathToUtf8(fs::temp_directory_path() / "coderbox_cb_scopes.py");
+        std::ofstream f(PathFromUtf8(path), std::ios::trunc | std::ios::binary);
         if (!f) { scopeHelperState_ = 2; return false; }
         f << kScopeHelperPy;
         f.close();
@@ -785,7 +786,7 @@ std::vector<DisassemblyLine> UCGDBPlugin::GetDisassembly(uint64_t address, int c
         
         auto addrIt = lineVal.tupleValue.find("address");
         if (addrIt != lineVal.tupleValue.end()) {
-            line.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+            line.address = ParseGDBAddress(addrIt->second.stringValue);
         }
         
         auto instIt = lineVal.tupleValue.find("inst");
@@ -825,7 +826,7 @@ std::vector<DisassemblyLine> UCGDBPlugin::GetFunctionDisassembly(const std::stri
         
         auto addrIt = lineVal.tupleValue.find("address");
         if (addrIt != lineVal.tupleValue.end()) {
-            line.address = std::stoull(addrIt->second.stringValue, nullptr, 16);
+            line.address = ParseGDBAddress(addrIt->second.stringValue);
         }
         
         auto instIt = lineVal.tupleValue.find("inst");
@@ -867,12 +868,12 @@ std::vector<ModuleInfo> UCGDBPlugin::GetModules() {
         
         auto fromIt = libVal.tupleValue.find("from");
         if (fromIt != libVal.tupleValue.end()) {
-            mod.baseAddress = std::stoull(fromIt->second.stringValue, nullptr, 16);
+            mod.baseAddress = ParseGDBAddress(fromIt->second.stringValue);
         }
         
         auto toIt = libVal.tupleValue.find("to");
         if (toIt != libVal.tupleValue.end()) {
-            uint64_t endAddr = std::stoull(toIt->second.stringValue, nullptr, 16);
+            uint64_t endAddr = ParseGDBAddress(toIt->second.stringValue);
             mod.size = endAddr - mod.baseAddress;
         }
         

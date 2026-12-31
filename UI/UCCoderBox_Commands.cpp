@@ -8,6 +8,8 @@
 #include "UCCoderBox_Core.h"
 #include "UCCoderBoxTextArea.h"
 #include "UCMarkupText.h"
+#include "UCNewProjectDialog.h"
+#include "UCProjectPropertiesDialog.h"
 #include "UltraCanvasNativeDialogs.h"
 #include "UltraCanvasTextInput.h"
 #include "UltraCanvasTrash.h"
@@ -18,6 +20,7 @@
 #define CODERBOX_HAS_GOTOLINE_DIALOG 1
 #endif
 #include "../Project/UCCoderBoxProject.h"
+#include "../Build/UCPathUtf8.h"
 #include "../CoderBox.h"
 #ifdef CODERBOX_DEBUGGER_ENABLED
 #include "../Debug/Core/UCDebugManager.h"
@@ -40,7 +43,7 @@ namespace {
 
 // "Untitled-1", "main.cpp": the name a buffer shows.
 std::string FileNameOf(const std::string& path) {
-    return fs::path(path).filename().string();
+    return PathToUtf8(PathFromUtf8(path).filename());
 }
 
 // A name for a new file or folder: one or more path parts under the project,
@@ -48,7 +51,7 @@ std::string FileNameOf(const std::string& path) {
 bool IsUsableRelativeName(const std::string& name) {
     if (name.empty() || name.front() == '/' || name.front() == '\\') return false;
     if (name.find_first_of(":*?\"<>|") != std::string::npos) return false;
-    for (const auto& part : fs::path(name)) {
+    for (const auto& part : PathFromUtf8(name)) {
         if (part == "..") return false;
     }
     return true;
@@ -161,7 +164,7 @@ bool UCCoderBoxApplication::SaveFileAs(const std::string& key) {
 
     // Where the dialog opens: the file's own folder, or for an untitled
     // buffer the project.
-    const std::string folder = it->second.isNew ? projectRootPath : fs::path(key).parent_path().string();
+    const std::string folder = it->second.isNew ? projectRootPath : PathToUtf8(PathFromUtf8(key).parent_path());
     const std::string chosen = UltraCanvasNativeDialogs::SaveFile(
         "Save As", {}, folder, it->second.fileName, mainWindow.get());
     if (chosen.empty()) return false;
@@ -172,7 +175,7 @@ bool UCCoderBoxApplication::SaveFileAs(const std::string& key) {
                                             "Save As", mainWindow.get());
         return false;
     }
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(PathFromUtf8(path), std::ios::binary);
     out << it->second.editor->GetText();
     if (!out) {
         UltraCanvasNativeDialogs::ShowError("Could not write " + path + ".", "Save As", mainWindow.get());
@@ -226,7 +229,7 @@ bool UCCoderBoxApplication::OnEditorTabClose(int idx) {
                 }
             }
         } else if (it->second.isModified) {
-            std::ofstream out(key, std::ios::binary);
+            std::ofstream out(PathFromUtf8(key), std::ios::binary);
             out << it->second.editor->GetText();
             SetStatus(out ? "Saved & closed: " + key : "Closed (save failed): " + key);
         }
@@ -282,58 +285,114 @@ bool UCCoderBoxApplication::ConfirmUntitledBeforeExit() {
 
 // ===== PROJECTS =====
 
-// File > New Project: a name and a folder to put it in; CoderBox writes a
-// CMakeLists.txt and a main.cpp into <folder>/<name> and opens it.
+// File > New Project: a name, a language and a folder to put it in.
+// CoderBox writes <folder>/<name> with a first file that prints a greeting:
+// a CMakeLists.txt beside it for C and C++, a <name>.ucproj naming the
+// compiler for the other languages, and opens it.
 void UCCoderBoxApplication::NewProject() {
-    auto name = UltraCanvasNativeDialogs::InputText(
-        "Name of the new project (letters, digits, _ and -):", "New Project", "", mainWindow.get());
-    if (!name) return;
-    const std::string projectName = name.value;
-    if (!IsUsableProjectName(projectName)) {
-        UltraCanvasNativeDialogs::ShowError("“" + projectName + "” cannot name a project: use letters, digits, _ and -.",
-                                            "New Project", mainWindow.get());
-        return;
-    }
-    const std::string startIn = projectRootPath.empty() ? std::string()
-                                                        : fs::path(projectRootPath).parent_path().string();
-    const std::string parent = UltraCanvasNativeDialogs::SelectFolder(
-        "Folder to create “" + projectName + "” in", startIn, mainWindow.get());
-    if (parent.empty()) return;
+    auto toPath = [](const std::string& s) { return PathFromUtf8(s); };
+    auto toString = [](const fs::path& p) { return PathToUtf8(p); };
 
-    const fs::path root = fs::path(parent) / projectName;
+    std::string startIn;
+    if (!projectRootPath.empty()) startIn = toString(toPath(projectRootPath).parent_path());
+
+    newProjectDialog_ = std::make_shared<UCNewProjectDialog>();
+    newProjectDialog_->SetProjectName("MyProject");
+    newProjectDialog_->SetLanguageIndex(lastNewProjectLanguage_);
+    newProjectDialog_->SetLocation(startIn);
+    newProjectDialog_->Build(mainWindow.get());
+
+    newProjectDialog_->onCreate = [this, toPath, toString]() -> bool {
+        const std::string projectName = newProjectDialog_->GetProjectName();
+        const std::string parent = newProjectDialog_->GetLocation();
+        const int languageIndex = newProjectDialog_->GetLanguageIndex();
+        const auto& languages = NewProjectLanguages();
+        if (!IsUsableProjectName(projectName)) {
+            UltraCanvasNativeDialogs::ShowError("“" + projectName + "” cannot name a project: use letters, digits, _ and -.",
+                                                "New Project", mainWindow.get());
+            return false;
+        }
+        std::error_code ec;
+        if (parent.empty() || !fs::is_directory(toPath(parent), ec)) {
+            UltraCanvasNativeDialogs::ShowError("Choose an existing folder to make the project in.",
+                                                "New Project", mainWindow.get());
+            return false;
+        }
+        if (languageIndex < 0 || languageIndex >= static_cast<int>(languages.size())) return false;
+        const NewProjectLanguage& language = languages[languageIndex];
+
+        const fs::path root = toPath(parent) / toPath(projectName);
+        if (fs::exists(root, ec)) {
+            UltraCanvasNativeDialogs::ShowError(toString(root) + " already exists. Choose another name or folder.",
+                                                "New Project", mainWindow.get());
+            return false;
+        }
+        fs::create_directories(root, ec);
+        const fs::path mainFile = root / toPath(language.mainFile);
+        bool written = !ec;
+        if (written) {
+            std::ofstream main(mainFile, std::ios::binary);
+            main << NewProjectMainFileText(language, projectName);
+            written = static_cast<bool>(main);
+        }
+        if (written && language.cmake) {
+            const bool isC = language.compiler == CompilerType::GCC;
+            std::ofstream cmake(root / "CMakeLists.txt", std::ios::binary);
+            cmake << "cmake_minimum_required(VERSION 3.16)\n"
+                  << "project(" << projectName << (isC ? " LANGUAGES C)\n\n" : " LANGUAGES CXX)\n\n")
+                  << (isC ? "set(CMAKE_C_STANDARD 11)\n" "set(CMAKE_C_STANDARD_REQUIRED ON)\n\n"
+                          : "set(CMAKE_CXX_STANDARD 17)\n" "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n\n")
+                  << "add_executable(" << projectName << " " << language.mainFile << ")\n";
+            written = static_cast<bool>(cmake);
+        }
+        if (!written) {
+            UltraCanvasNativeDialogs::ShowError("Could not create the project in " + toString(root) + ".",
+                                                "New Project", mainWindow.get());
+            return false;
+        }
+
+        lastNewProjectLanguage_ = languageIndex;
+        if (!CloseAllEditors()) return true;   // made; an untitled buffer kept the old one open
+        if (language.cmake) {
+            GetCoderBox().ImportCMakeProject(toString(root / "CMakeLists.txt"));
+        } else {
+            // The project file says which compiler builds it, so it opens
+            // as this language again from File > Open Folder
+            auto project = GetCoderBox().NewProject(projectName, toString(root), language.compiler);
+            if (!project || !project->SaveToFile()) {
+                UltraCanvasNativeDialogs::ShowError("Could not write the project file in " + toString(root) + ".",
+                                                    "New Project", mainWindow.get());
+                return false;
+            }
+        }
+        OpenProject(toString(root));
+        OpenFile(toString(mainFile));
+        SetStatus("Created " + language.label + " project " + projectName + " in " + toString(root));
+        return true;
+    };
+
+    newProjectDialog_->ShowModal(mainWindow.get());
+}
+
+void UCCoderBoxApplication::ImportProjectFolder(const std::string& folder) {
+    const fs::path dir = PathFromUtf8(folder);
+    const fs::path cmakeFile = dir / "CMakeLists.txt";
     std::error_code ec;
-    if (fs::exists(root, ec)) {
-        UltraCanvasNativeDialogs::ShowError(root.string() + " already exists. Choose another name or folder.",
-                                            "New Project", mainWindow.get());
+    if (fs::is_regular_file(cmakeFile, ec)) {
+        GetCoderBox().ImportCMakeProject(PathToUtf8(cmakeFile));
         return;
     }
-    fs::create_directories(root, ec);
-    std::ofstream cmake(root / "CMakeLists.txt");
-    cmake << "cmake_minimum_required(VERSION 3.16)\n"
-          << "project(" << projectName << " LANGUAGES CXX)\n\n"
-          << "set(CMAKE_CXX_STANDARD 17)\n"
-          << "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n\n"
-          << "add_executable(" << projectName << " main.cpp)\n";
-    std::ofstream main(root / "main.cpp");
-    main << "#include <iostream>\n\n"
-         << "int main() {\n"
-         << "    std::cout << \"Hello from " << projectName << "\\n\";\n"
-         << "    return 0;\n"
-         << "}\n";
-    if (ec || !cmake || !main) {
-        UltraCanvasNativeDialogs::ShowError("Could not create the project in " + root.string() + ".",
-                                            "New Project", mainWindow.get());
-        return;
+    // A CoderBox project file (the first one by name, should there be more)
+    std::vector<fs::path> projectFiles;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == UCIDE_PROJECT_EXTENSION) {
+            projectFiles.push_back(entry.path());
+        }
     }
-    cmake.close();
-    main.close();
-
-    // Opened as File > Open Folder opens a CMake project.
-    if (!CloseAllEditors()) return;
-    GetCoderBox().ImportCMakeProject((root / "CMakeLists.txt").string());
-    OpenProject(root.string());
-    OpenFile((root / "main.cpp").string());
-    SetStatus("Created project " + projectName + " in " + root.string());
+    if (projectFiles.empty()) return;
+    std::sort(projectFiles.begin(), projectFiles.end());
+    const std::u8string u = projectFiles.front().u8string();
+    GetCoderBox().OpenProject(std::string(u.begin(), u.end()));
 }
 
 void UCCoderBoxApplication::CloseProject() {
@@ -570,6 +629,14 @@ bool UCCoderBoxApplication::CanRun(CoderBoxCommand cmd) const {
         case CoderBoxCommand::BuildCMakeBuild:
             return project && project->cmake.enabled && idle;
 
+        case CoderBoxCommand::TestRunAll:
+        case CoderBoxCommand::TestDebug:
+            return project && idle && !running && !TestsRunning();
+        case CoderBoxCommand::TestRunFailed:
+            return project && idle && !running && !TestsRunning() && TestsFailedLastRun();
+        case CoderBoxCommand::TestStop:
+            return TestsRunning();
+
         case CoderBoxCommand::ProjectAddFile:
         case CoderBoxCommand::ProjectAddFolder:
         case CoderBoxCommand::ProjectRefresh:
@@ -763,12 +830,14 @@ void UCCoderBoxApplication::AddToProject(bool folder) {
         SetStatus("Open a folder or project first");
         return;
     }
-    fs::path where = projectRootPath;
+    fs::path where = PathFromUtf8(projectRootPath);
     const std::string selected = SelectedTreePath();
     std::error_code ec;
-    if (!selected.empty()) where = fs::is_directory(selected, ec) ? fs::path(selected) : fs::path(selected).parent_path();
+    if (!selected.empty()) {
+        where = fs::is_directory(PathFromUtf8(selected), ec) ? PathFromUtf8(selected) : PathFromUtf8(selected).parent_path();
+    }
 
-    std::string shownWhere = fs::relative(where, projectRootPath, ec).string();
+    std::string shownWhere = PathToUtf8(fs::relative(where, PathFromUtf8(projectRootPath), ec));
     if (ec || shownWhere == ".") shownWhere = "the project's top folder";
     const char* what = folder ? "Folder" : "File";
     auto answer = UltraCanvasNativeDialogs::InputText(
@@ -780,9 +849,9 @@ void UCCoderBoxApplication::AddToProject(bool folder) {
                                             std::string("Add ") + what, mainWindow.get());
         return;
     }
-    const fs::path path = where / answer.value;
+    const fs::path path = where / PathFromUtf8(answer.value);
     if (fs::exists(path, ec)) {
-        UltraCanvasNativeDialogs::ShowError(path.string() + " already exists.", std::string("Add ") + what,
+        UltraCanvasNativeDialogs::ShowError(PathToUtf8(path) + " already exists.", std::string("Add ") + what,
                                             mainWindow.get());
         return;
     }
@@ -792,20 +861,20 @@ void UCCoderBoxApplication::AddToProject(bool folder) {
         made = fs::create_directories(path, ec) && !ec;
     } else {
         if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
-        std::ofstream out(path);
+        std::ofstream out(path, std::ios::binary);
         made = static_cast<bool>(out);
     }
     if (!made) {
-        UltraCanvasNativeDialogs::ShowError("Could not create " + path.string() + ".", std::string("Add ") + what,
+        UltraCanvasNativeDialogs::ShowError("Could not create " + PathToUtf8(path) + ".", std::string("Add ") + what,
                                             mainWindow.get());
         return;
     }
     RefreshProjectTree();
-    if (!folder) OpenFile(path.string());
+    if (!folder) OpenFile(PathToUtf8(path));
     // A CMake project builds what its CMakeLists.txt names, not what is in its folder.
     auto project = GetCoderBox().GetActiveProject();
     const bool cmake = project && project->cmake.enabled;
-    SetStatus("Added " + path.string() +
+    SetStatus("Added " + PathToUtf8(path) +
               (cmake && !folder ? " - add it to CMakeLists.txt to build it" : ""));
 }
 
@@ -826,7 +895,7 @@ void UCCoderBoxApplication::RemoveFromProject() {
         return;
     }
     std::error_code ec;
-    const bool isFolder = fs::is_directory(path, ec);
+    const bool isFolder = fs::is_directory(PathFromUtf8(path), ec);
     const std::string trash = TrashDisplayName();
     const DialogResult answer = UltraCanvasNativeDialogs::ShowQuestion(
         "Move " + std::string(isFolder ? "the folder " : "") + "“" + FileNameOf(path) + "” to the " + trash +
@@ -844,7 +913,7 @@ void UCCoderBoxApplication::RemoveFromProject() {
                 ").\n\nDelete it permanently? This cannot be undone.",
             "Remove File", DialogButtons::YesNo, mainWindow.get());
         if (forGood != DialogResult::Yes) return;
-        fs::remove_all(path, ec);
+        fs::remove_all(PathFromUtf8(path), ec);
         if (ec) {
             UltraCanvasNativeDialogs::ShowError("Could not delete " + path + ": " + ec.message(),
                                                 "Remove File", mainWindow.get());
@@ -899,9 +968,9 @@ void UCCoderBoxApplication::ShowProjectProperties() {
     // Files in the folder, as the tree lists them (no hidden or build folders).
     int files = 0;
     std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(projectRootPath, ec);
+    for (auto it = fs::recursive_directory_iterator(PathFromUtf8(projectRootPath), ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        const std::string name = PathToUtf8(it->path().filename());
         if ((!name.empty() && name[0] == '.') || name == "build" ||
             name == "cmake-build-debug" || name == "cmake-build-release") {
             if (it->is_directory(ec)) it.disable_recursion_pending();
@@ -910,10 +979,15 @@ void UCCoderBoxApplication::ShowProjectProperties() {
         if (it->is_regular_file(ec)) ++files;
     }
 
+    auto project = GetCoderBox().GetActiveProject();
+    if (project && !project->cmake.enabled) {
+        ShowCompilerProjectProperties(project, files);
+        return;
+    }
+
     std::ostringstream s;
     s << "Folder: " << projectRootPath << "\n"
       << "Files: " << files << "\n";
-    auto project = GetCoderBox().GetActiveProject();
     if (project && project->cmake.enabled) {
         s << "Kind: CMake project\n"
           << "Name: " << project->name << "\n"
@@ -922,9 +996,91 @@ void UCCoderBoxApplication::ShowProjectProperties() {
         s << "Configuration: " << buildConfig_ << "\n"
           << "Target: " << (activeTarget_.empty() ? std::string("(none)") : activeTarget_) << "\n";
     } else {
-        s << "Kind: folder (no CMakeLists.txt, so nothing to build)\n";
+        s << "Kind: folder (no CMakeLists.txt or .ucproj, so nothing to build)\n";
     }
     UltraCanvasNativeDialogs::ShowInfo(s.str(), "Project Properties", mainWindow.get());
+}
+
+// A CoderBox project (.ucproj): what it is, and the compiler it builds with.
+// The field names one of its own (a toolchain that is not on the PATH, or
+// another version); empty, the project uses the one CoderBox found.
+void UCCoderBoxApplication::ShowCompilerProjectProperties(std::shared_ptr<UCCoderBoxProject> project, int files) {
+    std::string language = CompilerTypeToString(project->primaryCompiler);
+    for (const auto& known : NewProjectLanguages()) {
+        if (known.compiler == project->primaryCompiler && !known.cmake) language = known.label;
+    }
+    const std::string projectFile = PathToUtf8(PathFromUtf8(project->projectFilePath).filename());
+
+    auto& registry = UCCompilerPluginRegistry::Instance();
+    std::string hint;
+    std::vector<std::pair<std::string, std::string>> kinds;
+    if (registry.IsDetecting()) {
+        hint = "Leave it empty for the compiler CoderBox finds (it is still looking).";
+    } else if (auto plugin = registry.GetPlugin(project->primaryCompiler)) {
+        const std::string found = UCBuildManager::FoundCompilerPath(*plugin);
+        hint = found.empty()
+            ? "CoderBox found no " + language + " compiler on this computer: name the one to use here."
+            : "Leave it empty for the one CoderBox found: " + found + ".";
+        kinds = plugin->GetCompilerKinds();
+        if (!kinds.empty() && !found.empty()) {
+            hint = "Leave it empty for the one CoderBox found (" + found + "), or for the one it finds of the Kind chosen.";
+        }
+    } else {
+        hint = "This CoderBox was built without " + language + ".";
+    }
+    hint += " A relative path is taken from the project folder.";
+    if (!kinds.empty()) hint += " Kind also says what a compiler named here is.";
+
+    projectPropertiesDialog_ = std::make_shared<UCProjectPropertiesDialog>();
+    projectPropertiesDialog_->SetFacts({
+        {"Project", project->name + " (" + projectFile + ")"},
+        {"Folder", project->rootDirectory},
+        {"Language", language},
+        {"Files", std::to_string(files)},
+    });
+    projectPropertiesDialog_->SetCompilerPath(project->compilerPath);
+    projectPropertiesDialog_->SetCompilerHint(hint);
+    projectPropertiesDialog_->SetCompilerKinds(kinds, project->compilerKind);
+    projectPropertiesDialog_->Build(mainWindow.get());
+
+    projectPropertiesDialog_->onSave = [this, project, language]() -> bool {
+        const std::string wanted = projectPropertiesDialog_->GetCompilerPath();
+        const std::string kind = projectPropertiesDialog_->GetCompilerKind();
+        if (wanted == project->compilerPath && kind == project->compilerKind) return true;   // nothing changed
+
+        // Tried before it is saved: a path that is not there, or not a
+        // compiler for this language, keeps the dialog open
+        const std::string before = project->compilerPath;
+        const std::string kindBefore = project->compilerKind;
+        project->compilerPath = wanted;
+        project->compilerKind = kind;
+        if (auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(project->primaryCompiler)) {
+            const std::string problem = UCBuildManager::UseProjectCompiler(*plugin, *project);
+            if (!problem.empty()) {
+                project->compilerPath = before;
+                project->compilerKind = kindBefore;
+                UCBuildManager::UseProjectCompiler(*plugin, *project);
+                UltraCanvasNativeDialogs::ShowError(problem, "Project Properties", mainWindow.get());
+                return false;
+            }
+        }
+        if (!project->SaveToFile()) {
+            UltraCanvasNativeDialogs::ShowError("Could not save " + project->projectFilePath,
+                                                "Project Properties", mainWindow.get());
+            return false;
+        }
+        std::string kindLabel;
+        if (auto plugin = UCCompilerPluginRegistry::Instance().GetPlugin(project->primaryCompiler)) {
+            for (const auto& [id, label] : plugin->GetCompilerKinds()) {
+                if (id == kind) kindLabel = label;
+            }
+        }
+        if (!wanted.empty()) SetStatus(project->name + " builds with " + wanted);
+        else if (!kindLabel.empty()) SetStatus(project->name + " builds with " + kindLabel + ", as CoderBox finds it");
+        else SetStatus(project->name + " builds with the " + language + " compiler CoderBox found");
+        return true;
+    };
+    projectPropertiesDialog_->ShowModal(mainWindow.get());
 }
 
 // ===== HELP =====

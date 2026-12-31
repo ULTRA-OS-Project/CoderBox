@@ -5,6 +5,7 @@
 // Author: UltraCanvas Framework / ULTRA IDE
 
 #include "UCWatchManager.h"
+#include "../../Build/UCPathUtf8.h"
 #include <fstream>
 #include <sstream>
 
@@ -285,7 +286,7 @@ std::vector<Variable> UCWatchManager::GetExpandedChildren(int id, IUCDebuggerPlu
 // ============================================================================
 
 bool UCWatchManager::SaveToFile(const std::string& filePath) const {
-    std::ofstream file(filePath);
+    std::ofstream file(PathFromUtf8(filePath));
     if (!file.is_open()) return false;
     
     std::lock_guard<std::mutex> lock(mutex_);
@@ -305,7 +306,7 @@ bool UCWatchManager::SaveToFile(const std::string& filePath) const {
 }
 
 bool UCWatchManager::LoadFromFile(const std::string& filePath) {
-    std::ifstream file(filePath);
+    std::ifstream file(PathFromUtf8(filePath));
     if (!file.is_open()) return false;
     
     // Simple JSON parsing - in production use a proper JSON library

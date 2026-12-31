@@ -134,6 +134,7 @@ public:
     // ===== COMPILER SETTINGS =====
     CompilerType primaryCompiler = CompilerType::GPlusPlus;
     std::string compilerPath;           // Custom compiler path (empty = auto-detect)
+    std::string compilerKind;           // Which kind compilerPath is, for a language with several (C#: "dotnet", "mcs", "csc", "mono"); empty = ask the program
     
     // ===== BUILD CONFIGURATIONS =====
     std::vector<BuildConfiguration> configurations;
@@ -199,6 +200,21 @@ public:
      * all three agree on where the executable lives.
      */
     std::string ResolveExecutablePath() const;
+
+    /**
+     * @brief A build configuration as a compiler plugin gets it: its output
+     *        directory, written relative to the project ("build/debug"),
+     *        made absolute under the project's root, so the output lands in
+     *        the project and not wherever CoderBox was started
+     */
+    BuildConfiguration ResolveBuildConfiguration(const BuildConfiguration& config) const;
+
+    /**
+     * @brief The compiler this project names ("path" in its .ucproj), made
+     *        absolute under the project's root; empty when it names none and
+     *        the compiler CoderBox found is used
+     */
+    std::string ResolveCompilerPath() const;
     
     /**
      * @brief Add a new build configuration

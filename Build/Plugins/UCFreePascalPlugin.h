@@ -233,7 +233,6 @@ private:
     std::unique_ptr<FreePascalOutputParser> outputParser;
     
     std::thread buildThread;
-    pid_t currentProcessId = 0;
     
     // Callbacks for async build
     std::function<void(const BuildResult&)> asyncOnComplete;

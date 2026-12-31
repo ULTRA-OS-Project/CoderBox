@@ -35,6 +35,7 @@ public:
     std::vector<TestCase> DiscoverTests(const std::string& executable) override;
     std::vector<std::string> BuildCommandLine(const TestDebugConfig& config) override;
     void ParseOutput(const std::string& output, TestRunResult& result) override;
+    void BeginRun() override;
     TestState ParseTestResult(const std::string& testOutput) override;
     
     // =========================================================================
@@ -74,6 +75,7 @@ private:
     
     std::string currentTestName_;
     std::string currentSuiteName_;
+    std::regex skippedPattern_;
     std::string currentFailureMessage_;
     std::vector<std::string> currentStackTrace_;
     

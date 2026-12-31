@@ -6,6 +6,7 @@
 
 #include "UCCoderBoxProject.h"
 #include "../Build/UCBuildOutput.h"
+#include "../Build/UCPathUtf8.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -17,13 +18,8 @@
 
 // Platform-specific includes for directory operations
 #ifdef _WIN32
-    #include <windows.h>
-    #include <direct.h>
     #define PATH_SEPARATOR '\\'
 #else
-    #include <dirent.h>
-    #include <sys/stat.h>
-    #include <unistd.h>
     #define PATH_SEPARATOR '/'
 #endif
 
@@ -292,26 +288,16 @@ std::string ExtractJsonObject(const std::string& json, const std::string& key) {
  * @brief Check if file exists
  */
 bool FileExists(const std::string& path) {
-#ifdef _WIN32
-    DWORD attrs = GetFileAttributesA(path.c_str());
-    return (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY));
-#else
-    struct stat st;
-    return (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode));
-#endif
+    std::error_code ec;
+    return std::filesystem::is_regular_file(PathFromUtf8(path), ec);
 }
 
 /**
  * @brief Check if directory exists
  */
 bool DirectoryExists(const std::string& path) {
-#ifdef _WIN32
-    DWORD attrs = GetFileAttributesA(path.c_str());
-    return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
-#else
-    struct stat st;
-    return (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
-#endif
+    std::error_code ec;
+    return std::filesystem::is_directory(PathFromUtf8(path), ec);
 }
 
 /**
@@ -320,40 +306,13 @@ bool DirectoryExists(const std::string& path) {
 std::vector<std::pair<std::string, bool>> GetDirectoryEntries(const std::string& path) {
     std::vector<std::pair<std::string, bool>> entries;
     
-#ifdef _WIN32
-    WIN32_FIND_DATAA findData;
-    std::string searchPath = path + "\\*";
-    HANDLE hFind = FindFirstFileA(searchPath.c_str(), &findData);
-    
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            std::string name = findData.cFileName;
-            if (name != "." && name != "..") {
-                bool isDir = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                entries.push_back({name, isDir});
-            }
-        } while (FindNextFileA(hFind, &findData));
-        FindClose(hFind);
+    // Names as UTF-8 on every platform (FindFirstFileA gave them in the ANSI
+    // code page, and could not open a folder with any other character)
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(PathFromUtf8(path), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code typeError;
+        entries.push_back({PathToUtf8(it->path().filename()), it->is_directory(typeError)});
     }
-#else
-    DIR* dir = opendir(path.c_str());
-    if (dir) {
-        struct dirent* entry;
-        while ((entry = readdir(dir)) != nullptr) {
-            std::string name = entry->d_name;
-            if (name != "." && name != "..") {
-                std::string fullPath = path + "/" + name;
-                struct stat st;
-                bool isDir = false;
-                if (stat(fullPath.c_str(), &st) == 0) {
-                    isDir = S_ISDIR(st.st_mode);
-                }
-                entries.push_back({name, isDir});
-            }
-        }
-        closedir(dir);
-    }
-#endif
     
     // Sort: directories first, then alphabetically
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -404,7 +363,7 @@ bool MatchesGlob(const std::string& str, const std::string& pattern) {
 
 bool UCCoderBoxProject::LoadFromFile(const std::string& path) {
     try {
-        std::ifstream file(path);
+        std::ifstream file(PathFromUtf8(path));
         if (!file.is_open()) {
             return false;
         }
@@ -449,7 +408,7 @@ bool UCCoderBoxProject::SaveToFile(const std::string& path) {
         
         std::string json = ToJSON();
         
-        std::ofstream file(savePath);
+        std::ofstream file(PathFromUtf8(savePath));
         if (!file.is_open()) {
             return false;
         }
@@ -510,16 +469,16 @@ std::string UCCoderBoxProject::ResolveExecutablePath() const {
         const std::string base   = rootDirectory + "/" + cmake.buildDirectory;
         const std::string target = cmake.activeTarget + kExeSuffix;
         const std::string direct = base + "/" + target;
-        if (fs::exists(direct, ec)) return direct;
+        if (fs::exists(PathFromUtf8(direct), ec)) return direct;
 
         // CMake may emit into a subdirectory (bin/, <target>/...). Search for a
         // regular file matching the target name (with the platform suffix).
-        if (fs::is_directory(base, ec)) {
-            for (auto it = fs::recursive_directory_iterator(base, ec);
+        if (fs::is_directory(PathFromUtf8(base), ec)) {
+            for (auto it = fs::recursive_directory_iterator(PathFromUtf8(base), ec);
                  it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 if (it->is_regular_file(ec) &&
-                    it->path().filename() == target) {
-                    return it->path().string();
+                    PathToUtf8(it->path().filename()) == target) {
+                    return PathToUtf8(it->path());
                 }
             }
         }
@@ -533,6 +492,31 @@ std::string UCCoderBoxProject::ResolveExecutablePath() const {
     return rootDirectory + "/" + bc.outputDirectory + "/" + bc.outputName + bc.GetOutputExtension();
 }
 
+BuildConfiguration UCCoderBoxProject::ResolveBuildConfiguration(const BuildConfiguration& config) const {
+    // Paths are UTF-8 strings: through u8string, so Windows does not read
+    // them in its ANSI code page
+    auto toPath = [](const std::string& s) { return PathFromUtf8(s); };
+    BuildConfiguration resolved = config;
+    const std::filesystem::path dir = toPath(resolved.outputDirectory);
+    if (!resolved.outputDirectory.empty() && !dir.is_absolute() && !rootDirectory.empty()) {
+        const std::u8string joined = (toPath(rootDirectory) / dir).lexically_normal().u8string();
+        resolved.outputDirectory.assign(joined.begin(), joined.end());
+    }
+    return resolved;
+}
+
+std::string UCCoderBoxProject::ResolveCompilerPath() const {
+    if (compilerPath.empty()) return {};
+    const std::filesystem::path given(std::u8string(compilerPath.begin(), compilerPath.end()));
+    if (given.is_absolute() || rootDirectory.empty()) return compilerPath;
+    // A relative path names a compiler inside the project ("tools/bin/gcc");
+    // a bare name ("python3.12") a program on the PATH, kept as it is
+    if (!given.has_parent_path()) return compilerPath;
+    const std::u8string joined =
+        (std::filesystem::path(std::u8string(rootDirectory.begin(), rootDirectory.end())) / given).lexically_normal().u8string();
+    return std::string(joined.begin(), joined.end());
+}
+
 void UCCoderBoxProject::AddConfiguration(const BuildConfiguration& config) {
     configurations.push_back(config);
     isModified = true;
@@ -543,7 +527,7 @@ void UCCoderBoxProject::RemoveConfiguration(int index) {
         configurations.erase(configurations.begin() + index);
         
         if (activeConfigurationIndex >= static_cast<int>(configurations.size())) {
-            activeConfigurationIndex = std::max(0, static_cast<int>(configurations.size()) - 1);
+            activeConfigurationIndex = (std::max)(0, static_cast<int>(configurations.size()) - 1);
         }
         isModified = true;
     }
@@ -752,7 +736,7 @@ bool UCCoderBoxProject::ParseCMakeLists() {
     }
     
     std::string cmakePath = GetAbsolutePath(cmake.cmakeListsPath);
-    std::ifstream file(cmakePath);
+    std::ifstream file(PathFromUtf8(cmakePath));
     if (!file.is_open()) {
         return false;
     }
@@ -877,6 +861,7 @@ std::string UCCoderBoxProject::ToJSON() const {
     ss << Indent(1) << "\"compiler\": {\n";
     ss << Indent(2) << "\"type\": " << JsonString(CompilerTypeToString(primaryCompiler)) << ",\n";
     ss << Indent(2) << "\"path\": " << JsonString(compilerPath) << ",\n";
+    if (!compilerKind.empty()) ss << Indent(2) << "\"kind\": " << JsonString(compilerKind) << ",\n";
     ss << Indent(2) << "\"defaultConfiguration\": " << JsonString(
         activeConfigurationIndex >= 0 && activeConfigurationIndex < static_cast<int>(configurations.size()) ?
         configurations[activeConfigurationIndex].name : "Debug") << "\n";
@@ -952,6 +937,7 @@ bool UCCoderBoxProject::FromJSON(const std::string& json) {
         if (!compilerSection.empty()) {
             primaryCompiler = StringToCompilerType(ExtractJsonString(compilerSection, "type"));
             compilerPath = ExtractJsonString(compilerSection, "path");
+            compilerKind = ExtractJsonString(compilerSection, "kind");
             std::string defaultConfig = ExtractJsonString(compilerSection, "defaultConfiguration");
             // Will set active config after parsing configurations
         }
